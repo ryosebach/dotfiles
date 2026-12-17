@@ -26,30 +26,56 @@ export type StackRunPlan = { layers: Layer[]; lines: number; reason: null } | { 
 const linesOf = (layer: Layer) => (layer.additions ?? 0) + (layer.deletions ?? 0);
 
 /**
- * The open layers next to each other, around the one at `position`: from it upwards, since a review
- * goes up the stack and the layers above build on it, then downwards while there is room. Merged and
- * closed layers are not reviewed, and the layers on either side of one are not taken together.
+ * The group of layers the one at `position` is in. The open layers next to each other are cut into
+ * groups from the bottom, by the stack alone, so a group is the same from any of its layers and two
+ * groups never share a layer: the groups of a large stack can each be started, one after another.
+ * Merged and closed layers are not reviewed, and the layers on either side of one are not grouped.
  */
 export function stackRunLayers(stack: Stack, position: number): StackRunPlan {
   const layers = [...stack.entries].sort((a, b) => a.position - b.position);
   const at = layers.findIndex((layer) => layer.position === position);
   if (at < 0 || layers[at].state !== "OPEN") return none("この PR は、Stack の開いている層ではありません。");
   let from = at;
+  while (from > 0 && layers[from - 1].state === "OPEN") from -= 1;
   let to = at;
-  let lines = linesOf(layers[at]);
-  const fits = (layer: Layer | undefined): layer is Layer =>
-    layer !== undefined && layer.state === "OPEN" && to - from + 1 < MAX_STACK_LAYERS && lines + linesOf(layer) <= MAX_STACK_LINES;
-  for (let above = layers[to + 1]; fits(above); above = layers[to + 1]) {
-    to += 1;
-    lines += linesOf(above);
-  }
-  for (let below = layers[from - 1]; fits(below); below = layers[from - 1]) {
-    from -= 1;
-    lines += linesOf(below);
-  }
-  if (to > from) return { layers: layers.slice(from, to + 1), lines, reason: null };
-  if (layers[at - 1]?.state !== "OPEN" && layers[at + 1]?.state !== "OPEN") return none("この PR の上と下に、開いている PR がありません。");
+  while (to + 1 < layers.length && layers[to + 1].state === "OPEN") to += 1;
+  const group = groupsOf(layers.slice(from, to + 1)).find((members) => members.includes(layers[at])) ?? [];
+  if (group.length >= 2) return { layers: group, lines: group.reduce((sum, layer) => sum + linesOf(layer), 0), reason: null };
+  if (from === to) return none("この PR の上と下に、開いている PR がありません。");
+  if (linesOf(layers[at]) > MAX_STACK_LINES) return none(`この PR だけで変更が ${MAX_STACK_LINES} 行を超えるため、まとめません。`);
   return none(`隣の層と合わせると変更が ${MAX_STACK_LINES} 行を超えるため、まとめません。層ごとに事前レビューしてください。`);
+}
+
+/**
+ * Open layers next to each other, cut into as few groups as the cap on layers allows, as even as
+ * can be (ten layers make groups of 4, 3 and 3), so no layer is left on its own for the count alone.
+ * A group over the budget of lines is cut again where it would pass it.
+ */
+function groupsOf(open: Layer[]): Layer[][] {
+  const count = Math.ceil(open.length / MAX_STACK_LAYERS);
+  const groups: Layer[][] = [];
+  for (let index = 0, next = 0; index < count; index += 1) {
+    const size = Math.floor(open.length / count) + (index < open.length % count ? 1 : 0);
+    groups.push(open.slice(next, next + size));
+    next += size;
+  }
+  return groups.flatMap(withinLines);
+}
+
+function withinLines(group: Layer[]): Layer[][] {
+  const out: Layer[][] = [];
+  let lines = 0;
+  for (const layer of group) {
+    const last = out[out.length - 1];
+    if (last && lines + linesOf(layer) <= MAX_STACK_LINES) {
+      last.push(layer);
+      lines += linesOf(layer);
+    } else {
+      out.push([layer]);
+      lines = linesOf(layer);
+    }
+  }
+  return out;
 }
 
 function none(reason: string): StackRunPlan {

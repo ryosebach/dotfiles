@@ -163,7 +163,7 @@ export function PrereviewPanel({
     </View>
   );
   const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
-  // Layers of the stack next to this one, reviewed by one agent; only when the user asks for it.
+  // The group of layers of the stack this one is in, reviewed by one agent; only when the user asks.
   const plan = stack && stack.position !== null && pr.state === "OPEN" ? stackRunLayers(stack.stack, stack.position) : null;
   // The pre-review this pull request is in covers several layers of its stack.
   const stackRun = run?.stack ?? null;
@@ -190,34 +190,40 @@ export function PrereviewPanel({
         ) : null}
       </View>
 
-      {behind && reviewedHead ? (
+      {behind && reviewedHead && !stackRun ? (
         <View style={{ gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>
             {`PR に新しいコミットが push されました（${reviewedHead.slice(0, 7)} → ${pr.headSha.slice(0, 7)}）`}
           </Text>
           <Text style={muted}>
-            {stackRun
-              ? "Stack の事前レビューは、新しいコミットに続けて進められません。片付けてから、始め直してください。前回の案は「これまで」に残ります。"
-              : goesOn
-                ? "押すと、今のエージェントがワークツリーを新しいコミットに進めて、続けて見直します。やり取りは残ります。"
-                : run !== null
-                  ? "押すと、今のワークスペースを片付けて、新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"
-                  : "新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"}
+            {goesOn
+              ? "押すと、今のエージェントがワークツリーを新しいコミットに進めて、続けて見直します。やり取りは残ります。"
+              : run !== null
+                ? "押すと、今のワークスペースを片付けて、新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"
+                : "新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"}
           </Text>
-          {goesOn || stackRun ? null : models}
-          {stackRun ? null : (
-            <View style={{ flexDirection: "row" }}>
-              <Button
-                theme={theme}
-                icon="RefreshCw"
-                label={actions.rereview.isPending ? "準備中" : "新しいコミットをレビューし直す"}
-                active
-                disabled={actions.rereview.isPending || working}
-                onPress={() => actions.rereview.mutate({ headSha: pr.headSha, provider: goesOn && run?.provider ? run.provider : model })}
-              />
-            </View>
-          )}
-          {working && !stackRun ? <Text style={muted}>エージェントが動いている間は、レビューし直せません。終わってから押してください。</Text> : null}
+          {goesOn ? null : models}
+          <View style={{ flexDirection: "row" }}>
+            <Button
+              theme={theme}
+              icon="RefreshCw"
+              label={actions.rereview.isPending ? "準備中" : "新しいコミットをレビューし直す"}
+              active
+              disabled={actions.rereview.isPending || working}
+              onPress={() => actions.rereview.mutate({ headSha: pr.headSha, provider: goesOn && run?.provider ? run.provider : model })}
+            />
+          </View>
+          {working ? <Text style={muted}>エージェントが動いている間は、レビューし直せません。終わってから押してください。</Text> : null}
+        </View>
+      ) : null}
+
+      {/* A stack pre-review does not go on to new commits; it is archived and started again. */}
+      {behind && reviewedHead && stackRun ? (
+        <View style={{ gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>
+            {`PR に新しいコミットが push されました（${reviewedHead.slice(0, 7)} → ${pr.headSha.slice(0, 7)}）`}
+          </Text>
+          <Text style={muted}>Stack の事前レビューは、新しいコミットに続けて進められません。片付けてから、始め直してください。前回の案は「これまで」に残ります。</Text>
         </View>
       ) : null}
 
@@ -291,7 +297,10 @@ export function PrereviewPanel({
           ) : null}
           {chatOpen && chatAvailable && run.agentId ? (
             <View style={{ height: variant === "side" ? 520 : 460, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, overflow: "hidden" }}>
-              <AgentChat agentId={run.agentId} composer={{ controls: "none", placeholder: "この PR について、エージェントに聞く" }} />
+              <AgentChat
+                agentId={run.agentId}
+                composer={{ controls: "none", placeholder: stackRun ? "どの PR についてかを添えて、エージェントに聞く" : "この PR について、エージェントに聞く" }}
+              />
             </View>
           ) : null}
         </View>
@@ -309,7 +318,7 @@ export function PrereviewPanel({
               icon="Sparkles"
               label={actions.start.isPending ? "準備中" : reviews.length > 0 ? "もう一度レビューする" : "事前レビューを始める"}
               active
-              disabled={actions.start.isPending || actions.startStack.isPending}
+              disabled={actions.start.isPending}
               onPress={() => actions.start.mutate({ headSha: pr.headSha, provider: model })}
             />
           </View>

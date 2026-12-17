@@ -961,10 +961,10 @@ async function start(
 }
 
 /**
- * Starts one pre-review for several layers of the pull request's stack: those `stackRunLayers` picks
- * around it, which must be the `numbers` the user was shown. One agent reviews them all in a checkout
- * of the top one, which has the others in it, and hands back a review for each. The start holds the
- * queue of every layer, so nothing else starts on any of them meanwhile.
+ * Starts one pre-review for several layers of the pull request's stack: the group `stackRunLayers`
+ * puts it in, which must be the `numbers` the user was shown. One agent reviews them all in a
+ * checkout of the top one, which has the others in it, and hands back a review for each. The start
+ * holds the queue of every layer, so nothing else starts on any of them meanwhile.
  */
 export function startStackPrereview(
   paseo: Paseo,
