@@ -52,7 +52,8 @@
       "WebFetch(domain:*.npmjs.com)",
       "WebFetch(domain:*.npmjs.org)",
       "WebFetch(domain:www.apollographql.com)",
-      "WebSearch"
+      "WebSearch",
+      "mcp__paseo__job_board"
     ],
     "deny": [
       "Bash(sudo *)",
