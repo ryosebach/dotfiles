@@ -13,7 +13,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: help list deploy update init gitconfig claude
+.PHONY: help list deploy update init gitconfig claude paseo
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -33,6 +33,9 @@ claude: ## Link Claude Code config files to ~/.claude/ and ~/CLAUDE.md
 	@mkdir -p $(HOME)/.claude
 	@$(foreach val, $(CLAUDE_CONFIGS), ln -sfnv $(DOTPATH)/.claude/$(val) $(HOME)/.claude/$(val);)
 	@ln -sfnv $(DOTPATH)/CLAUDE.md $(HOME)/CLAUDE.md
+
+paseo: ## Enable Paseo plugins and install the ones in paseo/plugins
+	@bash $(DOTPATH)/etc/init/common/02_paseo_plugin_install.sh
 
 update: ## Fetch changes for this repo
 	git pull origin main
