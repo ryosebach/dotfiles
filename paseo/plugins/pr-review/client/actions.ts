@@ -15,6 +15,7 @@ export const SCOPES = {
 } as const;
 
 export type ActionSpec = {
+  /** Lowercase letters, digits and dots only, such as "list.next"; the app refuses anything else. */
   id: string;
   title: string;
   combo: string;
@@ -43,7 +44,7 @@ export const ACTIONS = {
   fileUnviewed: { id: "file.unviewed", title: "PR：次の未チェックのファイル", combo: "N", scope: SCOPES.review },
   fileViewed: { id: "file.viewed", title: "PR：Viewed を切り替える", combo: "V", scope: SCOPES.review },
   fileFilter: { id: "file.filter", title: "PR：ファイルを絞り込む", combo: "/", scope: SCOPES.review },
-  fileOnlyUnviewed: { id: "file.onlyUnviewed", title: "PR：未チェックのファイルだけにする（切り替え）", combo: "U", scope: SCOPES.review },
+  fileOnlyUnviewed: { id: "filter.unviewed", title: "PR：未チェックのファイルだけにする（切り替え）", combo: "U", scope: SCOPES.review },
   fileGitHub: { id: "file.github", title: "PR：ファイルを GitHub で開く", combo: "G", scope: SCOPES.review },
   reviewRefresh: { id: "review.refresh", title: "PR：再取得", combo: "R", scope: SCOPES.review },
   reviewSubmit: { id: "review.submit", title: "PR：レビューを送信", combo: "S", scope: SCOPES.review },

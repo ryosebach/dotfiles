@@ -41,9 +41,15 @@ export default function contribute(client: PluginClientContext) {
   bind(ACTIONS.openList);
 
   // The screens handle these with a mounted handler; without one open, the keys do nothing.
+  // An action the app refuses costs only that action, like a refused key.
   const screenActions: ActionSpec[] = Object.values(ACTIONS).filter((action) => action.id !== ACTIONS.openList.id);
   for (const action of screenActions) {
-    cleanups.push(client.addAction({ id: action.id, title: action.title, context: "global" }));
+    try {
+      cleanups.push(client.addAction({ id: action.id, title: action.title, context: "global" }));
+    } catch (error) {
+      console.error(`[pr-review] The action ${action.id} was refused`, error);
+      continue;
+    }
     bind(action);
   }
 
