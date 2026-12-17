@@ -26,14 +26,17 @@ export async function readReviews(ref: PrRef): Promise<StoredReview[]> {
 
 const writes = new Map<string, Promise<void>>();
 
-/** Adds a result. A second result of the same agent replaces its first. Writes to one file go one at a time. */
+/**
+ * Adds a result. A second result of the same agent on the same commit replaces its first; one on a
+ * newer commit, from an agent that went on, is kept beside it. Writes to one file go one at a time.
+ */
 export function saveReview(ref: PrRef, review: StoredReview): Promise<void> {
   const file = fileOf(ref);
   const previous = writes.get(file) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
-      const kept = (await readReviews(ref)).filter((entry) => entry.agentId !== review.agentId);
+      const kept = (await readReviews(ref)).filter((entry) => entry.agentId !== review.agentId || entry.headSha !== review.headSha);
       const reviews = [review, ...kept].sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : -1)).slice(0, KEEP);
       await mkdir(dirname(file), { recursive: true });
       // Written whole and renamed, so a reader never sees half a file.

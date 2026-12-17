@@ -51,6 +51,9 @@ type Actions = ReturnType<typeof usePrereviewActions>;
 
 const SEVERITY_ORDER = ["must", "should", "question", "nit"];
 
+/** A review in the history: an agent that went on to a new commit hands back one per commit. */
+const reviewKey = (review: StoredReview) => `${review.agentId}@${review.headSha}`;
+
 const modelLabel = (provider: string | null) => PREREVIEW_MODELS.find((option) => option.provider === provider)?.label ?? provider ?? "";
 
 function when(iso: string): string {
@@ -111,12 +114,12 @@ export function PrereviewPanel({
   // case the plugin's store could not keep it.
   const reviews = useMemo<StoredReview[]>(() => {
     const history = status?.history ?? [];
-    const live = run?.result && run.agentId && !history.some((entry) => entry.agentId === run.agentId)
+    const live = run?.result && run.agentId && !history.some((entry) => entry.agentId === run.agentId && entry.headSha === run.result?.headSha)
       ? [{ ...run.result, agentId: run.agentId, provider: run.provider ?? "", startedAt: run.startedAt }]
       : [];
     return [...live, ...history];
   }, [status, run]);
-  const shown = reviews.find((review) => review.agentId === picked) ?? reviews[0] ?? null;
+  const shown = reviews.find((review) => reviewKey(review) === picked) ?? reviews[0] ?? null;
 
   const archive = () => {
     if (!confirmArchive) return setConfirmArchive(true);
@@ -133,6 +136,28 @@ export function PrereviewPanel({
   }
 
   const working = run !== null && (run.agentStatus === "running" || run.agentStatus === "initializing");
+  // The pre-review, or the review handed back last, looks at an older commit than the pull request's.
+  const reviewedHead = run?.headSha ?? reviews[0]?.headSha ?? null;
+  const behind = status.cloned && reviewedHead !== null && reviewedHead !== pr.headSha && pr.state === "OPEN";
+  // The run's own agent is there and waiting, so a re-review goes on in its session.
+  const goesOn = run !== null && run.agentStatus === "idle";
+  const models = (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+      <Text style={muted}>モデル</Text>
+      {PREREVIEW_MODELS.map((option) => (
+        <Chip
+          key={option.provider}
+          theme={theme}
+          label={option.label}
+          active={model === option.provider}
+          onPress={() => {
+            lastModel = option.provider;
+            setModel(option.provider);
+          }}
+        />
+      ))}
+    </View>
+  );
   const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
 
   return (
@@ -155,6 +180,33 @@ export function PrereviewPanel({
           </Pressable>
         ) : null}
       </View>
+
+      {behind && reviewedHead ? (
+        <View style={{ gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>
+            {`PR に新しいコミットが push されました（${reviewedHead.slice(0, 7)} → ${pr.headSha.slice(0, 7)}）`}
+          </Text>
+          <Text style={muted}>
+            {goesOn
+              ? "押すと、今のエージェントがワークツリーを新しいコミットに進めて、続けて見直します。やり取りは残ります。"
+              : run !== null
+                ? "押すと、今のワークスペースを片付けて、新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"
+                : "新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"}
+          </Text>
+          {goesOn ? null : models}
+          <View style={{ flexDirection: "row" }}>
+            <Button
+              theme={theme}
+              icon="RefreshCw"
+              label={actions.rereview.isPending ? "準備中" : "新しいコミットをレビューし直す"}
+              active
+              disabled={actions.rereview.isPending || working}
+              onPress={() => actions.rereview.mutate({ headSha: pr.headSha, provider: goesOn && run?.provider ? run.provider : model })}
+            />
+          </View>
+          {working ? <Text style={muted}>エージェントが動いている間は、レビューし直せません。終わってから押してください。</Text> : null}
+        </View>
+      ) : null}
 
       {run !== null ? (
         <View style={{ gap: 8 }}>
@@ -216,28 +268,14 @@ export function PrereviewPanel({
             </View>
           ) : null}
         </View>
-      ) : status.cloned ? (
+      ) : status.cloned && !behind ? (
         <View style={{ gap: 8 }}>
           <Text style={muted}>
             {reviews.length > 0
-              ? "新しいコミットや別のモデルで、もう一度レビューできます。"
+              ? "別のモデルで、もう一度レビューできます。"
               : "この PR をチェックアウトしたワークツリーで、エージェントがレビューの案を書きます。案は差分の中に出し、GitHub には何も送りません。"}
           </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            <Text style={muted}>モデル</Text>
-            {PREREVIEW_MODELS.map((option) => (
-              <Chip
-                key={option.provider}
-                theme={theme}
-                label={option.label}
-                active={model === option.provider}
-                onPress={() => {
-                  lastModel = option.provider;
-                  setModel(option.provider);
-                }}
-              />
-            ))}
-          </View>
+          {models}
           <View style={{ flexDirection: "row" }}>
             <Button
               theme={theme}
@@ -256,11 +294,11 @@ export function PrereviewPanel({
           <Text style={muted}>これまで</Text>
           {reviews.map((review, index) => (
             <Chip
-              key={review.agentId}
+              key={reviewKey(review)}
               theme={theme}
               label={index === 0 ? `最新 ${when(review.submittedAt)}` : when(review.submittedAt)}
-              active={review.agentId === shown?.agentId}
-              onPress={() => setPicked(review.agentId)}
+              active={shown !== null && reviewKey(review) === reviewKey(shown)}
+              onPress={() => setPicked(reviewKey(review))}
             />
           ))}
         </View>

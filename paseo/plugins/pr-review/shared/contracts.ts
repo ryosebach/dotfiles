@@ -450,6 +450,17 @@ export const prereviewArchiveRpc = defineRpc({
   output: z.object({}),
 });
 
+/**
+ * Reviews the pull request's new head commit. The pre-review's own agent goes on in its session
+ * when it can (`continued`); otherwise the pre-review is archived and a new agent starts with the
+ * review handed back last. Either goes over what changed since.
+ */
+export const prereviewRereviewRpc = defineRpc({
+  name: "pr.prereview.rereview",
+  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema }),
+  output: z.object({ workspaceId: z.string(), agentId: z.string(), continued: z.boolean() }),
+});
+
 /** A GitHub stack: pull requests that build on each other, bottom first. */
 export const stackSchema = z.object({
   number: z.number().int(),

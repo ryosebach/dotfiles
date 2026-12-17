@@ -159,6 +159,7 @@ export function OverviewPane({
             chatOpen: prereviewChat.open,
             starting: prereviewActions.start.isPending,
             archiving: prereviewActions.archive.isPending,
+            rereviewing: prereviewActions.rereview.isPending,
             ready,
             unresolvedText,
             threads,
