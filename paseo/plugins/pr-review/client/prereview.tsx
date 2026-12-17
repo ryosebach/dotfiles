@@ -52,13 +52,14 @@ export function useHandledSuggestions(): (key: string) => boolean {
 
 /** The model picked last, so the next pre-review starts with it. */
 let lastModel: string = PREREVIEW_MODELS[0].provider;
-/** The effort picked last, always one the model takes; null for the provider's default. */
+/** The effort picked last, with the model picked last on the same screen; null for the provider's default. */
 let lastEffort: PrereviewEffort | null = null;
 
 /** The model a question from the diff starts an agent with, when the pull request has none. */
 export const preferredModel = () => lastModel;
-export const preferredEffort = () => lastEffort;
-export const preferredModelLabel = () => runLabel(lastModel, lastEffort);
+/** The effort picked last, when the model picked last takes it, so a pair the daemon refuses is never sent. */
+export const preferredEffort = () => (effortFits(lastModel, lastEffort) ? lastEffort : null);
+export const preferredModelLabel = () => runLabel(lastModel, preferredEffort());
 
 type Actions = ReturnType<typeof usePrereviewActions>;
 
@@ -110,7 +111,7 @@ export function PrereviewPanel({
   onClose?: () => void;
 }) {
   const [model, setModel] = useState(lastModel);
-  const [effort, setEffort] = useState(lastEffort);
+  const [effort, setEffort] = useState(preferredEffort);
   const setChatOpen = (update: boolean | ((open: boolean) => boolean)) => onChatOpen(typeof update === "function" ? update(chatOpen) : update);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
@@ -167,13 +168,13 @@ export function PrereviewPanel({
           label={option.label}
           active={model === option.provider}
           onPress={() => {
+            // An effort the new model does not take goes back to the default. The pair is kept
+            // together, as another open pull request may have picked the last one.
+            const next = effortFits(option.provider, effort) ? effort : null;
             lastModel = option.provider;
+            lastEffort = next;
             setModel(option.provider);
-            // An effort the new model does not take goes back to the default.
-            if (!effortFits(option.provider, effort)) {
-              lastEffort = null;
-              setEffort(null);
-            }
+            setEffort(next);
           }}
         />
       ))}
@@ -190,6 +191,7 @@ export function PrereviewPanel({
           label={option ? effortLabel(option) : "既定"}
           active={effort === option}
           onPress={() => {
+            lastModel = model;
             lastEffort = option;
             setEffort(option);
           }}
