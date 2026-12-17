@@ -1,0 +1,274 @@
+import { createHash } from "node:crypto";
+import type { PrDetail, PrFile, PrList, PrRef, PrSummary } from "../shared/contracts";
+import { gh, graphql, restList } from "./gh";
+
+const PR_FRAGMENT = `
+fragment Pr on PullRequest {
+  number title url isDraft updatedAt reviewDecision additions deletions changedFiles
+  author { login }
+  repository { name owner { login } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}`;
+
+const LIST_QUERY = `
+query($requested: String!, $reviewed: String!, $mine: String!) {
+  requested: search(query: $requested, type: ISSUE, first: 50) { nodes { ...Pr } }
+  reviewed: search(query: $reviewed, type: ISSUE, first: 50) { nodes { ...Pr } }
+  mine: search(query: $mine, type: ISSUE, first: 50) { nodes { ...Pr } }
+}
+${PR_FRAGMENT}`;
+
+const OPEN_PRS = "is:pr is:open archived:false sort:updated-desc";
+
+const LIST_SEARCHES = {
+  requested: `${OPEN_PRS} review-requested:@me`,
+  // A pull request leaves review-requested:@me once the user submits a review. Keeping it here
+  // means a re-review request or new commits are still easy to find.
+  reviewed: `${OPEN_PRS} reviewed-by:@me -author:@me -review-requested:@me`,
+  mine: `${OPEN_PRS} author:@me`,
+};
+
+const DETAIL_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      title url state isDraft headRefOid headRefName baseRefName
+      author { login }
+      files(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path viewerViewedState }
+      }
+    }
+  }
+}`;
+
+/** GitHub lists at most 3000 files of a pull request, 100 per page. */
+const MAX_FILE_PAGES = 30;
+const MAX_FILES = 3000;
+/** Clients poll the list; one GitHub search a minute is enough for all of them. */
+const LIST_TTL_MS = 60_000;
+/** File lists, with their diffs, are kept for the pull requests opened most recently. */
+const MAX_CACHED_PRS = 20;
+
+type RawPr = {
+  number?: number;
+  title?: string;
+  url?: string;
+  isDraft?: boolean;
+  updatedAt?: string;
+  reviewDecision?: string | null;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  author?: { login?: string } | null;
+  repository?: { name?: string; owner?: { login?: string } };
+  commits?: { nodes?: ({ commit?: { statusCheckRollup?: { state?: string } | null } } | null)[] };
+};
+
+type RawDetail = {
+  repository: {
+    pullRequest: {
+      title: string;
+      url: string;
+      state: string;
+      isDraft: boolean;
+      headRefOid: string;
+      headRefName: string;
+      baseRefName: string;
+      author: { login: string } | null;
+      files: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: ({ path: string; viewerViewedState: string | null } | null)[] | null;
+      } | null;
+    } | null;
+  } | null;
+};
+
+type RestFile = {
+  filename: string;
+  previous_filename?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch?: string;
+};
+
+function toSummary(raw: RawPr | null): PrSummary | null {
+  // Search results can hold issues as well; they come back as empty objects without a number.
+  if (!raw || typeof raw.number !== "number" || !raw.repository?.name || !raw.repository.owner?.login) return null;
+  return {
+    owner: raw.repository.owner.login,
+    repo: raw.repository.name,
+    number: raw.number,
+    title: raw.title ?? "",
+    url: raw.url ?? "",
+    author: raw.author?.login ?? null,
+    isDraft: raw.isDraft ?? false,
+    updatedAt: raw.updatedAt ?? "",
+    reviewDecision: raw.reviewDecision ?? null,
+    checks: raw.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+    additions: raw.additions ?? 0,
+    deletions: raw.deletions ?? 0,
+    changedFiles: raw.changedFiles ?? 0,
+  };
+}
+
+function summaries(result: { nodes?: (RawPr | null)[] } | null | undefined): PrSummary[] {
+  return (result?.nodes ?? []).map(toSummary).filter((pr): pr is PrSummary => pr !== null);
+}
+
+let listCache: { at: number; value: PrList } | null = null;
+let listInFlight: Promise<PrList> | null = null;
+
+/** Drops the cached list, so the next request reads GitHub again. */
+export function forgetList(): void {
+  listCache = null;
+}
+
+export function listPrs(refresh: boolean): Promise<PrList> {
+  if (!refresh && listCache && Date.now() - listCache.at < LIST_TTL_MS) return Promise.resolve(listCache.value);
+  if (listInFlight) return listInFlight;
+  listInFlight = fetchList().finally(() => {
+    listInFlight = null;
+  });
+  return listInFlight;
+}
+
+async function fetchList(): Promise<PrList> {
+  type Result = { nodes?: (RawPr | null)[] } | null;
+  const data = await graphql<{ requested: Result; reviewed: Result; mine: Result }>(LIST_QUERY, LIST_SEARCHES);
+  const value: PrList = {
+    reviewRequested: summaries(data.requested),
+    reviewedByMe: summaries(data.reviewed),
+    mine: summaries(data.mine),
+    fetchedAt: new Date().toISOString(),
+  };
+  listCache = { at: Date.now(), value };
+  return value;
+}
+
+const filesCache = new Map<string, { headSha: string; files: RestFile[] }>();
+
+function cacheKey(ref: PrRef): string {
+  return `${ref.owner}/${ref.repo}#${ref.number}`;
+}
+
+async function restFiles(ref: PrRef, headSha: string, refresh: boolean): Promise<RestFile[]> {
+  const key = cacheKey(ref);
+  const cached = filesCache.get(key);
+  if (!refresh && cached?.headSha === headSha) return cached.files;
+  const files = await restList<RestFile>(`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/files?per_page=100`);
+  filesCache.delete(key);
+  filesCache.set(key, { headSha, files });
+  while (filesCache.size > MAX_CACHED_PRS) {
+    const oldest = filesCache.keys().next().value;
+    if (oldest === undefined) break;
+    filesCache.delete(oldest);
+  }
+  return files;
+}
+
+/** Title, branches and files of a pull request, with the viewer's Viewed state of each file. */
+export async function prDetail(ref: PrRef, refresh: boolean): Promise<PrDetail> {
+  const viewed = new Map<string, string | null>();
+  let pr: NonNullable<NonNullable<RawDetail["repository"]>["pullRequest"]> | null = null;
+  let after: string | undefined;
+  for (let page = 0; page < MAX_FILE_PAGES; page++) {
+    const data = await graphql<RawDetail>(DETAIL_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number, after });
+    const current = data.repository?.pullRequest;
+    if (!current) throw new Error(`${cacheKey(ref)} が見つかりません。`);
+    pr ??= current;
+    for (const node of current.files?.nodes ?? []) {
+      if (node) viewed.set(node.path, node.viewerViewedState);
+    }
+    if (!current.files?.pageInfo.hasNextPage || !current.files.pageInfo.endCursor) break;
+    after = current.files.pageInfo.endCursor;
+  }
+  if (!pr) throw new Error(`${cacheKey(ref)} が見つかりません。`);
+
+  const rest = await restFiles(ref, pr.headRefOid, refresh);
+  const files: PrFile[] = rest.map((file) => ({
+    path: file.filename,
+    previousPath: file.previous_filename ?? null,
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    viewedState: viewed.get(file.filename) ?? null,
+    hasPatch: typeof file.patch === "string" && file.patch.length > 0,
+    // GitHub anchors each file in "Files changed" with the SHA-256 of its path.
+    githubUrl: `${pr.url}/files#diff-${createHash("sha256").update(file.filename).digest("hex")}`,
+  }));
+  return {
+    title: pr.title,
+    url: pr.url,
+    author: pr.author?.login ?? null,
+    state: pr.state,
+    isDraft: pr.isDraft,
+    baseRef: pr.baseRefName,
+    headRef: pr.headRefName,
+    headSha: pr.headRefOid,
+    files,
+    filesTruncated: rest.length >= MAX_FILES,
+  };
+}
+
+const HEAD_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid } }
+}`;
+
+/**
+ * The diff of one file at `headSha`. `stale` means the pull request has moved to another head
+ * commit, and the client should load the detail again.
+ */
+export async function filePatch(ref: PrRef, headSha: string, path: string): Promise<{ patch: string | null; stale: boolean }> {
+  let cached = filesCache.get(cacheKey(ref));
+  if (!cached || cached.headSha !== headSha) {
+    // The cache was dropped (a plugin reload, or many pull requests opened since) or is older.
+    // Fill it again only while the pull request still has the head the client is showing.
+    const data = await graphql<{ repository: { pullRequest: { headRefOid: string } | null } | null }>(HEAD_QUERY, {
+      owner: ref.owner,
+      repo: ref.repo,
+      number: ref.number,
+    });
+    if (data.repository?.pullRequest?.headRefOid !== headSha) return { patch: null, stale: true };
+    await restFiles(ref, headSha, false);
+    cached = filesCache.get(cacheKey(ref));
+    if (!cached) return { patch: null, stale: true };
+  }
+  const file = cached.files.find((candidate) => candidate.filename === path);
+  return { patch: file?.patch ?? null, stale: false };
+}
+
+/** Larger files are not sent to the app; the diff still shows their hunks. */
+const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+const MAX_CACHED_TEXTS = 50;
+const textCache = new Map<string, { text: string | null; tooLarge: boolean }>();
+
+/** The content of a file at a commit, read through the contents API as raw text. */
+export async function fileText(ref: PrRef, headSha: string, path: string): Promise<{ text: string | null; tooLarge: boolean }> {
+  const key = `${cacheKey(ref)}@${headSha}:${path}`;
+  const cached = textCache.get(key);
+  if (cached) return cached;
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  let raw: string | null;
+  try {
+    raw = await gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${ref.owner}/${ref.repo}/contents/${encoded}?ref=${headSha}`]);
+  } catch (error) {
+    // The file does not exist at this commit.
+    if (error instanceof Error && /HTTP 404/.test(error.message)) raw = null;
+    else throw error;
+  }
+  let result: { text: string | null; tooLarge: boolean };
+  if (raw === null) result = { text: null, tooLarge: false };
+  else if (Buffer.byteLength(raw) > MAX_TEXT_BYTES) result = { text: null, tooLarge: true };
+  else if (raw.includes("\u0000")) result = { text: null, tooLarge: false };
+  else result = { text: raw, tooLarge: false };
+  textCache.set(key, result);
+  while (textCache.size > MAX_CACHED_TEXTS) {
+    const oldest = textCache.keys().next().value;
+    if (oldest === undefined) break;
+    textCache.delete(oldest);
+  }
+  return result;
+}

@@ -1,0 +1,56 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { filePatch, fileText, listPrs, prDetail } from "./server/github";
+import { prOverview } from "./server/overview";
+import { addComment, deleteComment, editComment, mergePr, prThreads, setViewed, submitReview } from "./server/review";
+import {
+  addCommentRpc,
+  deleteCommentRpc,
+  editCommentRpc,
+  filePatchRpc,
+  fileTextRpc,
+  listPrsRpc,
+  mergePrRpc,
+  prDetailRpc,
+  prOverviewRpc,
+  prThreadsRpc,
+  setViewedRpc,
+  submitReviewRpc,
+} from "./shared/contracts";
+
+/**
+ * Talks to GitHub through the `gh` CLI of the daemon machine, with the account it is logged in to.
+ * Line comments go to the user's pending review, which only the user sees until it is submitted;
+ * only `pr.review.submit` and `pr.merge` change what others see, and only when the user asks.
+ */
+export default function contribute(server: PluginServerContext) {
+  server.handle(listPrsRpc, ({ refresh }) => listPrs(refresh === true));
+  server.handle(prDetailRpc, ({ refresh, ...ref }) => prDetail(ref, refresh === true));
+  server.handle(filePatchRpc, ({ headSha, path, ...ref }) => filePatch(ref, headSha, path));
+  server.handle(fileTextRpc, ({ headSha, path, ...ref }) => fileText(ref, headSha, path));
+  server.handle(prThreadsRpc, (ref) => prThreads(ref));
+  server.handle(prOverviewRpc, (ref) => prOverview(ref));
+  server.handle(setViewedRpc, async ({ headSha, path, viewed, ...ref }) => {
+    await setViewed(ref, headSha, path, viewed);
+    return {};
+  });
+  server.handle(addCommentRpc, async ({ headSha, path, line, side, startLine, startSide, body, ...ref }) => {
+    await addComment(ref, headSha, { path, line, side, startLine, startSide, body });
+    return {};
+  });
+  server.handle(editCommentRpc, async ({ commentId, body, ...ref }) => {
+    await editComment(ref, commentId, body);
+    return {};
+  });
+  server.handle(deleteCommentRpc, async ({ commentId, ...ref }) => {
+    await deleteComment(ref, commentId);
+    return {};
+  });
+  server.handle(mergePrRpc, async ({ headSha, method, ...ref }) => {
+    await mergePr(ref, headSha, method);
+    return {};
+  });
+  server.handle(submitReviewRpc, ({ headSha, event, body, expectedComments, ...ref }) =>
+    submitReview(ref, headSha, event, body, expectedComments),
+  );
+  return () => {};
+}

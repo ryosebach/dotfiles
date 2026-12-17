@@ -1,0 +1,61 @@
+/**
+ * Keyboard actions of the plugin. Each screen answers its own keys through a scope, so J moves in
+ * the PR list on the list and between files on a pull request. The user can change every key in
+ * Settings → Shortcuts.
+ *
+ * Keys without Cmd, Ctrl or Alt do nothing while the user types in a text field, so a letter key
+ * never fires while a comment is being written.
+ */
+
+export const SCOPES = {
+  list: "pr-list",
+  review: "pr-review",
+  submit: "pr-review-submit",
+  merge: "pr-merge",
+} as const;
+
+export type ActionSpec = {
+  /** Lowercase letters, digits and dots only, such as "list.next"; the app refuses anything else. */
+  id: string;
+  title: string;
+  combo: string;
+  scope?: string;
+  /** More keys for the same action. Each has its own id, under which Settings keeps the user's keys. */
+  extra?: readonly { id: string; combo: string }[];
+};
+
+export const ACTIONS = {
+  openList: { id: "prs.open", title: "PR 一覧を開く", combo: "Cmd+Shift+I" },
+
+  listNext: { id: "list.next", title: "PR 一覧：次の PR", combo: "J", scope: SCOPES.list },
+  listPrevious: { id: "list.previous", title: "PR 一覧：前の PR", combo: "K", scope: SCOPES.list },
+  listOpen: {
+    id: "list.open",
+    title: "PR 一覧：PR を開く",
+    combo: "O",
+    scope: SCOPES.list,
+    extra: [{ id: "list.open.enter", combo: "Enter" }],
+  },
+  listGitHub: { id: "list.github", title: "PR 一覧：GitHub で開く", combo: "G", scope: SCOPES.list },
+  listRefresh: { id: "list.refresh", title: "PR 一覧：再取得", combo: "R", scope: SCOPES.list },
+
+  fileNext: { id: "file.next", title: "PR：次のファイル（概要では下にスクロール）", combo: "J", scope: SCOPES.review },
+  filePrevious: { id: "file.previous", title: "PR：前のファイル（概要では上にスクロール）", combo: "K", scope: SCOPES.review },
+  fileUnviewed: { id: "file.unviewed", title: "PR：次の未チェックのファイル", combo: "N", scope: SCOPES.review },
+  fileViewed: { id: "file.viewed", title: "PR：Viewed を切り替える", combo: "V", scope: SCOPES.review },
+  fileFilter: { id: "file.filter", title: "PR：ファイルを絞り込む", combo: "/", scope: SCOPES.review },
+  fileOnlyUnviewed: { id: "filter.unviewed", title: "PR：未チェックのファイルだけにする（切り替え）", combo: "U", scope: SCOPES.review },
+  fileGitHub: { id: "file.github", title: "PR：ファイルを GitHub で開く", combo: "G", scope: SCOPES.review },
+  reviewRefresh: { id: "review.refresh", title: "PR：再取得", combo: "R", scope: SCOPES.review },
+  reviewSubmit: { id: "review.submit", title: "PR：レビューを送信", combo: "S", scope: SCOPES.review },
+  reviewBack: { id: "review.back", title: "PR：PR 一覧に戻る", combo: "B", scope: SCOPES.review },
+  // Opens the merge dialog; only Cmd+Enter in the dialog merges.
+  reviewMerge: { id: "review.merge", title: "PR：マージのダイアログを開く", combo: "M", scope: SCOPES.review },
+  viewToggle: { id: "view.toggle", title: "PR：ファイルごとの表示とすべての表示を切り替える", combo: "A", scope: SCOPES.review },
+  viewOverview: { id: "view.overview", title: "PR：概要と差分を切り替える", combo: "O", scope: SCOPES.review },
+
+  // Mod+Enter only inside the dialog, so Enter in a comment box never opens or sends a review.
+  reviewSend: { id: "review.send", title: "レビューの送信を確定する", combo: "Mod+Enter", scope: SCOPES.submit },
+  // Only inside the merge dialog, which shows what will be merged and how.
+  mergeRun: { id: "merge.run", title: "マージを確定する", combo: "Mod+Enter", scope: SCOPES.merge },
+} satisfies Record<string, ActionSpec>;
