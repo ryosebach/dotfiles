@@ -9,23 +9,35 @@
  * - Mermaid diagrams that Paseo would show as code are rewritten so that it draws them (see
  *   `adaptMermaid`).
  *
- * Other code blocks and inline code stay as they are.
+ * Other code blocks and inline code stay as they are, in blockquotes and list items too.
  *
  * This module has no imports so that it can run outside the Paseo bundle as well.
  */
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/** A code fence, after the `>` of the blockquotes and the indentation of the list items it is in. */
+const FENCE = /^((?:[ \t]*>)*[ \t]*)(`{3,}|~{3,})/;
 
 export function cleanMarkdown(text: string): string {
   const out: string[] = [];
-  // `body` is where the lines of the block start in `out`.
-  let fence: { char: string; size: number; mermaid: boolean; body: number } | null = null;
+  // `prefix` is what comes before the opening fence; `body` is where the lines of the block start in `out`.
+  let fence: { char: string; size: number; prefix: string; mermaid: boolean; body: number } | null = null;
   let inComment = false;
   for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    // A block in a blockquote ends with the quote, at the first line with fewer `>`.
+    if (fence && quoteDepth(line) < quoteDepth(fence.prefix)) {
+      if (fence.mermaid) adaptMermaidLines(out, fence.body, fence.prefix);
+      fence = null;
+    }
     if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.size) {
-        if (fence.mermaid) adaptMermaidLines(out, fence.body);
+      const close = FENCE.exec(line);
+      if (
+        close &&
+        close[2][0] === fence.char &&
+        close[2].length >= fence.size &&
+        line.slice(close[0].length).trim() === "" &&
+        closesAt(close[1], fence.prefix)
+      ) {
+        if (fence.mermaid) adaptMermaidLines(out, fence.body, fence.prefix);
         fence = null;
       }
       out.push(line);
@@ -43,7 +55,7 @@ export function cleanMarkdown(text: string): string {
     if (open) {
       out.push(rest);
       const mermaid = /^mermaid(?:\s|$)/i.test(rest.slice(open[0].length).trim());
-      fence = { char: open[1][0], size: open[1].length, mermaid, body: out.length };
+      fence = { char: open[2][0], size: open[2].length, prefix: open[1], mermaid, body: out.length };
       continue;
     }
     const { kept, openComment } = dropComments(rest);
@@ -53,11 +65,25 @@ export function cleanMarkdown(text: string): string {
     out.push(outsideInlineCode(kept, (part) => convertHtml(part, isTableRow(kept))));
   }
   // A block that is never closed runs to the end of the text.
-  if (fence?.mermaid) adaptMermaidLines(out, fence.body);
+  if (fence?.mermaid) adaptMermaidLines(out, fence.body, fence.prefix);
   return out
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/** How many blockquotes a line is in, by the `>` at its start. */
+function quoteDepth(line: string): number {
+  return (/^(?:[ \t]*>)*/.exec(line)?.[0] ?? "").split(">").length - 1;
+}
+
+/**
+ * Whether a fence after `prefix` can close a block that opened after `opening`: in as many
+ * blockquotes, and indented no more than three columns further, as CommonMark has it.
+ */
+function closesAt(prefix: string, opening: string): boolean {
+  const indent = (text: string) => text.slice(text.lastIndexOf(">") + 1).replace(/\t/g, "    ").length;
+  return quoteDepth(prefix) === quoteDepth(opening) && indent(prefix) <= indent(opening) + 3;
 }
 
 /** Removes `<!-- -->` from a line. A comment that does not end on the line hides what follows. */
@@ -143,11 +169,23 @@ function refusedByPaseo(source: string): boolean {
   }
 }
 
-/** Rewrites the Mermaid source in `lines`, from `start` to the end, in place. */
-function adaptMermaidLines(lines: string[], start: number): void {
-  const source = lines.slice(start).join("\n");
+/**
+ * Rewrites the Mermaid source in `lines`, from `start` to the end, in place. In a blockquote each
+ * line carries the quote's `>`, which Mermaid never sees: it comes off for the rewrite and goes back
+ * on after it. Indentation can stay, as Mermaid skips it.
+ */
+function adaptMermaidLines(lines: string[], start: number, prefix: string): void {
+  const depth = quoteDepth(prefix);
+  const marker = new RegExp(`^(?:[ \\t]*>){${depth}}${depth > 0 ? " ?" : ""}`);
+  const source = lines
+    .slice(start)
+    .map((line) => line.replace(marker, ""))
+    .join("\n");
   const adapted = adaptMermaid(source);
-  if (adapted !== source) lines.splice(start, lines.length - start, ...adapted.split("\n"));
+  if (adapted === source) return;
+  const quote = /^(?:[ \t]*>)*/.exec(prefix)?.[0] ?? "";
+  const quoted = adapted.split("\n").map((line) => (depth === 0 || line === "" ? quote + line : `${quote} ${line}`));
+  lines.splice(start, lines.length - start, ...quoted);
 }
 
 /**
@@ -192,7 +230,7 @@ const ADAPTERS = new Map<string, (source: string) => string>([
 
 /** The keyword that names the diagram type: the first word after front matter, directives and comments. */
 function diagramType(source: string): string {
-  const text = source.replace(/^\s*---\n[\s\S]*?\n---[^\S\n]*\n/, "").replace(/%%\{[\s\S]*?\}%%/g, "");
+  const text = source.replace(/^\s*---\n[\s\S]*?\n[ \t]*---[^\S\n]*\n/, "").replace(/%%\{[\s\S]*?\}%%/g, "");
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (trimmed !== "" && !trimmed.startsWith("%%")) return /^[\w-]+/.exec(trimmed)?.[0] ?? "";
