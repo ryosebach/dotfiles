@@ -13,7 +13,12 @@ import {
   mergePrRpc,
   prDetailRpc,
   prOverviewRpc,
+  prStackRpc,
   prThreadsRpc,
+  prereviewArchiveRpc,
+  prereviewAskRpc,
+  prereviewStartRpc,
+  prereviewStatusRpc,
   setViewedRpc,
   submitReviewRpc,
   type MergeMethod,
@@ -30,6 +35,9 @@ export const listKey = ["prs"] as const;
 export const detailKey = (ref: PrRef) => ["pr", ref.owner, ref.repo, ref.number] as const;
 export const threadsKey = (ref: PrRef) => ["threads", ref.owner, ref.repo, ref.number] as const;
 export const overviewKey = (ref: PrRef) => ["overview", ref.owner, ref.repo, ref.number] as const;
+export const prereviewKey = (ref: PrRef) => ["prereview", ref.owner, ref.repo, ref.number] as const;
+export const stackKey = (ref: PrRef) => ["stack", ref.owner, ref.repo, ref.number] as const;
+const patchKey = (ref: PrRef, headSha: string, path: string | null) => ["patch", ref.owner, ref.repo, ref.number, headSha, path] as const;
 
 export function usePrList() {
   const listPrs = useRpc(listPrsRpc);
@@ -52,6 +60,12 @@ export function useThreads(ref: PrRef) {
   return useQuery({ queryKey: threadsKey(ref), queryFn: () => prThreads(ref), staleTime: 15_000, refetchOnWindowFocus: true });
 }
 
+/** The GitHub stack of a pull request, for the stack bar. */
+export function usePrStack(ref: PrRef) {
+  const prStack = useRpc(prStackRpc);
+  return useQuery({ queryKey: stackKey(ref), queryFn: () => prStack(ref), staleTime: 30_000, refetchOnWindowFocus: true });
+}
+
 /** The description, reviewers, checks and conversation, loaded once the overview is opened. */
 export function usePrOverview(ref: PrRef, enabled: boolean) {
   const prOverview = useRpc(prOverviewRpc);
@@ -72,12 +86,48 @@ export function usePrOverview(ref: PrRef, enabled: boolean) {
 export function useFilePatch(ref: PrRef, headSha: string, path: string | null, enabled: boolean) {
   const filePatch = useRpc(filePatchRpc);
   return useQuery({
-    queryKey: ["patch", ref.owner, ref.repo, ref.number, headSha, path],
+    queryKey: patchKey(ref, headSha, path),
     queryFn: () => filePatch({ ...ref, headSha, path: path ?? "" }),
     enabled: enabled && path !== null,
     // A head commit never changes its diff.
     staleTime: Infinity,
   });
+}
+
+/**
+ * Loads a pull request into the cache before the user opens it: its detail, comments, overview and
+ * pre-review, and the diff of its first file. Resolves once all of it is in. Anything still fresh
+ * in the cache is not asked for again. A stack's neighbors are loaded this way, so moving through
+ * the stack shows each page at once.
+ */
+export function usePrefetchPr() {
+  const client = useQueryClient();
+  const detail = useRpc(prDetailRpc);
+  const threads = useRpc(prThreadsRpc);
+  const overview = useRpc(prOverviewRpc);
+  const prereview = useRpc(prereviewStatusRpc);
+  const patch = useRpc(filePatchRpc);
+  return useCallback(
+    async (ref: PrRef) => {
+      const loaded = await client.fetchQuery({ queryKey: detailKey(ref), queryFn: () => detail(ref), staleTime: 30_000 }).catch(() => null);
+      const first = loaded?.files?.find((file) => file.hasPatch);
+      await Promise.allSettled([
+        client.prefetchQuery({ queryKey: threadsKey(ref), queryFn: () => threads(ref), staleTime: 15_000 }),
+        client.prefetchQuery({ queryKey: overviewKey(ref), queryFn: () => overview(ref), staleTime: 30_000 }),
+        client.prefetchQuery({ queryKey: prereviewKey(ref), queryFn: () => prereview(ref), staleTime: 10_000 }),
+        ...(loaded && first
+          ? [
+              client.prefetchQuery({
+                queryKey: patchKey(ref, loaded.headSha, first.path),
+                queryFn: () => patch({ ...ref, headSha: loaded.headSha, path: first.path }),
+                staleTime: Infinity,
+              }),
+            ]
+          : []),
+      ]);
+    },
+    [client, detail, threads, overview, prereview, patch],
+  );
 }
 
 /** The whole new file, loaded only once the user expands lines around a hunk. */
@@ -215,3 +265,57 @@ export function useReviewActions(ref: PrRef, headSha: string) {
 }
 
 export type ReviewActions = ReturnType<typeof useReviewActions>;
+
+/** The pre-review of a pull request. While its agent works, it is read again every few seconds. */
+export function usePrereview(ref: PrRef) {
+  const status = useRpc(prereviewStatusRpc);
+  return useQuery({
+    queryKey: prereviewKey(ref),
+    queryFn: () => status(ref),
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    // Also after a first result: the agent may be asked to go on and hand its review over again.
+    refetchInterval: (query) => {
+      const run = query.state.data?.run;
+      const working = run && (run.agentStatus === "running" || run.agentStatus === "initializing");
+      return working ? 5_000 : false;
+    },
+  });
+}
+
+export function usePrereviewActions(ref: PrRef) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const startCall = useRpc(prereviewStartRpc);
+  const archiveCall = useRpc(prereviewArchiveRpc);
+  const askCall = useRpc(prereviewAskRpc);
+  const refresh = () => client.invalidateQueries({ queryKey: prereviewKey(ref) });
+  const start = useMutation({
+    mutationFn: (input: { headSha: string; provider: string }) => startCall({ ...ref, ...input }),
+    onSuccess: () => {
+      toast.show("事前レビューを始めました", { variant: "success" });
+      void refresh();
+    },
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  const archive = useMutation({
+    mutationFn: () => archiveCall(ref),
+    onSuccess: () => void refresh(),
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  const ask = useMutation({
+    mutationFn: (input: { headSha: string; provider: string; text: string }) => askCall({ ...ref, ...input }),
+    onSuccess: () => void refresh(),
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  return { start, archive, ask };
+}

@@ -48,14 +48,21 @@ export const ACTIONS = {
   fileGitHub: { id: "file.github", title: "PR：ファイルを GitHub で開く", combo: "G", scope: SCOPES.review },
   reviewRefresh: { id: "review.refresh", title: "PR：再取得", combo: "R", scope: SCOPES.review },
   reviewSubmit: { id: "review.submit", title: "PR：レビューを送信", combo: "S", scope: SCOPES.review },
+  reviewSubmitApprove: { id: "review.approve", title: "PR：承認を選んでレビューの送信ダイアログを開く", combo: "Shift+S", scope: SCOPES.review },
   reviewBack: { id: "review.back", title: "PR：PR 一覧に戻る", combo: "B", scope: SCOPES.review },
   // Opens the merge dialog; only Cmd+Enter in the dialog merges.
   reviewMerge: { id: "review.merge", title: "PR：マージのダイアログを開く", combo: "M", scope: SCOPES.review },
   viewToggle: { id: "view.toggle", title: "PR：ファイルごとの表示とすべての表示を切り替える", combo: "A", scope: SCOPES.review },
   viewOverview: { id: "view.overview", title: "PR：概要と差分を切り替える", combo: "O", scope: SCOPES.review },
+  prereviewPane: { id: "view.prereview", title: "PR：事前レビューの欄を開く・閉じる", combo: "P", scope: SCOPES.review },
+  // Shift+J and Shift+K move through a stack the way J and K move through the list: the list shows
+  // a stack from its first layer down, so J goes to the next layer and K to the one before.
+  stackNext: { id: "stack.next", title: "PR：Stack の次の PR に移る", combo: "Shift+J", scope: SCOPES.review },
+  stackPrevious: { id: "stack.previous", title: "PR：Stack の前の PR に移る", combo: "Shift+K", scope: SCOPES.review },
 
   // Mod+Enter only inside the dialog, so Enter in a comment box never opens or sends a review.
   reviewSend: { id: "review.send", title: "レビューの送信を確定する", combo: "Mod+Enter", scope: SCOPES.submit },
+  reviewSendApprove: { id: "review.send.approve", title: "レビューを承認として送信する", combo: "Mod+Shift+Enter", scope: SCOPES.submit },
   // Only inside the merge dialog, which shows what will be merged and how.
   mergeRun: { id: "merge.run", title: "マージを確定する", combo: "Mod+Enter", scope: SCOPES.merge },
 } satisfies Record<string, ActionSpec>;

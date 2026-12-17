@@ -36,6 +36,20 @@ export function dropDraft(key: string): void {
   drafts.delete(key);
 }
 
+/** Counts text put into a draft from outside its box, so an open box can be drawn again with it. */
+const revisions = new Map<string, number>();
+
+export function draftRevision(key: string): number {
+  return revisions.get(key) ?? 0;
+}
+
+/** Adds text after what the draft already holds, as a new paragraph. */
+export function appendToDraft(key: string, text: string): void {
+  const written = drafts.get(key);
+  drafts.set(key, written ? `${written}\n\n${text}` : text);
+  revisions.set(key, draftRevision(key) + 1);
+}
+
 /** Lines of a file that have a new comment being written, as `lineKey` keys. */
 export function draftLines(ref: PrRef, path: string): string[] {
   const start = prefix(ref, path);

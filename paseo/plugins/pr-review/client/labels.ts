@@ -127,3 +127,17 @@ export function checkSummary(checks: readonly { state: string }[]): string {
     .map((state) => `${checkBadge(state).label} ${counts.get(state)}`)
     .join("・");
 }
+
+/** How much a pre-review suggestion matters, as the agent rated it. */
+export function severityBadge(severity: string): BadgeSpec {
+  switch (severity) {
+    case "must":
+      return { tone: "danger", icon: "CircleAlert", label: "要修正" };
+    case "should":
+      return { tone: "warning", icon: "TriangleAlert", label: "改善" };
+    case "question":
+      return { tone: "muted", icon: "CircleHelp", label: "質問" };
+    default:
+      return { tone: "muted", icon: "Minus", label: "細かい点" };
+  }
+}

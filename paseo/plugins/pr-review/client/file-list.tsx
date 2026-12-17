@@ -149,6 +149,7 @@ function KeyHelp({ theme }: { theme: Theme }) {
       {entry(ACTIONS.fileViewed.id, "Viewed")}
       {entry(ACTIONS.fileFilter.id, "絞り込み")}
       {entry(ACTIONS.reviewSubmit.id, "送信")}
+      {entry(ACTIONS.reviewSubmitApprove.id, "承認で送信")}
       {entry(ACTIONS.viewOverview.id, "概要")}
     </View>
   );

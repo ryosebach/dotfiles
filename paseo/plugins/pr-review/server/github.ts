@@ -8,6 +8,8 @@ fragment Pr on PullRequest {
   author { login }
   repository { name owner { login } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  stack { id number size }
+  stackEntry { position }
 }`;
 
 const LIST_QUERY = `
@@ -63,6 +65,8 @@ type RawPr = {
   author?: { login?: string } | null;
   repository?: { name?: string; owner?: { login?: string } };
   commits?: { nodes?: ({ commit?: { statusCheckRollup?: { state?: string } | null } } | null)[] };
+  stack?: { id?: string; number?: number; size?: number } | null;
+  stackEntry?: { position?: number } | null;
 };
 
 type RawDetail = {
@@ -110,6 +114,10 @@ function toSummary(raw: RawPr | null): PrSummary | null {
     additions: raw.additions ?? 0,
     deletions: raw.deletions ?? 0,
     changedFiles: raw.changedFiles ?? 0,
+    stack:
+      raw.stack?.id && typeof raw.stack.number === "number" && typeof raw.stackEntry?.position === "number"
+        ? { id: raw.stack.id, number: raw.stack.number, size: raw.stack.size ?? 0, position: raw.stackEntry.position }
+        : null,
   };
 }
 

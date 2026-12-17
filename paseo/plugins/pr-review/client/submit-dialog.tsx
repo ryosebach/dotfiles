@@ -1,5 +1,5 @@
 import { useActionHandler, useActionScope } from "@getpaseo/plugin/client";
-import { Modal, TextInput } from "@getpaseo/plugin/client/ui";
+import { Modal, Shortcut, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import type { PrRef, ReviewEvent } from "../shared/contracts";
@@ -20,6 +20,7 @@ export function SubmitDialog({
   pending,
   actions,
   open,
+  initialEvent,
   onClose,
 }: {
   theme: Theme;
@@ -27,13 +28,15 @@ export function SubmitDialog({
   pending: number;
   actions: ReviewActions;
   open: boolean;
+  /** The kind of review the dialog starts with: S opens it on a comment, Shift+S on an approval. */
+  initialEvent: ReviewEvent;
   onClose: () => void;
 }) {
   return (
     <Modal title="レビューを送信" open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       <Modal.Content>
         {/* Mounted only while open, so Cmd+Enter cannot publish anything with the dialog closed. */}
-        {open ? <SubmitBody theme={theme} prRef={prRef} pending={pending} actions={actions} onClose={onClose} /> : null}
+        {open ? <SubmitBody theme={theme} prRef={prRef} pending={pending} actions={actions} initialEvent={initialEvent} onClose={onClose} /> : null}
       </Modal.Content>
     </Modal>
   );
@@ -48,15 +51,17 @@ function SubmitBody({
   prRef,
   pending,
   actions,
+  initialEvent,
   onClose,
 }: {
   theme: Theme;
   prRef: PrRef;
   pending: number;
   actions: ReviewActions;
+  initialEvent: ReviewEvent;
   onClose: () => void;
 }) {
-  const [event, setEvent] = useState<ReviewEvent>("COMMENT");
+  const [event, setEvent] = useState<ReviewEvent>(initialEvent);
   const [body, setBody] = useState("");
   const bodyFocus = useFieldFocus(theme);
   const small = theme.fontSize?.sm ?? 12;
@@ -68,9 +73,19 @@ function SubmitBody({
     if (canSend) actions.submit.mutate({ event, body, expectedComments: pending }, { onSuccess: onClose });
   };
 
+  // Cmd+Shift+Enter approves, from a comment or an approval; an approval needs no text or comments.
+  // With a change request picked it does nothing, so a slip of Shift never approves those words.
+  const canApprove = !busy && event !== "REQUEST_CHANGES";
+  const approve = () => {
+    if (!canApprove) return;
+    setEvent("APPROVE");
+    actions.submit.mutate({ event: "APPROVE", body, expectedComments: pending }, { onSuccess: onClose });
+  };
+
   // A scope inside the dialog stays active while it is open; the review screen's keys do not.
   const scope = useActionScope(SCOPES.submit);
   useActionHandler(ACTIONS.reviewSend.id, send, { scope, enabled: canSend });
+  useActionHandler(ACTIONS.reviewSendApprove.id, approve, { scope, enabled: canApprove });
 
   return (
     <>
@@ -113,6 +128,10 @@ function SubmitBody({
               onPress={() => setEvent(option.event)}
             />
           ))}
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Shortcut action={ACTIONS.reviewSendApprove.id} />
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>承認として送信（「変更を依頼」を選んでいるときは効かない）</Text>
         </View>
         {event === "APPROVE" ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: small }}>

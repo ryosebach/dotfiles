@@ -1,6 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { filePatch, fileText, listPrs, prDetail } from "./server/github";
 import { prOverview } from "./server/overview";
+import { prStack } from "./server/stack";
+import { archivePrereview, askPrereview, prereviewStatus, registerPrereview, startPrereview } from "./server/prereview";
 import { addComment, deleteComment, editComment, mergePr, prThreads, setViewed, submitReview } from "./server/review";
 import {
   addCommentRpc,
@@ -12,7 +14,12 @@ import {
   mergePrRpc,
   prDetailRpc,
   prOverviewRpc,
+  prStackRpc,
   prThreadsRpc,
+  prereviewArchiveRpc,
+  prereviewAskRpc,
+  prereviewStartRpc,
+  prereviewStatusRpc,
   setViewedRpc,
   submitReviewRpc,
 } from "./shared/contracts";
@@ -23,12 +30,21 @@ import {
  * only `pr.review.submit` and `pr.merge` change what others see, and only when the user asks.
  */
 export default function contribute(server: PluginServerContext) {
+  registerPrereview(server);
   server.handle(listPrsRpc, ({ refresh }) => listPrs(refresh === true));
   server.handle(prDetailRpc, ({ refresh, ...ref }) => prDetail(ref, refresh === true));
   server.handle(filePatchRpc, ({ headSha, path, ...ref }) => filePatch(ref, headSha, path));
   server.handle(fileTextRpc, ({ headSha, path, ...ref }) => fileText(ref, headSha, path));
   server.handle(prThreadsRpc, (ref) => prThreads(ref));
   server.handle(prOverviewRpc, (ref) => prOverview(ref));
+  server.handle(prStackRpc, (ref) => prStack(ref));
+  server.handle(prereviewStatusRpc, (ref, { paseo }) => prereviewStatus(paseo, ref));
+  server.handle(prereviewStartRpc, ({ headSha, provider, ...ref }, { paseo }) => startPrereview(paseo, ref, headSha, provider));
+  server.handle(prereviewAskRpc, ({ headSha, provider, text, ...ref }, { paseo }) => askPrereview(paseo, ref, headSha, provider, text));
+  server.handle(prereviewArchiveRpc, async (ref, { paseo }) => {
+    await archivePrereview(paseo, ref);
+    return {};
+  });
   server.handle(setViewedRpc, async ({ headSha, path, viewed, ...ref }) => {
     await setViewed(ref, headSha, path, viewed);
     return {};
