@@ -13,9 +13,10 @@ import { PrereviewPanel, preferredModel, preferredModelLabel, suggestionKey, use
 import { Splitter } from "./splitter";
 import { MONOSPACE } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
-import { useHardRefresh, usePrDetail, usePrStack, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
+import { useQueryClient } from "@tanstack/react-query";
+import { stackKey, useHardRefresh, usePrDetail, usePrStack, usePrefetchPr, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
 import { StackBar } from "./stack-bar";
-import { stackNeighbor } from "./stacks";
+import { stackLayer, stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
 import { pendingCount, threadCounts } from "./threads";
 
@@ -174,6 +175,34 @@ function LoadedReview({
   const stack = stackQuery.data?.stack ?? null;
   const stackPosition = stackQuery.data?.position ?? null;
   const openInStack = (number: number) => onOpenPr(number, mode);
+
+  // Neighboring layers load in the background, once this page has had its turn, so stepping
+  // through the stack shows each page at once: one layer below, and two above, since a review
+  // usually goes up the stack. The second layer above starts a little after the first is in.
+  const queryClient = useQueryClient();
+  const prefetchPr = usePrefetchPr();
+  useEffect(() => {
+    if (!stack || stackPosition === null) return;
+    let cancelled = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const later = (work: () => void) => timers.push(setTimeout(() => (cancelled ? undefined : work()), 400));
+    const load = (step: number) => {
+      const neighbor = stackLayer(stack, stackPosition, step);
+      if (!neighbor) return Promise.resolve();
+      const ref = { owner: prRef.owner, repo: prRef.repo, number: neighbor.number };
+      // The same stack, seen from the neighbor: its bar shows without asking GitHub.
+      if (!queryClient.getQueryData(stackKey(ref))) queryClient.setQueryData(stackKey(ref), { stack, position: neighbor.position });
+      return prefetchPr(ref);
+    };
+    later(() => {
+      void load(-1);
+      void load(1).then(() => later(() => void load(2)));
+    });
+    return () => {
+      cancelled = true;
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [stack, stackPosition, prRef.owner, prRef.repo, queryClient, prefetchPr]);
   const prereviewActions = usePrereviewActions(prRef);
   const isHandled = useHandledSuggestions();
   // Suggestions show in the diff only for the commit they were written for, and until handled.

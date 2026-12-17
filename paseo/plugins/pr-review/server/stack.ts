@@ -8,7 +8,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       stackEntry { position }
       stack {
         number size baseRefName
-        entries(first: 100) { nodes { position pullRequest { number title state isDraft } } }
+        entries(first: 100) { nodes { position pullRequest { number title state isDraft viewerLatestReview { state } } } }
       }
     }
   }
@@ -22,7 +22,12 @@ type RawStack = {
         number?: number;
         size?: number;
         baseRefName?: string;
-        entries?: { nodes?: ({ position?: number; pullRequest?: { number?: number; title?: string; state?: string; isDraft?: boolean } | null } | null)[] };
+        entries?: {
+          nodes?: ({
+            position?: number;
+            pullRequest?: { number?: number; title?: string; state?: string; isDraft?: boolean; viewerLatestReview?: { state?: string } | null } | null;
+          } | null)[];
+        };
       } | null;
     } | null;
   } | null;
@@ -39,7 +44,16 @@ export async function prStack(ref: PrRef): Promise<{ stack: Stack | null; positi
     .flatMap((node) => {
       const entry = node?.pullRequest;
       if (typeof node?.position !== "number" || typeof entry?.number !== "number") return [];
-      return [{ position: node.position, number: entry.number, title: entry.title ?? "", state: entry.state ?? "OPEN", isDraft: entry.isDraft ?? false }];
+      return [
+        {
+          position: node.position,
+          number: entry.number,
+          title: entry.title ?? "",
+          state: entry.state ?? "OPEN",
+          isDraft: entry.isDraft ?? false,
+          approvedByMe: entry.viewerLatestReview?.state === "APPROVED",
+        },
+      ];
     })
     .sort((a, b) => a.position - b.position);
   return {

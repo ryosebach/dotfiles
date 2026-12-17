@@ -465,6 +465,8 @@ export const stackSchema = z.object({
       /** OPEN, CLOSED or MERGED. Merged layers stay in the stack. */
       state: z.string(),
       isDraft: z.boolean(),
+      /** The user's latest review of this layer approved it. */
+      approvedByMe: z.boolean(),
     }),
   ),
 });

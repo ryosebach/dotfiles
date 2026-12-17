@@ -48,3 +48,8 @@ export async function findClone(paseo: Paseo, owner: string, repo: string): Prom
   }
   return cache.clones.get(`${owner}/${repo}`.toLowerCase()) ?? null;
 }
+
+/** Forgets the clones read so far, so the next lookup reads the projects again. */
+export function forgetClones(): void {
+  cache = null;
+}

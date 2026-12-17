@@ -36,6 +36,8 @@ export const detailKey = (ref: PrRef) => ["pr", ref.owner, ref.repo, ref.number]
 export const threadsKey = (ref: PrRef) => ["threads", ref.owner, ref.repo, ref.number] as const;
 export const overviewKey = (ref: PrRef) => ["overview", ref.owner, ref.repo, ref.number] as const;
 export const prereviewKey = (ref: PrRef) => ["prereview", ref.owner, ref.repo, ref.number] as const;
+export const stackKey = (ref: PrRef) => ["stack", ref.owner, ref.repo, ref.number] as const;
+const patchKey = (ref: PrRef, headSha: string, path: string | null) => ["patch", ref.owner, ref.repo, ref.number, headSha, path] as const;
 
 export function usePrList() {
   const listPrs = useRpc(listPrsRpc);
@@ -61,7 +63,7 @@ export function useThreads(ref: PrRef) {
 /** The GitHub stack of a pull request, for the stack bar. */
 export function usePrStack(ref: PrRef) {
   const prStack = useRpc(prStackRpc);
-  return useQuery({ queryKey: ["stack", ref.owner, ref.repo, ref.number], queryFn: () => prStack(ref), staleTime: 30_000, refetchOnWindowFocus: true });
+  return useQuery({ queryKey: stackKey(ref), queryFn: () => prStack(ref), staleTime: 30_000, refetchOnWindowFocus: true });
 }
 
 /** The description, reviewers, checks and conversation, loaded once the overview is opened. */
@@ -84,12 +86,48 @@ export function usePrOverview(ref: PrRef, enabled: boolean) {
 export function useFilePatch(ref: PrRef, headSha: string, path: string | null, enabled: boolean) {
   const filePatch = useRpc(filePatchRpc);
   return useQuery({
-    queryKey: ["patch", ref.owner, ref.repo, ref.number, headSha, path],
+    queryKey: patchKey(ref, headSha, path),
     queryFn: () => filePatch({ ...ref, headSha, path: path ?? "" }),
     enabled: enabled && path !== null,
     // A head commit never changes its diff.
     staleTime: Infinity,
   });
+}
+
+/**
+ * Loads a pull request into the cache before the user opens it: its detail, comments, overview and
+ * pre-review, and the diff of its first file. Resolves once all of it is in. Anything still fresh
+ * in the cache is not asked for again. A stack's neighbors are loaded this way, so moving through
+ * the stack shows each page at once.
+ */
+export function usePrefetchPr() {
+  const client = useQueryClient();
+  const detail = useRpc(prDetailRpc);
+  const threads = useRpc(prThreadsRpc);
+  const overview = useRpc(prOverviewRpc);
+  const prereview = useRpc(prereviewStatusRpc);
+  const patch = useRpc(filePatchRpc);
+  return useCallback(
+    async (ref: PrRef) => {
+      const loaded = await client.fetchQuery({ queryKey: detailKey(ref), queryFn: () => detail(ref), staleTime: 30_000 }).catch(() => null);
+      const first = loaded?.files?.find((file) => file.hasPatch);
+      await Promise.allSettled([
+        client.prefetchQuery({ queryKey: threadsKey(ref), queryFn: () => threads(ref), staleTime: 15_000 }),
+        client.prefetchQuery({ queryKey: overviewKey(ref), queryFn: () => overview(ref), staleTime: 30_000 }),
+        client.prefetchQuery({ queryKey: prereviewKey(ref), queryFn: () => prereview(ref), staleTime: 10_000 }),
+        ...(loaded && first
+          ? [
+              client.prefetchQuery({
+                queryKey: patchKey(ref, loaded.headSha, first.path),
+                queryFn: () => patch({ ...ref, headSha: loaded.headSha, path: first.path }),
+                staleTime: Infinity,
+              }),
+            ]
+          : []),
+      ]);
+    },
+    [client, detail, threads, overview, prereview, patch],
+  );
 }
 
 /** The whole new file, loaded only once the user expands lines around a hunk. */

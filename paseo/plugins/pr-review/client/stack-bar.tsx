@@ -26,7 +26,7 @@ export function StackBar({ theme, stack, position, onOpen }: { theme: Theme; sta
             <Text style={muted}>›</Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${entry.position} 層目 #${entry.number} ${entry.title}${merged ? "（マージ済み）" : closed ? "（クローズ）" : ""}`}
+              accessibilityLabel={`${entry.position} 層目 #${entry.number} ${entry.title}${merged ? "（マージ済み）" : closed ? "（クローズ）" : ""}${entry.approvedByMe ? "（承認済み）" : ""}`}
               accessibilityState={{ selected: current }}
               disabled={current}
               onPress={() => onOpen(entry.number)}
@@ -48,6 +48,8 @@ export function StackBar({ theme, stack, position, onOpen }: { theme: Theme; sta
               }}
             >
               {merged ? <Icon name="GitMerge" size={12} color={theme.colors.foregroundMuted} /> : null}
+              {/* A layer the user approved needs no more reading. */}
+              {entry.approvedByMe && !merged ? <Icon name="CircleCheck" size={12} color={theme.colors.statusSuccess} /> : null}
               <Text style={{ color: current ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: small }}>
                 {`${entry.position} #${entry.number}`}
               </Text>

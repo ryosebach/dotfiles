@@ -237,7 +237,23 @@ export function registerPrereview(server: PluginServerContext): void {
  * below; this plugin's own tools are allowed here as well, so they never wait for a prompt.
  */
 const SETTINGS_FILE = join(".claude", "settings.local.json");
-const DENIED_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"];
+const DENIED_TOOLS = [
+  "Bash",
+  "Edit",
+  "Write",
+  "MultiEdit",
+  "NotebookEdit",
+  "WebFetch",
+  "WebSearch",
+  // Reading outside the worktree already needs a permission the policy refuses; these stay closed
+  // even if the user's own settings allow wide reads.
+  "Read(~/.ssh/**)",
+  "Read(~/.aws/**)",
+  "Read(~/.gnupg/**)",
+  "Read(~/.config/**)",
+  "Read(~/.netrc)",
+  "Read(**/.env*)",
+];
 
 /**
  * The agent starts in the pull request's checkout with the project's Claude Code settings loaded.
@@ -245,7 +261,11 @@ const DENIED_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Web
  * pre-review.
  */
 export function touchesClaudeConfig(paths: readonly string[]): string[] {
-  return paths.filter((path) => path.startsWith(".claude/") || path === ".mcp.json" || path === ".claude");
+  // macOS reads ".Claude" as ".claude", so case does not matter.
+  return paths.filter((path) => {
+    const lower = path.toLowerCase();
+    return lower.startsWith(".claude/") || lower === ".mcp.json" || lower === ".claude";
+  });
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -285,19 +305,24 @@ async function unlock(directory: string): Promise<void> {
 }
 
 /**
- * What the agent may do without anyone being asked: read files, and use this plugin's tools.
- * Every other request is refused.
+ * What the agent may do on asking: use this plugin's tools. Every other request is refused. Reading
+ * files in the worktree needs no asking; reading anywhere else does, so it is refused too, and a
+ * pull request cannot talk the agent into reading the user's keys.
  */
 const TOOL_POLICY = {
-  preapproved: [
-    { kind: "tool" as const, name: "Read" },
-    { kind: "tool" as const, name: "Grep" },
-    { kind: "tool" as const, name: "Glob" },
-    ...TOOLS.map((tool) => ({ kind: "mcp" as const, server: "paseo", tool: tool.name })),
-  ],
+  preapproved: TOOLS.map((tool) => ({ kind: "mcp" as const, server: "paseo", tool: tool.name })),
   unmatched: "deny" as const,
-  denyMessage: "事前レビューでは、ファイルを読む道具と pr_review_ で始まる道具だけを使えます。",
+  denyMessage: "事前レビューでは、ワークツリーの中のファイルを読む道具と、pr_review_ で始まる道具だけを使えます。",
 };
+
+/** Deletes the local branch a run made, when it still points at the reviewed commit and nothing has it checked out. */
+async function dropCreatedBranch(clonePath: string, branch: string, headSha: string): Promise<void> {
+  const tip = await git(clonePath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).catch(() => "");
+  const worktrees = await git(clonePath, ["worktree", "list", "--porcelain"]).catch(() => null);
+  if (tip.trim() === headSha && worktrees !== null && !worktrees.includes(`branch refs/heads/${branch}\n`)) {
+    await git(clonePath, ["branch", "-D", branch]).catch(() => undefined);
+  }
+}
 
 const MAX_DESCRIPTION = 6000;
 
@@ -468,27 +493,34 @@ async function start(
     metadata: { [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, kind } },
   });
   let directory: string | null = null;
+  let createdBranch: string | null = null;
   try {
     const current = await workspace.refresh();
     directory = current?.workspaceDirectory ?? workspace.directory;
     if (!directory) throw new Error("ワークツリーの場所が分かりませんでした。");
     const branch = current?.branch ?? null;
-    const createdBranch = branch && !branchesBefore.has(branch) ? branch : null;
+    createdBranch = branch && !branchesBefore.has(branch) ? branch : null;
     await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, directory, createdBranch, kind } });
     await waitForCheckout(directory, headSha);
     await lockDown(directory);
     await workspace.agents.create({
       agentId,
-      config: { provider, modeId: "plan", toolPolicy: TOOL_POLICY },
+      // Plan mode would be one more lock, but in it the agent takes handing its review over for a
+      // change and holds it back. The settings file and the policy are the locks that hold.
+      config: { provider, modeId: "default", toolPolicy: TOOL_POLICY },
       prompt: prompt(ref, detail, body, question),
       title,
       labels: { [PRE_REVIEW.label]: PRE_REVIEW.role },
       metadata: { [PRE_REVIEW.pr]: identity },
     });
   } catch (error) {
-    // Leave no worktree behind without its agent.
+    // Leave no worktree, and no branch made for it, behind without its agent.
     if (directory) await unlock(directory).catch(() => undefined);
-    await workspace.archive().catch(() => undefined);
+    const archived = await workspace.archive().then(
+      () => true,
+      () => false,
+    );
+    if (archived && createdBranch) await dropCreatedBranch(clone.path, createdBranch, headSha);
     throw error;
   }
   return { workspaceId: workspace.id, agentId };
@@ -509,14 +541,14 @@ async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
   if (!found) return;
   const { run } = found;
   if (run.directory) await unlock(run.directory).catch(() => undefined);
-  await paseo.workspaces.archive(found.workspaceId);
-  if (!run.createdBranch) return;
-  // Only the branch this run made, still where it was made, and no longer checked out anywhere.
-  const tip = await git(clone.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${run.createdBranch}`]).catch(() => "");
-  const worktrees = await git(clone.path, ["worktree", "list", "--porcelain"]).catch(() => null);
-  if (tip.trim() === run.headSha && worktrees !== null && !worktrees.includes(`branch refs/heads/${run.createdBranch}\n`)) {
-    await git(clone.path, ["branch", "-D", run.createdBranch]).catch(() => undefined);
+  try {
+    await paseo.workspaces.archive(found.workspaceId);
+  } catch (error) {
+    // The worktree and its agent stay, so the locks go back on.
+    if (run.directory) await lockDown(run.directory).catch(() => undefined);
+    throw error;
   }
+  if (run.createdBranch) await dropCreatedBranch(clone.path, run.createdBranch, run.headSha);
 }
 
 /**

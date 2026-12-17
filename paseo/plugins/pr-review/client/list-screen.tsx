@@ -29,7 +29,7 @@ function toItems(list: PrList): Item[] {
     const prs = list[section.key];
     items.push({ type: "header", key: `h:${section.key}`, title: section.title, count: prs.length });
     if (prs.length === 0) items.push({ type: "empty", key: `e:${section.key}`, text: section.empty });
-    // A stack's pull requests sit together, top layer first, as GitHub draws a stack.
+    // A stack's pull requests sit together, from the bottom layer up, in the order to review them.
     for (const { pr, stack } of withStacks(prs)) {
       items.push({ type: "pr", key: `${section.key}:${pr.owner}/${pr.repo}#${pr.number}`, pr, position, stack });
       position += 1;
@@ -165,8 +165,8 @@ function KeyHelp({ theme }: { theme: Theme }) {
 }
 
 /**
- * The line that joins the rows of one stack, top layer first, with a dot at each row. It reaches
- * into the gap between rows, so a stack reads as one piece.
+ * The line that joins the rows of one stack, bottom layer first, with a dot at each row. It
+ * reaches into the gap between rows, so a stack reads as one piece.
  */
 function StackRail({ theme, stack }: { theme: Theme; stack: StackPlace }) {
   const color = focusRingColor(theme.colors);
