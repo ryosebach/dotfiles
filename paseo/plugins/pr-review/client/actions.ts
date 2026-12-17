@@ -38,15 +38,18 @@ export const ACTIONS = {
   listGitHub: { id: "list.github", title: "PR 一覧：GitHub で開く", combo: "G", scope: SCOPES.list },
   listRefresh: { id: "list.refresh", title: "PR 一覧：再取得", combo: "R", scope: SCOPES.list },
 
-  fileNext: { id: "file.next", title: "PR：次のファイル", combo: "J", scope: SCOPES.review },
-  filePrevious: { id: "file.previous", title: "PR：前のファイル", combo: "K", scope: SCOPES.review },
+  fileNext: { id: "file.next", title: "PR：次のファイル（概要では下にスクロール）", combo: "J", scope: SCOPES.review },
+  filePrevious: { id: "file.previous", title: "PR：前のファイル（概要では上にスクロール）", combo: "K", scope: SCOPES.review },
   fileUnviewed: { id: "file.unviewed", title: "PR：次の未チェックのファイル", combo: "N", scope: SCOPES.review },
   fileViewed: { id: "file.viewed", title: "PR：Viewed を切り替える", combo: "V", scope: SCOPES.review },
   fileFilter: { id: "file.filter", title: "PR：ファイルを絞り込む", combo: "/", scope: SCOPES.review },
+  fileOnlyUnviewed: { id: "file.onlyUnviewed", title: "PR：未チェックのファイルだけにする（切り替え）", combo: "U", scope: SCOPES.review },
   fileGitHub: { id: "file.github", title: "PR：ファイルを GitHub で開く", combo: "G", scope: SCOPES.review },
   reviewRefresh: { id: "review.refresh", title: "PR：再取得", combo: "R", scope: SCOPES.review },
   reviewSubmit: { id: "review.submit", title: "PR：レビューを送信", combo: "S", scope: SCOPES.review },
   reviewBack: { id: "review.back", title: "PR：PR 一覧に戻る", combo: "B", scope: SCOPES.review },
+  // Opens the merge dialog; only Cmd+Enter in the dialog merges.
+  reviewMerge: { id: "review.merge", title: "PR：マージのダイアログを開く", combo: "M", scope: SCOPES.review },
   viewToggle: { id: "view.toggle", title: "PR：ファイルごとの表示とすべての表示を切り替える", combo: "A", scope: SCOPES.review },
   viewOverview: { id: "view.overview", title: "PR：概要と差分を切り替える", combo: "O", scope: SCOPES.review },
 

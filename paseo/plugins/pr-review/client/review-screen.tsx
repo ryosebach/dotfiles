@@ -8,7 +8,7 @@ import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type Jump } from "./diff-view";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
-import { OverviewPane } from "./overview";
+import { OverviewPane, type OverviewControl } from "./overview";
 import { MONOSPACE } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useHardRefresh, usePrDetail, useReviewActions, useThreads } from "./queries";
@@ -142,8 +142,14 @@ function LoadedReview({
   const [jump, setJump] = useState<Jump>({ path: null, token: 0 });
   // In the all-files view, picking a file scrolls the diffs to it.
   const reveal = (path: string) => setJump((current) => ({ path, token: current.token + 1 }));
+  // The overview scrolls with J and K, and opens the merge dialog that M asks for.
+  const overviewControl = useRef<OverviewControl | null>(null);
+  const [mergeAsked, setMergeAsked] = useState(false);
   const setMode = (next: ViewMode) => {
-    if (next !== "overview") lastMode = next;
+    if (next !== "overview") {
+      lastMode = next;
+      setMergeAsked(false);
+    }
     // The file list comes back from the overview at the top; it scrolls to the selected file.
     if (mode === "overview" && next !== "overview") setFollowToken((value) => value + 1);
     onModeState(next);
@@ -189,8 +195,7 @@ function LoadedReview({
   const step = (offset: number) => {
     if (visible.length === 0) return;
     const index = visible.findIndex((candidate) => candidate.path === selected);
-    // From the overview the keys open the selected file first; on a wide screen that is the first file.
-    if (mode === "overview" && index >= 0) return selectByKey(visible[index].path);
+    if (mode === "overview") return overviewControl.current?.scroll(offset > 0 ? 1 : -1);
     const next = index < 0 ? (offset > 0 ? 0 : visible.length - 1) : Math.max(0, Math.min(visible.length - 1, index + offset));
     selectByKey(visible[next].path);
   };
@@ -203,6 +208,15 @@ function LoadedReview({
     if (target) selectByKey(target.path);
   };
   useActionHandler(ACTIONS.fileNext.id, () => step(1), { scope });
+  useActionHandler(ACTIONS.fileOnlyUnviewed.id, () => setOnlyUnviewed((value) => !value), { scope, enabled: mode !== "overview" });
+  useActionHandler(
+    ACTIONS.reviewMerge.id,
+    () => {
+      setMergeAsked(true);
+      if (mode !== "overview") setMode("overview");
+    },
+    { scope },
+  );
   useActionHandler(ACTIONS.filePrevious.id, () => step(-1), { scope });
   useActionHandler(ACTIONS.fileUnviewed.id, nextUnviewed, { scope });
   // The overview shows no file, so V does not mark one that is out of sight.
@@ -263,6 +277,9 @@ function LoadedReview({
         pending={pending}
         actions={actions}
         onOpenFile={showFile}
+        controlRef={overviewControl}
+        mergeAsked={mergeAsked}
+        onMergeAsked={() => setMergeAsked(false)}
       />
     ) : mode === "all" ? (
       <AllFilesView

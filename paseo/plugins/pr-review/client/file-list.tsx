@@ -99,6 +99,7 @@ export function FileList({
             icon={onlyUnviewed ? "EyeOff" : "Eye"}
             label="未チェックだけ"
             active={onlyUnviewed}
+            shortcut={ACTIONS.fileOnlyUnviewed.id}
             onPress={() => onOnlyUnviewed(!onlyUnviewed)}
           />
         </View>

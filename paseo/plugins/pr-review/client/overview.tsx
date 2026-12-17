@@ -1,7 +1,8 @@
-import { FlatList, Icon, Loading, Markdown } from "@getpaseo/plugin/client/ui";
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { FlatList, Icon, Loading, Markdown, useToast } from "@getpaseo/plugin/client/ui";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-native";
 import type { Check, PrDetail, PrOverview, PrRef, Reviewer, Thread, TimelineItem } from "../shared/contracts";
+import { ACTIONS } from "./actions";
 import { FALLBACK_DAYS, summarizeActivity } from "./activity";
 import { conversation, filterCounts, matches, type ConversationEntry, type ConversationFilter } from "./conversation";
 import { checkBadge, checkSummary, reviewerBadge, timeAgo, timelineAction } from "./labels";
@@ -14,6 +15,9 @@ import { decisionText, readiness, type Readiness } from "./readiness";
 
 /** Wide enough for a comfortable line of text; the rest of a wide pane stays empty. */
 const MAX_WIDTH = 920;
+
+/** What the review screen's keys do to the overview: J and K scroll it. */
+export type OverviewControl = { scroll: (direction: 1 | -1) => void };
 
 type Item =
   | { type: "merge"; key: string }
@@ -46,6 +50,9 @@ export function OverviewPane({
   pending,
   actions,
   onOpenFile,
+  controlRef,
+  mergeAsked,
+  onMergeAsked,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -58,8 +65,13 @@ export function OverviewPane({
   pending: number;
   actions: ReviewActions;
   onOpenFile: (path: string) => void;
+  controlRef: { current: OverviewControl | null };
+  /** M was pressed: open the merge dialog once the overview knows whether it can merge. */
+  mergeAsked: boolean;
+  onMergeAsked: () => void;
 }) {
   const overview = usePrOverview(prRef, true);
+  const toast = useToast();
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const [merging, setMerging] = useState(false);
   const listRef = useRef<NativeFlatList<Item>>(null);
@@ -81,6 +93,32 @@ export function OverviewPane({
   );
   const data = overview.data;
   const ready = useMemo(() => (data ? readiness(data.merge, data.checks, pr.headSha) : null), [data, pr.headSha]);
+
+  // J and K scroll by a part of the visible height, from where the last key left the list.
+  const scrollState = useRef({ offset: 0, height: 0, content: 0 });
+  useEffect(() => {
+    controlRef.current = {
+      scroll: (direction) => {
+        const state = scrollState.current;
+        const step = Math.max(80, state.height * 0.4);
+        const max = Math.max(0, state.content - state.height);
+        const offset = Math.min(max, Math.max(0, state.offset + direction * step));
+        state.offset = offset;
+        listRef.current?.scrollToOffset({ offset, animated: true });
+      },
+    };
+    return () => {
+      controlRef.current = null;
+    };
+  }, [controlRef]);
+
+  useEffect(() => {
+    if (!mergeAsked || !data || !ready) return;
+    onMergeAsked();
+    if (data.merge.state === "OPEN" && ready.canMerge) setMerging(true);
+    else toast.show(ready.headline);
+  }, [mergeAsked, data, ready, onMergeAsked, toast]);
+
   if (overview.isPending) return <Loading />;
   // A failed refetch keeps the data it had; only a first load that failed shows the error.
   if (!data || !ready) return <Message theme={theme} text={`概要を取得できませんでした。${errorText(overview.error)}`} />;
@@ -101,6 +139,16 @@ export function OverviewPane({
         data={items}
         keyExtractor={(item) => item.key}
         contentContainerStyle={{ padding: compact ? 12 : 16, gap: 12 }}
+        scrollEventThrottle={32}
+        onScroll={(event) => {
+          scrollState.current.offset = event.nativeEvent.contentOffset.y;
+        }}
+        onLayout={(event) => {
+          scrollState.current.height = event.nativeEvent.layout.height;
+        }}
+        onContentSizeChange={(_, height) => {
+          scrollState.current.content = height;
+        }}
         onScrollToIndexFailed={({ index, averageItemLength }) =>
           listRef.current?.scrollToOffset({ offset: Math.max(0, averageItemLength * index), animated: true })
         }
@@ -183,7 +231,15 @@ function MergeCard({
           {ready.headline}
         </Text>
         {data.merge.state === "OPEN" ? (
-          <Button theme={theme} icon="GitMerge" label="マージ" active={ready.canMerge} disabled={!ready.canMerge} onPress={onMerge} />
+          <Button
+            theme={theme}
+            icon="GitMerge"
+            label="マージ"
+            active={ready.canMerge}
+            disabled={!ready.canMerge}
+            shortcut={ACTIONS.reviewMerge.id}
+            onPress={onMerge}
+          />
         ) : null}
       </View>
       {ready.reasons.length > 0 ? (
