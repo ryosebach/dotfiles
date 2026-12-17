@@ -6,8 +6,10 @@
  * - Images become links. An image in a private repository loads only with a GitHub sign-in, which
  *   the app does not have, so a link that opens the browser works where an image would not.
  * - `<details>`, `<summary>`, `<br>`, `<a>` and plain formatting tags become Markdown or text.
+ * - Mermaid diagrams that Paseo would show as code are rewritten so that it draws them (see
+ *   `adaptMermaid`).
  *
- * Code blocks and inline code stay as they are.
+ * Other code blocks and inline code stay as they are.
  *
  * This module has no imports so that it can run outside the Paseo bundle as well.
  */
@@ -16,13 +18,17 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 export function cleanMarkdown(text: string): string {
   const out: string[] = [];
-  let fence: { char: string; size: number } | null = null;
+  // `body` is where the lines of the block start in `out`.
+  let fence: { char: string; size: number; mermaid: boolean; body: number } | null = null;
   let inComment = false;
   for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
     if (fence) {
-      out.push(line);
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.size) fence = null;
+      if (close && close[1][0] === fence.char && close[1].length >= fence.size) {
+        if (fence.mermaid) adaptMermaidLines(out, fence.body);
+        fence = null;
+      }
+      out.push(line);
       continue;
     }
     let rest = line;
@@ -35,8 +41,9 @@ export function cleanMarkdown(text: string): string {
     }
     const open = FENCE.exec(rest);
     if (open) {
-      fence = { char: open[1][0], size: open[1].length };
       out.push(rest);
+      const mermaid = /^mermaid(?:\s|$)/i.test(rest.slice(open[0].length).trim());
+      fence = { char: open[1][0], size: open[1].length, mermaid, body: out.length };
       continue;
     }
     const { kept, openComment } = dropComments(rest);
@@ -45,6 +52,8 @@ export function cleanMarkdown(text: string): string {
     if (kept.trim() === "" && rest.trim() !== "") continue;
     out.push(outsideInlineCode(kept, (part) => convertHtml(part, isTableRow(kept))));
   }
+  // A block that is never closed runs to the end of the text.
+  if (fence?.mermaid) adaptMermaidLines(out, fence.body);
   return out
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -109,4 +118,186 @@ function convertHtml(part: string, tableRow: boolean): string {
       .replace(/<\/?(?:details|summary|p|div|span|sub|sup|kbd|b|strong|i|em|ins|small|center|picture)\b[^>]*>/gi, "")
       .replace(/<source\b[^>]*>/gi, "")
   );
+}
+
+/**
+ * The check that Paseo 0.21.5 runs before it draws a Mermaid diagram. When it matches, Paseo shows
+ * the code instead: it refuses `@{`, CSS, character references and HTML tags other than `<br>` and
+ * `<i>`, and looks again with escapes decoded and quotes removed. This is a copy; when Paseo
+ * changes its check, this has to follow.
+ */
+const REFUSED = /@\s*\{|url\s*\(|@import\b|themeCSS|&#|<(?!\/?(?:br|i)\s*\/?>)[a-z!/]/i;
+
+function refusedByPaseo(source: string): boolean {
+  if (REFUSED.test(source)) return true;
+  try {
+    return REFUSED.test(
+      source
+        .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+        .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+        .replace(/["'`\\]/g, ""),
+    );
+  } catch {
+    return true;
+  }
+}
+
+/** Rewrites the Mermaid source in `lines`, from `start` to the end, in place. */
+function adaptMermaidLines(lines: string[], start: number): void {
+  const source = lines.slice(start).join("\n");
+  const adapted = adaptMermaid(source);
+  if (adapted !== source) lines.splice(start, lines.length - start, ...adapted.split("\n"));
+}
+
+/**
+ * A Mermaid diagram that Paseo would refuse, rewritten into Mermaid that it lets through. Paseo
+ * bundles Mermaid 11.16, which reads all of the syntax below; only Paseo's check stands in the way.
+ *
+ * - Sequence diagrams: `participant DB@{ "type": "database" }` becomes `participant DB`. The
+ *   participant is drawn as a plain box, but an actor stays an actor and an alias becomes `as`.
+ * - Flowcharts: `A@{ shape: diamond, label: "Ready?" }` becomes `A{"Ready?"}`, in the older syntax
+ *   for the shapes that have one and as a box for the rest. Without a label only the shape goes,
+ *   so that a label given elsewhere stays. `e1@{ animate: true }` on an edge goes; the edge is
+ *   drawn without the animation.
+ * - Kanban boards: cards lose their `@{ ... }`, with the ticket, the assignee and the priority.
+ * - Class diagrams: `<<interface>>` becomes `<< interface >>`, which Mermaid reads the same and
+ *   Paseo does not take for an HTML tag. Inside a class body the annotation then shows a space on
+ *   each side, as `« interface »`.
+ * - State diagrams: `<<choice>>`, `<<fork>>` and `<<join>>` become `[[choice]]`, `[[fork]]` and
+ *   `[[join]]`, which Mermaid reads the same.
+ *
+ * A rewrite either drops what Paseo refuses or swaps it for syntax that Mermaid reads the same; it
+ * never escapes text to get it past the check. Other diagram types are left alone, since a
+ * rewrite that Mermaid fails to read would show on the screen. The source stays as it is when
+ * Paseo draws it already, and when the rewrite is still refused (an HTML tag in a label, say), so
+ * that the code on the screen is the author's.
+ */
+function adaptMermaid(source: string): string {
+  if (!refusedByPaseo(source)) return source;
+  const adapted = ADAPTERS.get(diagramType(source))?.(source) ?? source;
+  return refusedByPaseo(adapted) ? source : adapted;
+}
+
+const ADAPTERS = new Map<string, (source: string) => string>([
+  ["sequenceDiagram", adaptParticipants],
+  ["flowchart", adaptNodes],
+  ["graph", adaptNodes],
+  ["kanban", (source) => replaceData(source, (id) => id)],
+  ["classDiagram", adaptAnnotations],
+  ["classDiagram-v2", adaptAnnotations],
+  ["stateDiagram", adaptStates],
+  ["stateDiagram-v2", adaptStates],
+]);
+
+/** The keyword that names the diagram type: the first word after front matter, directives and comments. */
+function diagramType(source: string): string {
+  const text = source.replace(/^\s*---\n[\s\S]*?\n---[^\S\n]*\n/, "").replace(/%%\{[\s\S]*?\}%%/g, "");
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed !== "" && !trimmed.startsWith("%%")) return /^[\w-]+/.exec(trimmed)?.[0] ?? "";
+  }
+  return "";
+}
+
+/** `participant DB@{ ... }` and `actor User@{ ... }` that start a statement, with `as` after them or not. */
+function adaptParticipants(source: string): string {
+  return source.replace(
+    /(^|;)([^\S\n]*(?:create\s+)?)(participant|actor)(\s+)([^\s@]+)@\{([^}]*)\}(\s+as\s)?/gim,
+    (_, start: string, lead: string, keyword: string, space: string, id: string, data: string, as: string | undefined) => {
+      const type = dataValue(data, "type");
+      const word = type === undefined ? keyword : type === "actor" ? "actor" : "participant";
+      // Mermaid shows the alias only when no `as` follows.
+      const alias = dataValue(data, "alias");
+      return `${start}${lead}${word}${space}${id}${as ?? (alias === undefined ? "" : ` as ${alias}`)}`;
+    },
+  );
+}
+
+/** The older flowchart syntax of each shape that has one, under all of Mermaid's names for it. */
+const SHAPES = new Map(
+  (
+    [
+      ["rect proc process rectangle", "[", "]"],
+      ["rounded event", "(", ")"],
+      ["stadium terminal pill", "([", "])"],
+      ["fr-rect subprocess subproc framed-rectangle subroutine", "[[", "]]"],
+      ["cyl db database cylinder", "[(", ")]"],
+      ["circle circ", "((", "))"],
+      ["dbl-circ double-circle", "(((", ")))"],
+      ["diam decision diamond question", "{", "}"],
+      ["hex hexagon prepare", "{{", "}}"],
+      ["lean-r lean-right in-out", "[/", "/]"],
+      ["lean-l lean-left out-in", "[\\", "\\]"],
+      ["trap-b priority trapezoid-bottom trapezoid", "[/", "\\]"],
+      ["trap-t manual trapezoid-top inv-trapezoid", "[\\", "/]"],
+      ["odd", ">", "]"],
+    ] as const
+  ).flatMap(([names, open, close]) => names.split(" ").map((name) => [name, [open, close]] as const)),
+);
+
+function adaptNodes(source: string): string {
+  // `A e1@--> B` names its edge `e1`, as Mermaid reads it; `e1@{ ... }` then sets how the edge moves.
+  const edges = new Set(Array.from(source.matchAll(/([^\s"[\](){}|@]+)@(?=[^{"])/g), (match) => match[1]));
+  return replaceData(source, (id, data) => {
+    if (edges.has(id)) return "";
+    const label = dataValue(data, "label");
+    // An id right before `@{` is needed for the older syntax; `A["x"]@{ ... }` keeps `A["x"]`.
+    if (id === "" || label === undefined) return id;
+    const [open, close] = SHAPES.get(dataValue(data, "shape") ?? "") ?? ["[", "]"];
+    return `${id}${open}"${label.replace(/"/g, "#quot;")}"${close}`;
+  });
+}
+
+/**
+ * Puts what `replace` returns in place of each `id@{ ... }`, id included. Data follows an id or the
+ * closing bracket of a node; `@{` in the text of a node or an edge, quoted or not, is text and
+ * stays. Quoted text inside the braces may hold `}`, as Mermaid reads it.
+ */
+function replaceData(source: string, replace: (id: string, data: string) => string): string {
+  let out = "";
+  let from = 0;
+  let quoted = false;
+  let depth = 0; // inside the brackets around a node's text
+  let piped = false; // inside an edge's `|text|`
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (depth === 0 && !piped && source.startsWith("@{", index)) {
+      const id = /[^\s"[\](){}|&;]*$/.exec(source.slice(from, index))?.[0] ?? "";
+      if (id === "" && !"])}".includes(source[index - 1] ?? " ")) continue;
+      let end = index + 2;
+      for (let inString = false; end < source.length && (inString || source[end] !== "}"); end += 1) {
+        if (source[end] === '"') inString = !inString;
+      }
+      if (end === source.length) break;
+      out += source.slice(from, index - id.length) + replace(id, source.slice(index + 2, end));
+      from = end + 1;
+      index = end;
+    } else if (char === "|" && depth === 0) piped = !piped;
+    else if ("[({".includes(char)) depth += 1;
+    else if ("])}".includes(char)) depth = Math.max(0, depth - 1);
+  }
+  return out + source.slice(from);
+}
+
+/**
+ * A value from the YAML inside `@{ ... }`, quoted or not; enough for the keys read here. On one
+ * line the braces hold a flow mapping, where a comma ends a value.
+ */
+function dataValue(data: string, key: string): string | undefined {
+  const plain = data.includes("\n") ? "[^\\n]*" : "[^,\\n]*";
+  const match = new RegExp(`(?:^|[\\s,])["']?${key}["']?\\s*:[ \\t]*(?:"((?:[^"\\\\]|\\\\.)*)"|'((?:[^']|'')*)'|(${plain}))`).exec(data);
+  if (!match) return undefined;
+  const value = match[1]?.replace(/\\(["\\])/g, "$1") ?? match[2]?.replace(/''/g, "'") ?? match[3].trim();
+  return value === "" ? undefined : value;
+}
+
+function adaptAnnotations(source: string): string {
+  return source.replace(/<<([A-Za-z][^<>\n]*?)>>/g, "<< $1 >>");
+}
+
+function adaptStates(source: string): string {
+  return source.replace(/<<(choice|fork|join)>>/gi, "[[$1]]");
 }
