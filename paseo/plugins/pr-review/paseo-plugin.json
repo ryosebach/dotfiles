@@ -1,0 +1,9 @@
+{
+  "id": "pr-review",
+  "name": "PR Review",
+  "description": "Lists GitHub pull requests and reviews them file by file: Viewed checks, line comments and submitting a review",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.5"
+  }
+}

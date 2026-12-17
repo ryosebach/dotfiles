@@ -1,0 +1,217 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import { useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState } from "react";
+import {
+  HEAD_MOVED_MESSAGE,
+  addCommentRpc,
+  deleteCommentRpc,
+  editCommentRpc,
+  filePatchRpc,
+  fileTextRpc,
+  listPrsRpc,
+  mergePrRpc,
+  prDetailRpc,
+  prOverviewRpc,
+  prThreadsRpc,
+  setViewedRpc,
+  submitReviewRpc,
+  type MergeMethod,
+  type PrDetail,
+  type PrRef,
+  type ReviewEvent,
+} from "../shared/contracts";
+import { errorText } from "./parts";
+
+/** The list follows new review requests on its own; the daemon asks GitHub at most once a minute. */
+const LIST_REFRESH_MS = 2 * 60_000;
+
+export const listKey = ["prs"] as const;
+export const detailKey = (ref: PrRef) => ["pr", ref.owner, ref.repo, ref.number] as const;
+export const threadsKey = (ref: PrRef) => ["threads", ref.owner, ref.repo, ref.number] as const;
+export const overviewKey = (ref: PrRef) => ["overview", ref.owner, ref.repo, ref.number] as const;
+
+export function usePrList() {
+  const listPrs = useRpc(listPrsRpc);
+  return useQuery({
+    queryKey: listKey,
+    queryFn: () => listPrs({}),
+    refetchInterval: LIST_REFRESH_MS,
+    refetchOnWindowFocus: true,
+    staleTime: 30_000,
+  });
+}
+
+export function usePrDetail(ref: PrRef) {
+  const prDetail = useRpc(prDetailRpc);
+  return useQuery({ queryKey: detailKey(ref), queryFn: () => prDetail(ref), staleTime: 30_000 });
+}
+
+export function useThreads(ref: PrRef) {
+  const prThreads = useRpc(prThreadsRpc);
+  return useQuery({ queryKey: threadsKey(ref), queryFn: () => prThreads(ref), staleTime: 15_000, refetchOnWindowFocus: true });
+}
+
+/** The description, reviewers, checks and conversation, loaded once the overview is opened. */
+export function usePrOverview(ref: PrRef, enabled: boolean) {
+  const prOverview = useRpc(prOverviewRpc);
+  return useQuery({
+    queryKey: overviewKey(ref),
+    queryFn: () => prOverview(ref),
+    enabled,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+    // GitHub works out whether a pull request can be merged in the background; ask again a few times.
+    refetchInterval: (query) => {
+      const merge = query.state.data?.merge;
+      return merge?.state === "OPEN" && merge.mergeStateStatus === "UNKNOWN" && query.state.dataUpdateCount < 6 ? 3_000 : false;
+    },
+  });
+}
+
+export function useFilePatch(ref: PrRef, headSha: string, path: string | null, enabled: boolean) {
+  const filePatch = useRpc(filePatchRpc);
+  return useQuery({
+    queryKey: ["patch", ref.owner, ref.repo, ref.number, headSha, path],
+    queryFn: () => filePatch({ ...ref, headSha, path: path ?? "" }),
+    enabled: enabled && path !== null,
+    // A head commit never changes its diff.
+    staleTime: Infinity,
+  });
+}
+
+/** The whole new file, loaded only once the user expands lines around a hunk. */
+export function useFileText(ref: PrRef, headSha: string, path: string, enabled: boolean) {
+  const fileText = useRpc(fileTextRpc);
+  return useQuery({
+    queryKey: ["text", ref.owner, ref.repo, ref.number, headSha, path],
+    queryFn: () => fileText({ ...ref, headSha, path }),
+    enabled,
+    staleTime: Infinity,
+  });
+}
+
+/**
+ * Asks the daemon to skip its cache and read GitHub again, then puts the answer in the cache that
+ * the screens read.
+ */
+export function useHardRefresh() {
+  const listPrs = useRpc(listPrsRpc);
+  const prDetail = useRpc(prDetailRpc);
+  const client = useQueryClient();
+  const [refreshing, setRefreshing] = useState(false);
+  const run = useCallback(async (work: () => Promise<void>) => {
+    setRefreshing(true);
+    try {
+      await work();
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+  const refreshList = useCallback(
+    () => run(async () => void client.setQueryData(listKey, await listPrs({ refresh: true }))),
+    [client, listPrs, run],
+  );
+  const refreshDetail = useCallback(
+    (ref: PrRef) =>
+      run(async () => {
+        client.setQueryData(detailKey(ref), await prDetail({ ...ref, refresh: true }));
+        await client.invalidateQueries({ queryKey: threadsKey(ref) });
+        await client.invalidateQueries({ queryKey: overviewKey(ref) });
+      }),
+    [client, prDetail, run],
+  );
+  return { refreshing, refreshList, refreshDetail };
+}
+
+/**
+ * Viewed, line comments and submitting, for the head commit the user is looking at. Errors show as
+ * toasts. When new commits arrived, the detail is loaded again so the user sees the new diff.
+ */
+export function useReviewActions(ref: PrRef, headSha: string) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const setViewedCall = useRpc(setViewedRpc);
+  const addCommentCall = useRpc(addCommentRpc);
+  const editCommentCall = useRpc(editCommentRpc);
+  const deleteCommentCall = useRpc(deleteCommentRpc);
+  const submitCall = useRpc(submitReviewRpc);
+  const mergeCall = useRpc(mergePrRpc);
+
+  const fail = (error: unknown) => {
+    const message = errorText(error);
+    toast.error(message);
+    if (message.includes(HEAD_MOVED_MESSAGE)) void client.invalidateQueries({ queryKey: detailKey(ref) });
+  };
+  const refreshThreads = () => client.invalidateQueries({ queryKey: threadsKey(ref) });
+
+  const viewed = useMutation({
+    mutationFn: (input: { path: string; viewed: boolean }) => setViewedCall({ ...ref, headSha, ...input }),
+    // The check moves at once; a failure puts it back by loading the detail again.
+    onMutate: ({ path, viewed: value }) => {
+      client.setQueryData<PrDetail>(detailKey(ref), (detail) =>
+        detail
+          ? {
+              ...detail,
+              files: detail.files.map((file) => (file.path === path ? { ...file, viewedState: value ? "VIEWED" : "UNVIEWED" } : file)),
+            }
+          : detail,
+      );
+    },
+    onError: (error) => {
+      fail(error);
+      void client.invalidateQueries({ queryKey: detailKey(ref) });
+    },
+  });
+
+  const addComment = useMutation({
+    mutationFn: (input: { path: string; line: number; side: "LEFT" | "RIGHT"; startLine?: number; startSide?: "LEFT" | "RIGHT"; body: string }) =>
+      addCommentCall({ ...ref, headSha, ...input }),
+    onSuccess: refreshThreads,
+    onError: fail,
+  });
+
+  const editComment = useMutation({
+    mutationFn: (input: { commentId: string; body: string }) => editCommentCall({ ...ref, ...input }),
+    onSuccess: refreshThreads,
+    onError: fail,
+  });
+
+  const deleteComment = useMutation({
+    mutationFn: (commentId: string) => deleteCommentCall({ ...ref, commentId }),
+    onSuccess: refreshThreads,
+    onError: fail,
+  });
+
+  const submit = useMutation({
+    mutationFn: (input: { event: ReviewEvent; body: string; expectedComments: number }) => submitCall({ ...ref, headSha, ...input }),
+    onSuccess: () => {
+      toast.show("レビューを送信しました", { variant: "success" });
+      void refreshThreads();
+      void client.invalidateQueries({ queryKey: detailKey(ref) });
+      void client.invalidateQueries({ queryKey: overviewKey(ref) });
+      void client.invalidateQueries({ queryKey: listKey });
+    },
+    onError: fail,
+  });
+
+  const merge = useMutation({
+    mutationFn: (method: MergeMethod) => mergeCall({ ...ref, headSha, method }),
+    onSuccess: () => {
+      toast.show("マージしました", { variant: "success" });
+      void refreshThreads();
+      void client.invalidateQueries({ queryKey: detailKey(ref) });
+      void client.invalidateQueries({ queryKey: overviewKey(ref) });
+      void client.invalidateQueries({ queryKey: listKey });
+    },
+    // Whatever happened on GitHub, the overview shows it again.
+    onError: (error) => {
+      fail(error);
+      void client.invalidateQueries({ queryKey: overviewKey(ref) });
+    },
+  });
+
+  return { viewed, addComment, editComment, deleteComment, submit, merge };
+}
+
+export type ReviewActions = ReturnType<typeof useReviewActions>;

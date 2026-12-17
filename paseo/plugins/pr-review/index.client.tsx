@@ -1,0 +1,53 @@
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { ACTIONS, type ActionSpec } from "./client/actions";
+import { PrListScreen } from "./client/list-screen";
+import { PrReviewScreen } from "./client/review-screen";
+import { PrSidebarItem } from "./client/sidebar-item";
+
+export default function contribute(client: PluginClientContext) {
+  const cleanups = [
+    client.addScreen({ id: "prs", title: "PR", Component: PrListScreen }),
+    client.addScreen({
+      id: "pr",
+      title: (params) => (params.repo && params.number ? `${params.repo} #${params.number}` : "PR"),
+      Component: PrReviewScreen,
+    }),
+    client.addSidebarHeaderItem({ id: "prs", title: "PR", Component: PrSidebarItem }),
+    client.addAction({
+      id: ACTIONS.openList.id,
+      title: ACTIONS.openList.title,
+      icon: "GitPullRequest",
+      context: "global",
+      run: ({ openScreen }) => openScreen({ screenId: "prs" }),
+    }),
+    // The Command Center row shows the action's keys.
+    client.addCommandCenterItem({ id: "open-prs", action: ACTIONS.openList.id, keywords: ["pull request", "review"] }),
+  ];
+
+  // A key string the app refuses costs only that key, not the screens and the sidebar row.
+  const bind = (action: ActionSpec) => {
+    const when = action.scope ? { scope: action.scope } : undefined;
+    const bindings = [{ combo: action.combo }, ...(action.extra ?? [])];
+    for (const binding of bindings) {
+      try {
+        // The first keys are saved under the action's id; more keys need an id of their own.
+        const id = "id" in binding ? { id: binding.id } : {};
+        cleanups.push(client.addKeybinding({ action: action.id, combo: binding.combo, ...id, when }));
+      } catch (error) {
+        console.error(`[pr-review] The keys "${binding.combo}" for ${action.id} were refused`, error);
+      }
+    }
+  };
+  bind(ACTIONS.openList);
+
+  // The screens handle these with a mounted handler; without one open, the keys do nothing.
+  const screenActions: ActionSpec[] = Object.values(ACTIONS).filter((action) => action.id !== ACTIONS.openList.id);
+  for (const action of screenActions) {
+    cleanups.push(client.addAction({ id: action.id, title: action.title, context: "global" }));
+    bind(action);
+  }
+
+  return () => {
+    for (const cleanup of cleanups) cleanup();
+  };
+}
