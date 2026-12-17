@@ -11,7 +11,7 @@ import { MergeDialog } from "./merge-dialog";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
 import { Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { PrereviewPanel } from "./prereview";
-import { usePrOverview, type ReviewActions, type usePrereview, type usePrereviewActions } from "./queries";
+import { usePrOverview, usePrStack, type ReviewActions, type usePrereview, type usePrereviewActions } from "./queries";
 import { decisionText, readiness, type Readiness } from "./readiness";
 
 /** Wide enough for a comfortable line of text; the rest of a wide pane stays empty. */
@@ -82,6 +82,8 @@ export function OverviewPane({
   onMergeAsked: () => void;
 }) {
   const overview = usePrOverview(prRef, true);
+  // The same query as the header's stack bar, for the pre-review of several layers.
+  const stackQuery = usePrStack(prRef);
   const toast = useToast();
   const [filter, setFilter] = useState<ConversationFilter>("all");
 
@@ -158,6 +160,8 @@ export function OverviewPane({
             prereviewLoading: prereview.isPending,
             chatOpen: prereviewChat.open,
             starting: prereviewActions.start.isPending,
+            startingStack: prereviewActions.startStack.isPending,
+            stack: stackQuery.data,
             archiving: prereviewActions.archive.isPending,
             rereviewing: prereviewActions.rereview.isPending,
             ready,
@@ -203,6 +207,7 @@ export function OverviewPane({
                   variant="inline"
                   chatOpen={prereviewChat.open}
                   onChatOpen={prereviewChat.onOpen}
+                  stack={stackQuery.data?.stack ? { stack: stackQuery.data.stack, position: stackQuery.data.position } : null}
                 />
               ) : null}
               {item.type === "activity" ? <ActivityCard theme={theme} data={data} threads={threads} /> : null}

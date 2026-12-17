@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { MAX_STACK_LAYERS } from "./stack-run";
 
 /** A GitHub owner or repository name. Anything else is refused before it reaches `gh`. */
 const githubName = z.string().regex(/^[A-Za-z0-9_.-]+$/).max(100);
@@ -346,6 +347,9 @@ export const PRE_REVIEW = {
   result: "pr-review.result",
 } as const;
 
+/** Workspace metadata of a stack pre-review: what the agent handed back for one of its layers. */
+export const stackResultKey = (number: number) => `${PRE_REVIEW.result}#${number}`;
+
 export const SEVERITIES = ["must", "should", "nit", "question"] as const;
 
 export const prIdentitySchema = z.object({
@@ -355,6 +359,16 @@ export const prIdentitySchema = z.object({
   headSha: headShaSchema,
 });
 export type PrIdentity = z.infer<typeof prIdentitySchema>;
+
+/** A layer of a stack pre-review: one pull request, pinned at the head commit the run started on. */
+export const stackLayerSchema = z.object({
+  number: z.number().int().positive(),
+  headSha: headShaSchema,
+  /** As GitHub numbers it in the stack. */
+  position: z.number().int(),
+  title: z.string(),
+});
+export type StackLayer = z.infer<typeof stackLayerSchema>;
 
 /** A review comment the agent proposes. Nothing is sent until the user adopts it. */
 export const suggestionSchema = z.object({
@@ -399,6 +413,17 @@ export const prereviewRunSchema = z.object({
   provider: z.string().nullable(),
   startedAt: z.string(),
   result: prereviewResultSchema.nullable(),
+  /**
+   * One agent reviews several layers of a stack: the layers, bottom first, whether each has its
+   * review handed back, and the one checked out. `headSha` and `result` are this pull request's.
+   * Absent for a pre-review of one pull request.
+   */
+  stack: z
+    .object({
+      layers: z.array(stackLayerSchema.extend({ reviewed: z.boolean() })),
+      checkedOut: z.number().int(),
+    })
+    .optional(),
 });
 export type PrereviewRun = z.infer<typeof prereviewRunSchema>;
 
@@ -443,7 +468,25 @@ export const prereviewAskRpc = defineRpc({
   output: z.object({ agentId: z.string(), started: z.boolean() }),
 });
 
-/** Archives the pre-review workspace, which removes its worktree and stops its agent. */
+/**
+ * Checks out the top of the layers of the pull request's stack that one pre-review covers, and
+ * starts one agent that reviews each of them. `numbers` are the layers the user was shown, bottom
+ * first; the daemon works them out again and refuses when they differ.
+ */
+export const prereviewStackStartRpc = defineRpc({
+  name: "pr.prereview.stack.start",
+  input: prRefSchema.extend({
+    headSha: headShaSchema,
+    provider: prereviewProviderSchema,
+    numbers: z.array(z.number().int().positive()).min(2).max(MAX_STACK_LAYERS),
+  }),
+  output: z.object({ workspaceId: z.string(), agentId: z.string(), numbers: z.array(z.number().int()) }),
+});
+
+/**
+ * Archives the pre-review workspace, which removes its worktree and stops its agent. A stack
+ * pre-review is archived from any of its layers.
+ */
 export const prereviewArchiveRpc = defineRpc({
   name: "pr.prereview.archive",
   input: prRefSchema,
@@ -478,6 +521,9 @@ export const stackSchema = z.object({
       isDraft: z.boolean(),
       /** The user's latest review of this layer approved it. */
       approvedByMe: z.boolean(),
+      /** Lines added and removed, which decide how many layers one pre-review covers. */
+      additions: z.number().int().optional(),
+      deletions: z.number().int().optional(),
     }),
   ),
 });

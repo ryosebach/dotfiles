@@ -1,7 +1,8 @@
 import { AgentChat, Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { PREREVIEW_MODELS, type PrDetail, type PrereviewStatus, type StoredReview, type Suggestion } from "../shared/contracts";
+import { PREREVIEW_MODELS, type PrDetail, type PrereviewStatus, type Stack, type StoredReview, type Suggestion } from "../shared/contracts";
+import { stackRunLayers } from "../shared/stack-run";
 import { severityBadge, timeAgo } from "./labels";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
 import { Badge, Button, errorText, type Theme } from "./parts";
@@ -79,6 +80,7 @@ export function PrereviewPanel({
   chatOpen,
   onChatOpen,
   onClose,
+  stack,
 }: {
   theme: Theme;
   pr: PrDetail;
@@ -93,6 +95,8 @@ export function PrereviewPanel({
   onChatOpen: (open: boolean) => void;
   /** Closes the side pane. */
   onClose?: () => void;
+  /** The stack the pull request is in, whose layers next to it one agent can review together. */
+  stack?: { stack: Stack; position: number | null } | null;
 }) {
   const [model, setModel] = useState(lastModel);
   const setChatOpen = (update: boolean | ((open: boolean) => boolean)) => onChatOpen(typeof update === "function" ? update(chatOpen) : update);
@@ -159,6 +163,11 @@ export function PrereviewPanel({
     </View>
   );
   const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
+  // Layers of the stack next to this one, reviewed by one agent; only when the user asks for it.
+  const plan = stack && stack.position !== null && pr.state === "OPEN" ? stackRunLayers(stack.stack, stack.position) : null;
+  // The pre-review this pull request is in covers several layers of its stack.
+  const stackRun = run?.stack ?? null;
+  const names = (numbers: number[]) => numbers.map((number) => `#${number}`).join("、");
 
   return (
     <View
@@ -187,34 +196,46 @@ export function PrereviewPanel({
             {`PR に新しいコミットが push されました（${reviewedHead.slice(0, 7)} → ${pr.headSha.slice(0, 7)}）`}
           </Text>
           <Text style={muted}>
-            {goesOn
-              ? "押すと、今のエージェントがワークツリーを新しいコミットに進めて、続けて見直します。やり取りは残ります。"
-              : run !== null
-                ? "押すと、今のワークスペースを片付けて、新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"
-                : "新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"}
+            {stackRun
+              ? "Stack の事前レビューは、新しいコミットに続けて進められません。片付けてから、始め直してください。前回の案は「これまで」に残ります。"
+              : goesOn
+                ? "押すと、今のエージェントがワークツリーを新しいコミットに進めて、続けて見直します。やり取りは残ります。"
+                : run !== null
+                  ? "押すと、今のワークスペースを片付けて、新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"
+                  : "新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"}
           </Text>
-          {goesOn ? null : models}
-          <View style={{ flexDirection: "row" }}>
-            <Button
-              theme={theme}
-              icon="RefreshCw"
-              label={actions.rereview.isPending ? "準備中" : "新しいコミットをレビューし直す"}
-              active
-              disabled={actions.rereview.isPending || working}
-              onPress={() => actions.rereview.mutate({ headSha: pr.headSha, provider: goesOn && run?.provider ? run.provider : model })}
-            />
-          </View>
-          {working ? <Text style={muted}>エージェントが動いている間は、レビューし直せません。終わってから押してください。</Text> : null}
+          {goesOn || stackRun ? null : models}
+          {stackRun ? null : (
+            <View style={{ flexDirection: "row" }}>
+              <Button
+                theme={theme}
+                icon="RefreshCw"
+                label={actions.rereview.isPending ? "準備中" : "新しいコミットをレビューし直す"}
+                active
+                disabled={actions.rereview.isPending || working}
+                onPress={() => actions.rereview.mutate({ headSha: pr.headSha, provider: goesOn && run?.provider ? run.provider : model })}
+              />
+            </View>
+          )}
+          {working && !stackRun ? <Text style={muted}>エージェントが動いている間は、レビューし直せません。終わってから押してください。</Text> : null}
         </View>
       ) : null}
 
       {run !== null ? (
         <View style={{ gap: 8 }}>
+          {stackRun ? (
+            <Text style={muted}>
+              {`Stack の ${stackRun.layers.length} 層（${names(stackRun.layers.map((layer) => layer.number))}）をまとめた事前レビューです。ワークツリーは #${stackRun.checkedOut} をチェックアウトしています。この PR の案はここに、ほかの層の案はそれぞれの PR の欄に出ます。` +
+                `レビューを渡した層：${names(stackRun.layers.filter((layer) => layer.reviewed).map((layer) => layer.number)) || "まだありません"}。`}
+            </Text>
+          ) : null}
           {working ? (
             <Text style={muted}>
-              {run.kind === "ask" || run.result
-                ? `エージェント（${modelLabel(run.provider)}）が答えています。`
-                : `エージェント（${modelLabel(run.provider)}）がレビューしています。${timeAgo(run.startedAt)}に開始。`}
+              {stackRun
+                ? `エージェント（${modelLabel(run.provider)}）が Stack の ${stackRun.layers.length} 層をレビューしています。${timeAgo(run.startedAt)}に開始。`
+                : run.kind === "ask" || run.result
+                  ? `エージェント（${modelLabel(run.provider)}）が答えています。`
+                  : `エージェント（${modelLabel(run.provider)}）がレビューしています。${timeAgo(run.startedAt)}に開始。`}
             </Text>
           ) : null}
           {!working && run.kind === "ask" && !run.result ? (
@@ -239,7 +260,7 @@ export function PrereviewPanel({
           ) : null}
           {!working && !run.result && run.kind !== "ask" ? (
             <Text style={{ ...muted, color: theme.colors.statusWarning }}>
-              {`エージェントは案を渡さずに止まりました（状態：${run.agentStatus ?? "不明"}）。やり取りを見て続きを頼むか、片付けてやり直してください。`}
+              {`エージェントは${stackRun ? "この PR の" : ""}案を渡さずに止まりました（状態：${run.agentStatus ?? "不明"}）。やり取りを見て続きを頼むか、片付けてやり直してください。`}
             </Text>
           ) : null}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -255,13 +276,19 @@ export function PrereviewPanel({
             <Button
               theme={theme}
               icon="Archive"
-              label={actions.archive.isPending ? "片付け中" : confirmArchive ? "もう一度押すと片付けます" : "片付ける"}
+              label={actions.archive.isPending ? "片付け中" : confirmArchive ? (stackRun ? "もう一度押すと、まとめて片付けます" : "もう一度押すと片付けます") : "片付ける"}
               active={confirmArchive}
               disabled={actions.archive.isPending}
               onPress={archive}
             />
           </View>
-          {!working ? <Text style={muted}>片付けると、ワークツリーとエージェントを消します。案はここに残ります。</Text> : null}
+          {!working ? (
+            <Text style={muted}>
+              {stackRun
+                ? "片付けると、まとめた事前レビューのワークツリーとエージェントを消します。どの層の欄から片付けても同じです。案はそれぞれの PR に残ります。"
+                : "片付けると、ワークツリーとエージェントを消します。案はここに残ります。"}
+            </Text>
+          ) : null}
           {chatOpen && chatAvailable && run.agentId ? (
             <View style={{ height: variant === "side" ? 520 : 460, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, overflow: "hidden" }}>
               <AgentChat agentId={run.agentId} composer={{ controls: "none", placeholder: "この PR について、エージェントに聞く" }} />
@@ -282,11 +309,32 @@ export function PrereviewPanel({
               icon="Sparkles"
               label={actions.start.isPending ? "準備中" : reviews.length > 0 ? "もう一度レビューする" : "事前レビューを始める"}
               active
-              disabled={actions.start.isPending}
+              disabled={actions.start.isPending || actions.startStack.isPending}
               onPress={() => actions.start.mutate({ headSha: pr.headSha, provider: model })}
             />
           </View>
         </View>
+      ) : null}
+
+      {run === null && status.cloned && plan ? (
+        plan.layers ? (
+          <View style={{ gap: 8 }}>
+            <Text style={muted}>
+              {`Stack の ${plan.layers.length} 層（${names(plan.layers.map((layer) => layer.number))}、変更 ${plan.lines} 行）を、1 つのエージェントでまとめてレビューすることもできます。ワークツリーは #${plan.layers[plan.layers.length - 1].number} をチェックアウトし、案はそれぞれの PR の欄と差分に出ます。`}
+            </Text>
+            <View style={{ flexDirection: "row" }}>
+              <Button
+                theme={theme}
+                icon="Layers"
+                label={actions.startStack.isPending ? "準備中" : `${plan.layers.length} 層をまとめてレビューする`}
+                disabled={actions.startStack.isPending || actions.start.isPending}
+                onPress={() => actions.startStack.mutate({ headSha: pr.headSha, provider: model, numbers: plan.layers.map((layer) => layer.number) })}
+              />
+            </View>
+          </View>
+        ) : (
+          <Text style={muted}>{`Stack をまとめてのレビューはできません。${plan.reason}`}</Text>
+        )
       ) : null}
 
       {reviews.length > 1 ? (

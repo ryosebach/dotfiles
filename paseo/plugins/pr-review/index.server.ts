@@ -2,7 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { filePatch, fileText, listPrs, prDetail } from "./server/github";
 import { prOverview } from "./server/overview";
 import { prStack } from "./server/stack";
-import { archivePrereview, askPrereview, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview } from "./server/prereview";
+import { archivePrereview, askPrereview, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview, startStackPrereview } from "./server/prereview";
 import { addComment, deleteComment, editComment, mergePr, prThreads, setViewed, submitReview } from "./server/review";
 import {
   addCommentRpc,
@@ -19,6 +19,7 @@ import {
   prereviewArchiveRpc,
   prereviewAskRpc,
   prereviewRereviewRpc,
+  prereviewStackStartRpc,
   prereviewStartRpc,
   prereviewStatusRpc,
   setViewedRpc,
@@ -41,6 +42,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(prStackRpc, (ref) => prStack(ref));
   server.handle(prereviewStatusRpc, (ref, { paseo }) => prereviewStatus(paseo, ref));
   server.handle(prereviewStartRpc, ({ headSha, provider, ...ref }, { paseo }) => startPrereview(paseo, ref, headSha, provider));
+  server.handle(prereviewStackStartRpc, ({ headSha, provider, numbers, ...ref }, { paseo }) =>
+    startStackPrereview(paseo, ref, headSha, provider, numbers),
+  );
   server.handle(prereviewAskRpc, ({ headSha, provider, text, ...ref }, { paseo }) => askPrereview(paseo, ref, headSha, provider, text));
   server.handle(prereviewRereviewRpc, ({ headSha, provider, ...ref }, { paseo }) => rereviewPrereview(paseo, ref, headSha, provider));
   server.handle(prereviewArchiveRpc, async (ref, { paseo }) => {

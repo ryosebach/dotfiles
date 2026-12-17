@@ -514,6 +514,7 @@ function LoadedReview({
                   chatOpen={chatOpen}
                   onChatOpen={setChatOpen}
                   onClose={() => setPaneOpen(false)}
+                  stack={stack ? { stack, position: stackPosition } : null}
                 />
               </ScrollView>
             </View>

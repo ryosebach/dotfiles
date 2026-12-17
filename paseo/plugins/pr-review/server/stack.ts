@@ -8,7 +8,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       stackEntry { position }
       stack {
         number size baseRefName
-        entries(first: 100) { nodes { position pullRequest { number title state isDraft viewerLatestReview { state } } } }
+        entries(first: 100) { nodes { position pullRequest { number title state isDraft additions deletions viewerLatestReview { state } } } }
       }
     }
   }
@@ -25,7 +25,15 @@ type RawStack = {
         entries?: {
           nodes?: ({
             position?: number;
-            pullRequest?: { number?: number; title?: string; state?: string; isDraft?: boolean; viewerLatestReview?: { state?: string } | null } | null;
+            pullRequest?: {
+              number?: number;
+              title?: string;
+              state?: string;
+              isDraft?: boolean;
+              additions?: number;
+              deletions?: number;
+              viewerLatestReview?: { state?: string } | null;
+            } | null;
           } | null)[];
         };
       } | null;
@@ -52,6 +60,8 @@ export async function prStack(ref: PrRef): Promise<{ stack: Stack | null; positi
           state: entry.state ?? "OPEN",
           isDraft: entry.isDraft ?? false,
           approvedByMe: entry.viewerLatestReview?.state === "APPROVED",
+          additions: entry.additions ?? 0,
+          deletions: entry.deletions ?? 0,
         },
       ];
     })
