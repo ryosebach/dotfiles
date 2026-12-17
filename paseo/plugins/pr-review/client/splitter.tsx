@@ -9,13 +9,24 @@ const HANDLE_WEB = { userSelect: "none", cursor: "col-resize" } as unknown as Vi
 
 /**
  * The line between the main area and a pane on its right. Dragging it left makes the pane wider.
- * Screen readers and keyboards change the width in steps.
+ * Screen readers and keyboards change the width in steps. `onWidth` follows the drag; `onEnd` comes
+ * once the user lets go, or after each step.
  */
-export function Splitter({ theme, width, onWidth }: { theme: Theme; width: number; onWidth: (width: number) => void }) {
+export function Splitter({
+  theme,
+  width,
+  onWidth,
+  onEnd,
+}: {
+  theme: Theme;
+  width: number;
+  onWidth: (width: number) => void;
+  onEnd?: () => void;
+}) {
   const [dragging, setDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const latest = useRef({ width, onWidth });
-  latest.current = { width, onWidth };
+  const latest = useRef({ width, onWidth, onEnd });
+  latest.current = { width, onWidth, onEnd };
   const start = useRef(width);
   const responder = useMemo(
     () =>
@@ -28,8 +39,14 @@ export function Splitter({ theme, width, onWidth }: { theme: Theme; width: numbe
           setDragging(true);
         },
         onPanResponderMove: (_, gesture) => latest.current.onWidth(start.current - gesture.dx),
-        onPanResponderRelease: () => setDragging(false),
-        onPanResponderTerminate: () => setDragging(false),
+        onPanResponderRelease: () => {
+          setDragging(false);
+          latest.current.onEnd?.();
+        },
+        onPanResponderTerminate: () => {
+          setDragging(false);
+          latest.current.onEnd?.();
+        },
       }),
     [],
   );
@@ -42,7 +59,10 @@ export function Splitter({ theme, width, onWidth }: { theme: Theme; width: numbe
       accessibilityRole="adjustable"
       accessibilityLabel="事前レビューの欄の幅"
       accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-      onAccessibilityAction={(event) => onWidth(width + (event.nativeEvent.actionName === "increment" ? 40 : -40))}
+      onAccessibilityAction={(event) => {
+        onWidth(width + (event.nativeEvent.actionName === "increment" ? 40 : -40));
+        onEnd?.();
+      }}
       style={[HANDLE_WEB, { width: 9, marginHorizontal: -4, zIndex: 1, alignItems: "center" }]}
     >
       <View style={{ width: dragging || hovered ? 3 : 1, flex: 1, backgroundColor: dragging || hovered ? focusRingColor(theme.colors) : theme.colors.border }} />

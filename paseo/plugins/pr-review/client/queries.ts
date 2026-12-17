@@ -17,6 +17,7 @@ import {
   prThreadsRpc,
   prereviewArchiveRpc,
   prereviewAskRpc,
+  prereviewRereviewRpc,
   prereviewStartRpc,
   prereviewStatusRpc,
   setViewedRpc,
@@ -168,6 +169,7 @@ export function useHardRefresh() {
         client.setQueryData(detailKey(ref), await prDetail({ ...ref, refresh: true }));
         await client.invalidateQueries({ queryKey: threadsKey(ref) });
         await client.invalidateQueries({ queryKey: overviewKey(ref) });
+        await client.invalidateQueries({ queryKey: prereviewKey(ref) });
       }),
     [client, prDetail, run],
   );
@@ -274,11 +276,12 @@ export function usePrereview(ref: PrRef) {
     queryFn: () => status(ref),
     staleTime: 10_000,
     refetchOnWindowFocus: true,
-    // Also after a first result: the agent may be asked to go on and hand its review over again.
+    // Often while the agent works. Now and then while it waits: the user may ask it to go on from its
+    // conversation, and it may hand its review over again.
     refetchInterval: (query) => {
       const run = query.state.data?.run;
-      const working = run && (run.agentStatus === "running" || run.agentStatus === "initializing");
-      return working ? 5_000 : false;
+      if (run?.agentStatus === "running" || run?.agentStatus === "initializing") return 5_000;
+      return run?.agentStatus === "idle" ? 15_000 : false;
     },
   });
 }
@@ -289,6 +292,7 @@ export function usePrereviewActions(ref: PrRef) {
   const startCall = useRpc(prereviewStartRpc);
   const archiveCall = useRpc(prereviewArchiveRpc);
   const askCall = useRpc(prereviewAskRpc);
+  const rereviewCall = useRpc(prereviewRereviewRpc);
   const refresh = () => client.invalidateQueries({ queryKey: prereviewKey(ref) });
   const start = useMutation({
     mutationFn: (input: { headSha: string; provider: string }) => startCall({ ...ref, ...input }),
@@ -317,5 +321,18 @@ export function usePrereviewActions(ref: PrRef) {
       void refresh();
     },
   });
-  return { start, archive, ask };
+  const rereview = useMutation({
+    mutationFn: (input: { headSha: string; provider: string }) => rereviewCall({ ...ref, ...input }),
+    onSuccess: ({ continued }) => {
+      toast.show(continued ? "前のエージェントが、新しいコミットを続けて見直しています" : "新しいエージェントで、新しいコミットをレビューし直しています", {
+        variant: "success",
+      });
+      void refresh();
+    },
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  return { start, archive, ask, rereview };
 }

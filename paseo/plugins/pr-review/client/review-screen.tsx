@@ -9,6 +9,7 @@ import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
 import { OverviewPane, type OverviewControl } from "./overview";
+import { usePaneLayout } from "./layout";
 import { PrereviewPanel, preferredModel, preferredModelLabel, suggestionKey, useHandledSuggestions, type PlacedSuggestion } from "./prereview";
 import { Splitter } from "./splitter";
 import { MONOSPACE } from "./palette";
@@ -43,9 +44,7 @@ let lastMode: DiffMode = "file";
  */
 const modeByPr = new Map<string, ViewMode>();
 
-/** The pre-review pane on the right, kept while the app runs: open or not, and how wide. */
-let paneOpenSaved = true;
-let paneWidthSaved = 400;
+/** The pre-review pane on the right; whether it is open and how wide is kept on the device (layout.ts). */
 const PANE_MIN = 300;
 /** Below this width the screen has no room for the pane; the overview shows the pre-review instead. */
 const PANE_SCREEN_MIN = 900;
@@ -225,23 +224,23 @@ function LoadedReview({
   const reveal = (path: string) => setJump((current) => ({ path, token: current.token + 1 }));
   // The pre-review pane: beside the overview and the diffs, when the screen is wide enough.
   const [width, setWidth] = useState(0);
-  const [paneOpen, setPaneOpenState] = useState(paneOpenSaved);
+  // Until the device's layout is read, the pane stays out, rather than showing at a width the user
+  // did not leave it at.
+  const paneLayout = usePaneLayout();
+  const paneOpen = paneLayout.pane?.open ?? false;
+  const paneWidth = paneLayout.pane?.width ?? 400;
   const setPaneOpen = (open: boolean) => {
-    paneOpenSaved = open;
-    setPaneOpenState(open);
+    paneLayout.change({ open, width: paneWidth });
+    paneLayout.save();
   };
-  const [paneWidth, setPaneWidthState] = useState(paneWidthSaved);
   const [chatOpen, setChatOpen] = useState(false);
   const paneFits = !compact && width >= PANE_SCREEN_MIN;
   const sidePane = paneFits && paneOpen;
   // The main area keeps room for the overview, or for the file list and a diff.
   const paneMax = Math.max(PANE_MIN, width - (mode === "overview" ? 480 : 760));
   const shownPaneWidth = Math.min(paneMax, Math.max(PANE_MIN, paneWidth));
-  const resizePane = (next: number) => {
-    const clamped = Math.min(paneMax, Math.max(PANE_MIN, Math.round(next)));
-    paneWidthSaved = clamped;
-    setPaneWidthState(clamped);
-  };
+  // The width follows the drag and is saved once the drag ends.
+  const resizePane = (next: number) => paneLayout.change({ open: true, width: Math.min(paneMax, Math.max(PANE_MIN, Math.round(next))) });
   const togglePane = () => (paneFits ? setPaneOpen(!paneOpen) : setMode("overview"));
 
   // A question from a comment box goes to the pre-review agent; its answer shows in the agent's
@@ -500,7 +499,7 @@ function LoadedReview({
         </View>
         {sidePane ? (
           <>
-            <Splitter theme={theme} width={shownPaneWidth} onWidth={resizePane} />
+            <Splitter theme={theme} width={shownPaneWidth} onWidth={resizePane} onEnd={paneLayout.save} />
             <View style={{ width: shownPaneWidth }}>
               <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
                 <PrereviewPanel
