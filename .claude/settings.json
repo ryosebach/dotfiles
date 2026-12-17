@@ -87,7 +87,8 @@
     "figma@claude-plugins-official": true,
     "warp@claude-code-warp": true,
     "codex@openai-codex": true,
-    "crit@crit": true
+    "crit@crit": true,
+    "canary-ai-agent-skills@canary-ai-agent-skills": true
   },
   "extraKnownMarketplaces": {
     "claude-code-warp": {
@@ -106,6 +107,12 @@
       "source": {
         "source": "github",
         "repo": "tomasz-tomczyk/crit"
+      }
+    },
+    "canary-ai-agent-skills": {
+      "source": {
+        "source": "github",
+        "repo": "SSK-TBD/ai-agent-skills"
       }
     }
   },
