@@ -1,0 +1,9 @@
+{
+  "id": "callouts",
+  "name": "Callouts",
+  "description": "Draws GitHub-style alert callouts in agent replies as colored cards",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.5"
+  }
+}
