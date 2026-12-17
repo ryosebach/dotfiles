@@ -245,9 +245,11 @@ function adaptParticipants(source: string): string {
     (_, start: string, lead: string, keyword: string, space: string, id: string, data: string, as: string | undefined) => {
       const type = dataValue(data, "type");
       const word = type === undefined ? keyword : type === "actor" ? "actor" : "participant";
-      // Mermaid shows the alias only when no `as` follows.
+      // Mermaid shows the alias only when no `as` follows. After `as`, a `;` would end the statement
+      // and a `#` start a comment, so an alias with either is left out.
       const alias = dataValue(data, "alias");
-      return `${start}${lead}${word}${space}${id}${as ?? (alias === undefined ? "" : ` as ${alias}`)}`;
+      const named = alias === undefined || /[;#]/.test(alias) ? "" : ` as ${alias}`;
+      return `${start}${lead}${word}${space}${id}${as ?? named}`;
     },
   );
 }
