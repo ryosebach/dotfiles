@@ -5,8 +5,10 @@ import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-na
 import type { PrList, PrSummary } from "../shared/contracts";
 import { ACTIONS, SCOPES } from "./actions";
 import { checksBadge, reviewBadge, timeAgo } from "./labels";
+import { focusRingColor } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useHardRefresh, usePrList } from "./queries";
+import { withStacks, type StackPlace } from "./stacks";
 
 const SECTIONS: { key: keyof Omit<PrList, "fetchedAt">; title: string; empty: string }[] = [
   { key: "reviewRequested", title: "レビュー依頼", empty: "レビューを依頼されている PR はありません。" },
@@ -17,7 +19,7 @@ const SECTIONS: { key: keyof Omit<PrList, "fetchedAt">; title: string; empty: st
 type Item =
   | { type: "header"; key: string; title: string; count: number }
   | { type: "empty"; key: string; text: string }
-  | { type: "pr"; key: string; pr: PrSummary; position: number };
+  | { type: "pr"; key: string; pr: PrSummary; position: number; stack: StackPlace | null };
 
 /** The sections as one list, so a keyboard cursor can move through every pull request in order. */
 function toItems(list: PrList): Item[] {
@@ -27,8 +29,9 @@ function toItems(list: PrList): Item[] {
     const prs = list[section.key];
     items.push({ type: "header", key: `h:${section.key}`, title: section.title, count: prs.length });
     if (prs.length === 0) items.push({ type: "empty", key: `e:${section.key}`, text: section.empty });
-    for (const pr of prs) {
-      items.push({ type: "pr", key: `${section.key}:${pr.owner}/${pr.repo}#${pr.number}`, pr, position });
+    // A stack's pull requests sit together, top layer first, as GitHub draws a stack.
+    for (const { pr, stack } of withStacks(prs)) {
+      items.push({ type: "pr", key: `${section.key}:${pr.owner}/${pr.repo}#${pr.number}`, pr, position, stack });
       position += 1;
     }
   }
@@ -127,6 +130,7 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
               <PrRow
                 theme={theme}
                 pr={item.pr}
+                stack={item.stack}
                 focused={current === item}
                 onOpen={(pr) => {
                   setCursor(item.position);
@@ -160,14 +164,31 @@ function KeyHelp({ theme }: { theme: Theme }) {
   );
 }
 
+/**
+ * The line that joins the rows of one stack, top layer first, with a dot at each row. It reaches
+ * into the gap between rows, so a stack reads as one piece.
+ */
+function StackRail({ theme, stack }: { theme: Theme; stack: StackPlace }) {
+  const color = focusRingColor(theme.colors);
+  return (
+    <View style={{ width: 18, alignItems: "center" }}>
+      <View style={{ flex: 1, width: 2, marginTop: -3, backgroundColor: stack.first ? "transparent" : color }} />
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+      <View style={{ flex: 1, width: 2, marginBottom: -3, backgroundColor: stack.last ? "transparent" : color }} />
+    </View>
+  );
+}
+
 const PrRow = memo(function PrRow({
   theme,
   pr,
+  stack,
   focused,
   onOpen,
 }: {
   theme: Theme;
   pr: PrSummary;
+  stack: StackPlace | null;
   focused: boolean;
   onOpen: (pr: PrSummary) => void;
 }) {
@@ -175,51 +196,56 @@ const PrRow = memo(function PrRow({
   const checks = checksBadge(pr.checks);
   const review = reviewBadge(pr.reviewDecision);
   return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "stretch",
-        borderWidth: 1,
-        borderColor: focused ? theme.colors.accent : theme.colors.border,
-        borderRadius: 10,
-        overflow: "hidden",
-        backgroundColor: focused ? theme.colors.surface2 : theme.colors.surface1,
-      }}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${pr.repo} #${pr.number} ${pr.title} を開く`}
-        accessibilityState={{ selected: focused }}
-        onPress={() => onOpen(pr)}
-        style={({ pressed }) => ({ flex: 1, gap: 4, paddingVertical: 10, paddingHorizontal: 12, opacity: pressed ? 0.7 : 1 })}
+    <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+      {stack ? <StackRail theme={theme} stack={stack} /> : null}
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "row",
+          alignItems: "stretch",
+          borderWidth: 1,
+          borderColor: focused ? theme.colors.accent : theme.colors.border,
+          borderRadius: 10,
+          overflow: "hidden",
+          backgroundColor: focused ? theme.colors.surface2 : theme.colors.surface1,
+        }}
       >
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
-          {`${pr.owner}/${pr.repo} #${pr.number}`}
-          {pr.author ? `  ${pr.author}` : ""}
-          {pr.updatedAt ? `  ${timeAgo(pr.updatedAt)}に更新` : ""}
-        </Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>{pr.title}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
-          {pr.isDraft ? <Badge theme={theme} spec={{ tone: "muted", icon: "PencilLine", label: "下書き" }} /> : null}
-          {checks ? <Badge theme={theme} spec={checks} /> : null}
-          {review ? <Badge theme={theme} spec={review} /> : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${pr.repo} #${pr.number} ${pr.title} を開く`}
+          accessibilityState={{ selected: focused }}
+          onPress={() => onOpen(pr)}
+          style={({ pressed }) => ({ flex: 1, gap: 4, paddingVertical: 10, paddingHorizontal: 12, opacity: pressed ? 0.7 : 1 })}
+        >
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
-            <Text style={{ color: theme.colors.statusSuccess }}>{`+${pr.additions}`}</Text>
-            {"  "}
-            <Text style={{ color: theme.colors.statusDanger }}>{`−${pr.deletions}`}</Text>
-            {`  ${pr.changedFiles} ファイル`}
+            {`${pr.owner}/${pr.repo} #${pr.number}`}
+            {pr.author ? `  ${pr.author}` : ""}
+            {pr.updatedAt ? `  ${timeAgo(pr.updatedAt)}に更新` : ""}
           </Text>
-        </View>
-      </Pressable>
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel="GitHub で開く"
-        onPress={() => openOnGitHub(pr.url)}
-        hitSlop={6}
-        style={({ pressed }) => ({ justifyContent: "center", paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}
-      >
-        <Icon name="ExternalLink" size={16} color={theme.colors.foregroundMuted} />
-      </Pressable>
+          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>{pr.title}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
+            {stack ? <Badge theme={theme} spec={{ tone: "muted", icon: "Layers", label: `Stack ${stack.position}/${stack.size}` }} /> : null}
+            {pr.isDraft ? <Badge theme={theme} spec={{ tone: "muted", icon: "PencilLine", label: "下書き" }} /> : null}
+            {checks ? <Badge theme={theme} spec={checks} /> : null}
+            {review ? <Badge theme={theme} spec={review} /> : null}
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
+              <Text style={{ color: theme.colors.statusSuccess }}>{`+${pr.additions}`}</Text>
+              {"  "}
+              <Text style={{ color: theme.colors.statusDanger }}>{`−${pr.deletions}`}</Text>
+              {`  ${pr.changedFiles} ファイル`}
+            </Text>
+          </View>
+        </Pressable>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel="GitHub で開く"
+          onPress={() => openOnGitHub(pr.url)}
+          hitSlop={6}
+          style={({ pressed }) => ({ justifyContent: "center", paddingHorizontal: 12, opacity: pressed ? 0.6 : 1 })}
+        >
+          <Icon name="ExternalLink" size={16} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
     </View>
   );
 });

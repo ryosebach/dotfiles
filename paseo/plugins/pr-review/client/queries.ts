@@ -13,7 +13,12 @@ import {
   mergePrRpc,
   prDetailRpc,
   prOverviewRpc,
+  prStackRpc,
   prThreadsRpc,
+  prereviewArchiveRpc,
+  prereviewAskRpc,
+  prereviewStartRpc,
+  prereviewStatusRpc,
   setViewedRpc,
   submitReviewRpc,
   type MergeMethod,
@@ -30,6 +35,7 @@ export const listKey = ["prs"] as const;
 export const detailKey = (ref: PrRef) => ["pr", ref.owner, ref.repo, ref.number] as const;
 export const threadsKey = (ref: PrRef) => ["threads", ref.owner, ref.repo, ref.number] as const;
 export const overviewKey = (ref: PrRef) => ["overview", ref.owner, ref.repo, ref.number] as const;
+export const prereviewKey = (ref: PrRef) => ["prereview", ref.owner, ref.repo, ref.number] as const;
 
 export function usePrList() {
   const listPrs = useRpc(listPrsRpc);
@@ -50,6 +56,12 @@ export function usePrDetail(ref: PrRef) {
 export function useThreads(ref: PrRef) {
   const prThreads = useRpc(prThreadsRpc);
   return useQuery({ queryKey: threadsKey(ref), queryFn: () => prThreads(ref), staleTime: 15_000, refetchOnWindowFocus: true });
+}
+
+/** The GitHub stack of a pull request, for the stack bar. */
+export function usePrStack(ref: PrRef) {
+  const prStack = useRpc(prStackRpc);
+  return useQuery({ queryKey: ["stack", ref.owner, ref.repo, ref.number], queryFn: () => prStack(ref), staleTime: 30_000, refetchOnWindowFocus: true });
 }
 
 /** The description, reviewers, checks and conversation, loaded once the overview is opened. */
@@ -215,3 +227,56 @@ export function useReviewActions(ref: PrRef, headSha: string) {
 }
 
 export type ReviewActions = ReturnType<typeof useReviewActions>;
+
+/** The pre-review of a pull request. While its agent works, it is read again every few seconds. */
+export function usePrereview(ref: PrRef) {
+  const status = useRpc(prereviewStatusRpc);
+  return useQuery({
+    queryKey: prereviewKey(ref),
+    queryFn: () => status(ref),
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => {
+      const run = query.state.data?.run;
+      const working = run && !run.result && (run.agentStatus === "running" || run.agentStatus === "initializing");
+      return working ? 5_000 : false;
+    },
+  });
+}
+
+export function usePrereviewActions(ref: PrRef) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const startCall = useRpc(prereviewStartRpc);
+  const archiveCall = useRpc(prereviewArchiveRpc);
+  const askCall = useRpc(prereviewAskRpc);
+  const refresh = () => client.invalidateQueries({ queryKey: prereviewKey(ref) });
+  const start = useMutation({
+    mutationFn: (input: { headSha: string; provider: string }) => startCall({ ...ref, ...input }),
+    onSuccess: () => {
+      toast.show("事前レビューを始めました", { variant: "success" });
+      void refresh();
+    },
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  const archive = useMutation({
+    mutationFn: () => archiveCall(ref),
+    onSuccess: () => void refresh(),
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  const ask = useMutation({
+    mutationFn: (input: { headSha: string; provider: string; text: string }) => askCall({ ...ref, ...input }),
+    onSuccess: () => void refresh(),
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refresh();
+    },
+  });
+  return { start, archive, ask };
+}

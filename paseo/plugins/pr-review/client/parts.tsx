@@ -119,6 +119,12 @@ export function isPlainEscape(event: NativeSyntheticEvent<TextInputKeyPressEvent
   return key.key === "Escape" && !key.isComposing && key.keyCode !== 229;
 }
 
+/** Alt+Enter (Option+Enter on a Mac) in a text field, not while a Japanese input conversion is open. */
+export function isAltEnter(event: NativeSyntheticEvent<TextInputKeyPressEventData>): boolean {
+  const key = event.nativeEvent as TextInputKeyPressEventData & { altKey?: boolean; isComposing?: boolean; keyCode?: number };
+  return key.key === "Enter" && key.altKey === true && !key.isComposing && key.keyCode !== 229;
+}
+
 /** Opens a GitHub page in the browser. A link that cannot open does nothing. */
 export function openOnGitHub(url: string): void {
   void openExternalUrl(url).catch(() => undefined);

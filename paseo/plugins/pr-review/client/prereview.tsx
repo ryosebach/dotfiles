@@ -1,0 +1,446 @@
+import { AgentChat, Icon, Markdown } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Pressable, Text, View } from "react-native";
+import { PREREVIEW_MODELS, type PrDetail, type PrereviewStatus, type StoredReview, type Suggestion } from "../shared/contracts";
+import { severityBadge, timeAgo } from "./labels";
+import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
+import { Badge, Button, errorText, type Theme } from "./parts";
+import type { usePrereviewActions } from "./queries";
+
+/**
+ * Suggestions the user has dismissed or turned into a comment, while the app runs. Each one is
+ * known by its head commit, place and text, so a new run starts with none hidden.
+ */
+const handled = new Set<string>();
+const listeners = new Set<() => void>();
+let handledVersion = 0;
+
+/** A suggestion with the key it is dismissed or adopted by. */
+export type PlacedSuggestion = { id: string; suggestion: Suggestion };
+
+export function suggestionKey(headSha: string, suggestion: Suggestion): string {
+  return [headSha, suggestion.path, suggestion.side, suggestion.startLine ?? "", suggestion.line, suggestion.body].join("\u0000");
+}
+
+export function markHandled(key: string): void {
+  handled.add(key);
+  handledVersion += 1;
+  for (const listener of listeners) listener();
+}
+
+/** Re-renders when a suggestion is dismissed or adopted, and tells which ones are. */
+export function useHandledSuggestions(): (key: string) => boolean {
+  const version = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => handledVersion,
+  );
+  return useMemo(() => (key: string) => handled.has(key), [version]);
+}
+
+/** The model picked last, so the next pre-review starts with it. */
+let lastModel: string = PREREVIEW_MODELS[0].provider;
+
+/** The model a question from the diff starts an agent with, when the pull request has none. */
+export const preferredModel = () => lastModel;
+export const preferredModelLabel = () => modelLabel(lastModel);
+
+type Actions = ReturnType<typeof usePrereviewActions>;
+
+const SEVERITY_ORDER = ["must", "should", "question", "nit"];
+
+const modelLabel = (provider: string | null) => PREREVIEW_MODELS.find((option) => option.provider === provider)?.label ?? provider ?? "";
+
+function when(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * The pre-review of a pull request: starting one, watching its agent, and reading what it handed
+ * back, the latest or an earlier one. On a wide overview it is a column of its own.
+ */
+export function PrereviewPanel({
+  theme,
+  pr,
+  status,
+  loading,
+  error,
+  actions,
+  onOpenFile,
+  variant,
+  chatOpen,
+  onChatOpen,
+  onClose,
+}: {
+  theme: Theme;
+  pr: PrDetail;
+  status: PrereviewStatus | undefined;
+  loading: boolean;
+  error: unknown;
+  actions: Actions;
+  onOpenFile: (path: string) => void;
+  variant: "side" | "inline";
+  /** The conversation with the agent is open. The screen opens it too, after a question from the diff. */
+  chatOpen: boolean;
+  onChatOpen: (open: boolean) => void;
+  /** Closes the side pane. */
+  onClose?: () => void;
+}) {
+  const [model, setModel] = useState(lastModel);
+  const setChatOpen = (update: boolean | ((open: boolean) => boolean)) => onChatOpen(typeof update === "function" ? update(chatOpen) : update);
+  const [confirmArchive, setConfirmArchive] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  const small = theme.fontSize?.sm ?? 12;
+  const muted = { color: theme.colors.foregroundMuted, fontSize: small, lineHeight: 18 };
+  const run = status?.run ?? null;
+  const isHandled = useHandledSuggestions();
+
+  // The archive button asks once more, then forgets after a few seconds.
+  useEffect(() => {
+    if (!confirmArchive) return;
+    const timer = setTimeout(() => setConfirmArchive(false), 4000);
+    return () => clearTimeout(timer);
+  }, [confirmArchive]);
+
+  // Every review handed back, newest first. The current run's comes from its workspace too, in
+  // case the plugin's store could not keep it.
+  const reviews = useMemo<StoredReview[]>(() => {
+    const history = status?.history ?? [];
+    const live = run?.result && run.agentId && !history.some((entry) => entry.agentId === run.agentId)
+      ? [{ ...run.result, agentId: run.agentId, provider: run.provider ?? "", startedAt: run.startedAt }]
+      : [];
+    return [...live, ...history];
+  }, [status, run]);
+  const shown = reviews.find((review) => review.agentId === picked) ?? reviews[0] ?? null;
+
+  const archive = () => {
+    if (!confirmArchive) return setConfirmArchive(true);
+    setConfirmArchive(false);
+    setChatOpen(false);
+    actions.archive.mutate();
+  };
+
+  if (loading) return <Text style={muted}>AI の事前レビューを読み込み中</Text>;
+  if (!status) return <Text style={muted}>{`AI の事前レビューの状態を取得できませんでした。${errorText(error)}`}</Text>;
+  // Nothing to show and nothing to start: one quiet line.
+  if (!status.cloned && reviews.length === 0) {
+    return <Text style={muted}>AI の事前レビューは、手元に clone してあるリポジトリの PR で使えます。</Text>;
+  }
+
+  const working = run !== null && !run.result && (run.agentStatus === "running" || run.agentStatus === "initializing");
+  const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
+
+  return (
+    <View
+      style={{
+        gap: 10,
+        padding: variant === "side" ? 0 : 12,
+        borderWidth: variant === "side" ? 0 : 1,
+        borderColor: theme.colors.border,
+        borderRadius: 10,
+        backgroundColor: variant === "side" ? "transparent" : theme.colors.surface1,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Icon name="Sparkles" size={16} color={theme.colors.foregroundMuted} />
+        <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }}>AI の事前レビュー</Text>
+        {onClose ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="事前レビューの欄を閉じる" onPress={onClose} hitSlop={8}>
+            <Icon name="PanelRightClose" size={16} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {run !== null ? (
+        <View style={{ gap: 8 }}>
+          {working ? (
+            <Text style={muted}>
+              {run.kind === "ask"
+                ? `エージェント（${modelLabel(run.provider)}）が答えています。`
+                : `エージェント（${modelLabel(run.provider)}）がレビューしています。${timeAgo(run.startedAt)}に開始。`}
+            </Text>
+          ) : null}
+          {!working && run.kind === "ask" && !run.result ? (
+            <View style={{ gap: 6 }}>
+              <Text style={muted}>差分の行から聞いた質問のやり取りです。PR 全体のレビューも、このエージェントに頼めます。</Text>
+              <View style={{ flexDirection: "row" }}>
+                <Button
+                  theme={theme}
+                  icon="Sparkles"
+                  label={actions.ask.isPending ? "送信中" : "PR 全体をレビューしてもらう"}
+                  disabled={actions.ask.isPending || run.headSha !== pr.headSha}
+                  onPress={() =>
+                    actions.ask.mutate({
+                      headSha: pr.headSha,
+                      provider: run.provider ?? lastModel,
+                      text: "この PR 全体をレビューして、まとめと案を pr_review_submit で渡してください。",
+                    })
+                  }
+                />
+              </View>
+            </View>
+          ) : null}
+          {!working && !run.result && run.kind !== "ask" ? (
+            <Text style={{ ...muted, color: theme.colors.statusWarning }}>
+              {`エージェントは案を渡さずに止まりました（状態：${run.agentStatus ?? "不明"}）。やり取りを見て続きを頼むか、片付けてやり直してください。`}
+            </Text>
+          ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {chatAvailable ? (
+              <Button
+                theme={theme}
+                icon="MessageCircle"
+                label={chatOpen ? "やり取りを閉じる" : "エージェントと話す"}
+                active={chatOpen}
+                onPress={() => setChatOpen((value) => !value)}
+              />
+            ) : null}
+            <Button
+              theme={theme}
+              icon="Archive"
+              label={actions.archive.isPending ? "片付け中" : confirmArchive ? "もう一度押すと片付けます" : "片付ける"}
+              active={confirmArchive}
+              disabled={actions.archive.isPending}
+              onPress={archive}
+            />
+          </View>
+          {!working ? <Text style={muted}>片付けると、ワークツリーとエージェントを消します。案はここに残ります。</Text> : null}
+          {chatOpen && chatAvailable && run.agentId ? (
+            <View style={{ height: variant === "side" ? 520 : 460, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, overflow: "hidden" }}>
+              <AgentChat agentId={run.agentId} composer={{ controls: "none", placeholder: "この PR について、エージェントに聞く" }} />
+            </View>
+          ) : null}
+        </View>
+      ) : status.cloned ? (
+        <View style={{ gap: 8 }}>
+          <Text style={muted}>
+            {reviews.length > 0
+              ? "新しいコミットや別のモデルで、もう一度レビューできます。"
+              : "この PR をチェックアウトしたワークツリーで、エージェントがレビューの案を書きます。案は差分の中に出し、GitHub には何も送りません。"}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <Text style={muted}>モデル</Text>
+            {PREREVIEW_MODELS.map((option) => (
+              <Chip
+                key={option.provider}
+                theme={theme}
+                label={option.label}
+                active={model === option.provider}
+                onPress={() => {
+                  lastModel = option.provider;
+                  setModel(option.provider);
+                }}
+              />
+            ))}
+          </View>
+          <View style={{ flexDirection: "row" }}>
+            <Button
+              theme={theme}
+              icon="Sparkles"
+              label={actions.start.isPending ? "準備中" : reviews.length > 0 ? "もう一度レビューする" : "事前レビューを始める"}
+              active
+              disabled={actions.start.isPending}
+              onPress={() => actions.start.mutate({ headSha: pr.headSha, provider: model })}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {reviews.length > 1 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          <Text style={muted}>これまで</Text>
+          {reviews.map((review, index) => (
+            <Chip
+              key={review.agentId}
+              theme={theme}
+              label={index === 0 ? `最新 ${when(review.submittedAt)}` : when(review.submittedAt)}
+              active={review.agentId === shown?.agentId}
+              onPress={() => setPicked(review.agentId)}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {shown ? <ReviewView theme={theme} pr={pr} review={shown} isHandled={isHandled} onOpenFile={onOpenFile} /> : null}
+    </View>
+  );
+}
+
+/** One review the agent handed back: the summary, then the suggestions by file. */
+function ReviewView({
+  theme,
+  pr,
+  review,
+  isHandled,
+  onOpenFile,
+}: {
+  theme: Theme;
+  pr: PrDetail;
+  review: StoredReview;
+  isHandled: (key: string) => boolean;
+  onOpenFile: (path: string) => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  const muted = { color: theme.colors.foregroundMuted, fontSize: small, lineHeight: 18 };
+  const counts = new Map<string, number>();
+  for (const suggestion of review.suggestions) counts.set(suggestion.severity, (counts.get(suggestion.severity) ?? 0) + 1);
+  const byFile = new Map<string, Suggestion[]>();
+  for (const suggestion of review.suggestions) byFile.set(suggestion.path, [...(byFile.get(suggestion.path) ?? []), suggestion]);
+  for (const list of byFile.values()) {
+    list.sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || a.line - b.line);
+  }
+  const stale = review.headSha !== pr.headSha;
+  return (
+    <View style={{ gap: 10 }}>
+      <Text style={muted}>{`${when(review.submittedAt)} · ${modelLabel(review.provider)} · ${review.headSha.slice(0, 7)}`}</Text>
+      {stale ? (
+        <Text style={{ ...muted, color: theme.colors.statusWarning }}>
+          前のコミットに対するレビューです。行の位置がずれている場合があるので、差分の中には出しません。
+        </Text>
+      ) : null}
+      {review.summary ? <Markdown>{review.summary}</Markdown> : null}
+      {review.suggestions.length === 0 ? (
+        <Text style={muted}>コメントの案はありません。</Text>
+      ) : (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {SEVERITY_ORDER.filter((severity) => counts.has(severity)).map((severity) => {
+            const badge = severityBadge(severity);
+            return <Badge key={severity} theme={theme} spec={{ ...badge, label: `${badge.label} ${counts.get(severity)}` }} />;
+          })}
+        </View>
+      )}
+      {[...byFile.entries()].map(([path, suggestions]) => (
+        <View key={path} style={{ gap: 6 }}>
+          <Pressable accessibilityRole="link" accessibilityLabel={`${path} の差分を開く`} onPress={() => onOpenFile(path)} hitSlop={4}>
+            <Text style={{ color: theme.colors.foreground, fontSize: small, fontFamily: MONOSPACE, textDecorationLine: "underline" }}>{path}</Text>
+          </Pressable>
+          {suggestions.map((suggestion) => (
+            <SuggestionEntry
+              key={suggestionKey(review.headSha, suggestion)}
+              theme={theme}
+              suggestion={suggestion}
+              handled={isHandled(suggestionKey(review.headSha, suggestion))}
+            />
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** A suggestion in the panel: its place, its weight, and its text, folded to a few lines. */
+function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggestion: Suggestion; handled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const badge = severityBadge(suggestion.severity);
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      onPress={() => setOpen((value) => !value)}
+      style={{
+        gap: 4,
+        padding: 8,
+        borderRadius: 6,
+        borderLeftWidth: 3,
+        borderLeftColor: badgeColors(theme.colors, badge.tone).text,
+        backgroundColor: theme.colors.surface2,
+        opacity: handled ? 0.55 : 1,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Icon name={badge.icon} size={13} color={badgeColors(theme.colors, badge.tone).text} />
+        <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>{badge.label}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontFamily: MONOSPACE }}>
+          {`${suggestion.side === "LEFT" ? "削除側 " : ""}${suggestion.startLine ? `${suggestion.startLine}-` : ""}${suggestion.line} 行目`}
+        </Text>
+        {handled ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>対応済み</Text> : null}
+      </View>
+      {open ? (
+        <Markdown>{suggestion.body}</Markdown>
+      ) : (
+        <Text style={{ color: theme.colors.foreground, fontSize: small, lineHeight: 18 }} numberOfLines={3}>
+          {suggestion.body}
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
+function Chip({ theme, label, active, onPress }: { theme: Theme; label: string; active: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      hitSlop={4}
+      style={({ pressed }) => {
+        const colors = buttonColors(theme.colors, active, pressed);
+        return {
+          paddingHorizontal: 10,
+          paddingVertical: 2,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: active ? colors.border : theme.colors.border,
+          backgroundColor: active ? colors.background : "transparent",
+        };
+      }}
+    >
+      <Text style={{ color: active ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** A suggestion under its line in the diff: turn it into a comment, or put it away. */
+export function SuggestionCard({
+  theme,
+  suggestion,
+  indent,
+  onAdopt,
+  onDismiss,
+}: {
+  theme: Theme;
+  suggestion: Suggestion;
+  indent: number;
+  onAdopt: () => void;
+  onDismiss: () => void;
+}) {
+  const badge = severityBadge(suggestion.severity);
+  const small = theme.fontSize?.sm ?? 12;
+  const accent = theme.colors.accent;
+  return (
+    <View
+      style={{
+        marginLeft: indent,
+        marginRight: 8,
+        marginVertical: 6,
+        padding: 10,
+        gap: 6,
+        borderWidth: 1,
+        borderStyle: "dashed",
+        borderColor: withAlpha(accent, 0.55, theme.colors.border),
+        borderRadius: 8,
+        backgroundColor: withAlpha(accent, 0.06, theme.colors.surface1),
+      }}
+    >
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <Icon name="Sparkles" size={14} color={theme.colors.foregroundMuted} />
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>AI の案</Text>
+        <Icon name={badge.icon} size={13} color={badgeColors(theme.colors, badge.tone).text} />
+        <Text style={{ color: theme.colors.foreground, fontSize: small }}>{badge.label}</Text>
+        {suggestion.startLine ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>{`${suggestion.startLine}〜${suggestion.line} 行目`}</Text>
+        ) : null}
+        <View style={{ flex: 1 }} />
+        <Button theme={theme} icon="MessageSquarePlus" label="コメントにする" onPress={onAdopt} />
+        <Button theme={theme} icon="X" label="閉じる" onPress={onDismiss} />
+      </View>
+      <Markdown>{suggestion.body}</Markdown>
+    </View>
+  );
+}

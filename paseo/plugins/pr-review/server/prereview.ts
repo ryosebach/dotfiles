@@ -1,0 +1,548 @@
+import { randomUUID } from "node:crypto";
+import { access, mkdir, rm, rmdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { defineAgentTool, execCommand, type AgentToolContext, type PluginHandlerContext, type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import {
+  HEAD_MOVED_MESSAGE,
+  PRE_REVIEW,
+  SEVERITIES,
+  prIdentitySchema,
+  prereviewResultSchema,
+  type PrDetail,
+  type PrIdentity,
+  type PrRef,
+  type PrereviewResult,
+  type PrereviewStatus,
+  type Suggestion,
+} from "../shared/contracts";
+import { commentTarget, parsePatch, type DiffRow } from "../shared/diff";
+import { findClone } from "./clones";
+import { filePatch, prDetail } from "./github";
+import { prOverview } from "./overview";
+import { readReviews, saveReview } from "./store";
+
+type Paseo = PluginHandlerContext["paseo"];
+
+/**
+ * The tools a pre-review agent gets. They read the pull request through this plugin and hand the
+ * agent's draft comments back to it, so the agent needs no shell and no GitHub access of its own.
+ */
+
+/** The pull request a pre-review agent works on, from its workspace, or from the agent itself. */
+async function prOf(context: AgentToolContext): Promise<PrIdentity> {
+  const fromAgent = prIdentitySchema.safeParse(context.agent.metadata[PRE_REVIEW.pr]);
+  if (fromAgent.success) return fromAgent.data;
+  if (context.agent.workspaceId) {
+    const workspace = context.paseo.workspaces.ref(context.agent.workspaceId);
+    await workspace.refresh();
+    const fromWorkspace = prIdentitySchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
+    if (fromWorkspace.success) return fromWorkspace.data;
+  }
+  throw new Error("このエージェントには、レビューする PR が設定されていません。");
+}
+
+const refOf = (pr: PrIdentity) => ({ owner: pr.owner, repo: pr.repo, number: pr.number });
+
+/** What a pre-review workspace records about its run. */
+const runSchema = prIdentitySchema.extend({
+  agentId: z.string(),
+  provider: z.string(),
+  startedAt: z.string(),
+  /** The worktree, where the run's Claude settings file is. */
+  directory: z.string().nullable().default(null),
+  /** The local branch Paseo made for the worktree, removed with it. Null when it was there before. */
+  createdBranch: z.string().nullable().default(null),
+  /** review: drafting a review. ask: answering questions about the pull request. */
+  kind: z.enum(["review", "ask"]).default("review"),
+});
+type Run = z.infer<typeof runSchema>;
+
+/** One line per diff row, with the old and new line numbers that review comments use. */
+function numbered(rows: DiffRow[]): string {
+  const pad = (value: number | null) => (value === null ? "" : String(value)).padStart(5);
+  return rows
+    .map((row) => {
+      switch (row.kind) {
+        case "hunk":
+          return row.text;
+        case "context":
+          return `${pad(row.oldLine)} ${pad(row.newLine)}    ${row.text}`;
+        case "add":
+          return `${pad(null)} ${pad(row.newLine)}  + ${row.text}`;
+        case "del":
+          return `${pad(row.oldLine)} ${pad(null)}  - ${row.text}`;
+        default:
+          return "";
+      }
+    })
+    .join("\n");
+}
+
+const failure = (text: string) => ({ text, isError: true });
+
+const filesTool = defineAgentTool({
+  name: "pr_review_files",
+  title: "PR の変更ファイル",
+  description: "Lists the files the pull request under review changes, with how each changed and how many lines.",
+  input: z.object({}),
+  async execute(_input, context) {
+    try {
+      const pr = await prOf(context);
+      const detail = await prDetail(refOf(pr), false);
+      if (detail.headSha !== pr.headSha) return failure("PR に新しいコミットが push されました。レビューを始め直す必要があります。");
+      const lines = (detail.files ?? []).map(
+        (file) => `${file.status}\t${file.path}\t+${file.additions} -${file.deletions}${file.hasPatch ? "" : "\t(no diff: binary or too large)"}`,
+      );
+      return { text: [`${detail.title}`, `${detail.baseRef} <- ${detail.headRef}`, "", ...lines].join("\n") };
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    }
+  },
+});
+
+const diffTool = defineAgentTool({
+  name: "pr_review_diff",
+  title: "ファイルの差分",
+  description:
+    "Shows the diff of one file of the pull request. Each line starts with its old and new line number. Comment on a new line (+ or unchanged) with side RIGHT and its new number, and on a removed line (-) with side LEFT and its old number.",
+  input: z.object({ path: z.string().min(1).describe("A path from pr_review_files.") }),
+  async execute({ path }, context) {
+    try {
+      const pr = await prOf(context);
+      const { patch, stale } = await filePatch(refOf(pr), pr.headSha, path);
+      if (stale) return failure("PR に新しいコミットが push されました。レビューを始め直す必要があります。");
+      if (patch === null) return failure(`${path} の差分はありません（バイナリか大きすぎるファイル、またはこの PR が変えていないファイルです）。`);
+      return { text: numbered(parsePatch(patch)) };
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    }
+  },
+});
+
+const submissionSchema = z.object({
+  summary: z.string().max(4000).describe("The review in a few sentences, in Japanese: what the pull request does and what matters most."),
+  suggestions: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(1000),
+        line: z.number().int().positive().describe("The last line the comment is about, as pr_review_diff numbers it."),
+        side: z.enum(["LEFT", "RIGHT"]).default("RIGHT").describe("RIGHT for new and unchanged lines, LEFT for removed lines."),
+        startLine: z.number().int().positive().optional().describe("The first line of a range on the same side. Leave out for one line."),
+        severity: z.enum(SEVERITIES).describe("must: a bug or risk to fix before merging. should: worth changing. nit: small. question: something to ask the author."),
+        body: z.string().min(1).max(4000).describe("The comment as the reviewer would post it, in Japanese."),
+      }),
+    )
+    .max(100),
+});
+
+/** The lines of a file that GitHub takes a comment on, as "SIDE:line", with the hunk each is in. */
+function commentableLines(patch: string): Map<string, number> {
+  const lines = new Map<string, number>();
+  let hunk = -1;
+  for (const row of parsePatch(patch)) {
+    if (row.kind === "hunk") hunk += 1;
+    const target = commentTarget(row);
+    if (target) lines.set(`${target.side}:${target.line}`, hunk);
+  }
+  return lines;
+}
+
+const submitTool = defineAgentTool({
+  name: "pr_review_submit",
+  title: "事前レビューを渡す",
+  description:
+    "Hands your review to the user: a summary and draft comments on lines of the diff. Nothing reaches GitHub; the user reads each draft and decides. Call it once at the end. A later call replaces the earlier one.",
+  input: submissionSchema,
+  async execute(input, context) {
+    try {
+      const pr = await prOf(context);
+      if (!context.agent.workspaceId) return failure("このエージェントはワークスペースの外にいます。");
+      const problems: string[] = [];
+      const suggestions: Suggestion[] = [];
+      const linesByPath = new Map<string, Map<string, number> | null>();
+      for (const [index, item] of input.suggestions.entries()) {
+        if (!linesByPath.has(item.path)) {
+          const { patch } = await filePatch(refOf(pr), pr.headSha, item.path);
+          linesByPath.set(item.path, patch === null ? null : commentableLines(patch));
+        }
+        const lines = linesByPath.get(item.path) ?? null;
+        const start = item.startLine ?? null;
+        if (lines === null) problems.push(`${index + 1}: ${item.path} の差分はありません。`);
+        else if (!lines.has(`${item.side}:${item.line}`)) problems.push(`${index + 1}: ${item.path} の ${item.side} ${item.line} 行目は差分に含まれていません。`);
+        else if (start !== null && (start >= item.line || lines.get(`${item.side}:${start}`) !== lines.get(`${item.side}:${item.line}`))) {
+          problems.push(`${index + 1}: ${item.path} の範囲 ${start}-${item.line} が正しくありません。`);
+        } else suggestions.push({ path: item.path, line: item.line, side: item.side, startLine: start, severity: item.severity, body: item.body });
+      }
+      if (problems.length > 0) {
+        return failure(`次の案は、差分のない行を指しています。pr_review_diff で行番号を確かめて、すべての案を送り直してください。\n${problems.join("\n")}`);
+      }
+      const result: PrereviewResult = { headSha: pr.headSha, summary: input.summary, suggestions, submittedAt: new Date().toISOString() };
+      const workspace = context.paseo.workspaces.ref(context.agent.workspaceId);
+      await workspace.setMetadata({ [PRE_REVIEW.result]: result });
+      // Kept apart from the workspace too, so the review can still be read once it is archived.
+      await workspace.refresh().catch(() => null);
+      const run = runSchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
+      await saveReview(refOf(pr), {
+        ...result,
+        agentId: context.agent.id,
+        provider: run.success ? run.data.provider : context.agent.provider,
+        startedAt: run.success ? run.data.startedAt : result.submittedAt,
+      });
+      return { text: `ユーザーに渡しました（案 ${suggestions.length} 件）。` };
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    }
+  },
+});
+
+const TOOLS = [filesTool, diffTool, submitTool];
+
+/** For tests. */
+export const prereviewTools = TOOLS;
+export { commentableLines };
+
+/**
+ * What GitHub gets instead of the user's login from a pre-review agent. The user's settings can let
+ * `gh pr ...` run without asking, in plan mode too, so the agent's shell gets a token GitHub
+ * refuses: `gh` then fails on every call, and nothing can be posted in the user's name.
+ */
+const NO_GITHUB = "pr-review-prereview-has-no-github-access";
+
+/**
+ * Hands the tools to pre-review agents only, and takes their GitHub access away. The hook runs for
+ * every agent the daemon opens, so it reads nothing and fails nothing: any other agent, or any
+ * surprise, leaves the request as it is.
+ */
+export function registerPrereview(server: PluginServerContext): void {
+  server.addHook("agent.open.before", async ({ request }) => {
+    try {
+      if (request.labels?.[PRE_REVIEW.label] !== PRE_REVIEW.role) return undefined;
+      return {
+        ...request,
+        tools: request.capabilities.tools ? [...request.tools, ...TOOLS] : request.tools,
+        env: { ...request.env, GH_TOKEN: NO_GITHUB, GITHUB_TOKEN: NO_GITHUB },
+      };
+    } catch (error) {
+      console.error("[pr-review] Could not hand the pre-review tools to an agent", error);
+      return undefined;
+    }
+  });
+}
+
+/**
+ * Claude Code settings written into the worktree before the agent starts. Deny rules win over the
+ * allow rules of the user's own settings, so the agent has no shell, cannot edit files and cannot
+ * reach the web, even for commands the user lets run unasked. MCP tools are left to the tool policy
+ * below; this plugin's own tools are allowed here as well, so they never wait for a prompt.
+ */
+const SETTINGS_FILE = join(".claude", "settings.local.json");
+const DENIED_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"];
+
+/**
+ * The agent starts in the pull request's checkout with the project's Claude Code settings loaded.
+ * A pull request that changes them could run its own hooks or MCP servers there, so it gets no
+ * pre-review.
+ */
+export function touchesClaudeConfig(paths: readonly string[]): string[] {
+  return paths.filter((path) => path.startsWith(".claude/") || path === ".mcp.json" || path === ".claude");
+}
+
+async function exists(path: string): Promise<boolean> {
+  return access(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * Waits until the worktree has the reviewed commit checked out. Writing into a checkout still on its
+ * way could break it, and an agent must not read another commit than the one under review.
+ */
+async function waitForCheckout(directory: string, headSha: string): Promise<void> {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const head = await git(directory, ["rev-parse", "HEAD"]).catch(() => "");
+    if (head.trim() === headSha) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("ワークツリーに、この PR の最新のコミットをチェックアウトできませんでした。");
+}
+
+async function lockDown(directory: string): Promise<void> {
+  const file = join(directory, SETTINGS_FILE);
+  if (await exists(file)) {
+    throw new Error("この PR には .claude/settings.local.json があるため、事前レビューのエージェントの制限を置けません。");
+  }
+  await mkdir(join(directory, ".claude"), { recursive: true });
+  const allow = TOOLS.map((tool) => `mcp__paseo__${tool.name}`);
+  await writeFile(file, `${JSON.stringify({ permissions: { allow, deny: DENIED_TOOLS } }, null, 2)}\n`);
+}
+
+/** Removes the settings file, so the worktree is clean again and Paseo removes it on archive. */
+async function unlock(directory: string): Promise<void> {
+  await rm(join(directory, SETTINGS_FILE), { force: true });
+  await rmdir(join(directory, ".claude")).catch(() => undefined);
+}
+
+/**
+ * What the agent may do without anyone being asked: read files, and use this plugin's tools.
+ * Every other request is refused.
+ */
+const TOOL_POLICY = {
+  preapproved: [
+    { kind: "tool" as const, name: "Read" },
+    { kind: "tool" as const, name: "Grep" },
+    { kind: "tool" as const, name: "Glob" },
+    ...TOOLS.map((tool) => ({ kind: "mcp" as const, server: "paseo", tool: tool.name })),
+  ],
+  unmatched: "deny" as const,
+  denyMessage: "事前レビューでは、ファイルを読む道具と pr_review_ で始まる道具だけを使えます。",
+};
+
+const MAX_DESCRIPTION = 6000;
+
+function prompt(ref: PrRef, detail: PrDetail, body: string, question: string | null): string {
+  const description = body.replace(/<!--[\s\S]*?-->/g, "").trim();
+  const shown = description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION)}\n…` : description;
+  const task = question
+    ? `You are helping the user review pull request ${ref.owner}/${ref.repo}#${ref.number}. The user asks about it, often about some lines, and you answer in Japanese, briefly, naming files and line numbers. If the user asks you to review the whole pull request, review it as described below and hand it over with pr_review_submit; otherwise do not call pr_review_submit.`
+    : `You are preparing a code review of pull request ${ref.owner}/${ref.repo}#${ref.number} for the user, who will read your draft comments and decide which ones to post. Review it as a careful senior reviewer of this codebase.`;
+  return [
+    task,
+    "",
+    `Pull request: "${detail.title}" by ${detail.author ?? "unknown"}, ${detail.baseRef} <- ${detail.headRef}`,
+    "Description:",
+    "<<<",
+    shown || "(no description)",
+    ">>>",
+    "",
+    "The working directory is a checkout of the pull request's head commit. Read any file with Read, Grep and Glob to understand the change in context. There is no shell.",
+    "- pr_review_files lists the changed files.",
+    "- pr_review_diff shows the diff of one file, with old and new line numbers.",
+    "- pr_review_submit hands your summary and draft comments to the user. Call it once, at the end.",
+    "",
+    "Rules:",
+    question
+      ? "- You cannot post to GitHub, run commands or change files."
+      : "- Your only output is pr_review_submit. You cannot post to GitHub, run commands or change files.",
+    "- Write the summary and every comment in Japanese.",
+    "- Comment only on lines that pr_review_diff shows: side RIGHT with the new line number for added or unchanged lines, side LEFT with the old line number for removed lines. A range must stay within one hunk.",
+    "- Look for what matters: bugs, edge cases, security and data risks, missing tests, confusing code, and mismatches with the description. Prefer a few specific comments over many vague ones. Mark style-only points as nit, and questions to the author as question.",
+    "- Each comment must stand on its own: what you see, why it matters, and a concrete suggestion.",
+    "- If the pull request looks good, submit no comments and say so in the summary.",
+    ...(question ? ["", "The user's first question:", "<<<", question, ">>>"] : []),
+  ].join("\n");
+}
+
+const git = async (path: string, args: string[]) => (await execCommand("git", ["-C", path, ...args], { timeout: 20_000 })).stdout;
+
+async function localBranches(path: string): Promise<Set<string>> {
+  const output = await git(path, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]).catch(() => "");
+  return new Set(output.split("\n").filter(Boolean));
+}
+
+type Found = { workspaceId: string; run: Run; metadata: Record<string, unknown> };
+
+/**
+ * Starts, questions and archives of one pull request run one after another, so a question sent
+ * while a start is still checking out does not start a second agent.
+ */
+const queues = new Map<string, Promise<unknown>>();
+
+function oneAtATime<T>(ref: PrRef, work: () => Promise<T>): Promise<T> {
+  const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
+  const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
+  const settled = next.catch(() => undefined);
+  queues.set(key, settled);
+  void settled.then(() => {
+    if (queues.get(key) === settled) queues.delete(key);
+  });
+  return next;
+}
+
+/** Workspaces of a project, page by page; a few pages cover any real project. */
+async function projectWorkspaces(paseo: Paseo, projectId: string) {
+  const all = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page += 1) {
+    const result = await paseo.workspaces.list({ filter: { projectId }, page: { limit: 100, ...(cursor ? { cursor } : {}) } });
+    all.push(...result.entries);
+    if (!result.pageInfo?.hasMore || !result.pageInfo.nextCursor) break;
+    cursor = result.pageInfo.nextCursor;
+  }
+  return all;
+}
+
+/** The newest pre-review workspace of the pull request in its clone's project, if any. */
+async function findRun(paseo: Paseo, ref: PrRef, projectId: string): Promise<Found | null> {
+  const entries = await projectWorkspaces(paseo, projectId);
+  let found: Found | null = null;
+  for (const workspace of entries) {
+    const parsed = runSchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
+    if (!parsed.success) continue;
+    const run = parsed.data;
+    if (run.owner.toLowerCase() !== ref.owner.toLowerCase() || run.repo.toLowerCase() !== ref.repo.toLowerCase() || run.number !== ref.number) continue;
+    if (!found || run.startedAt > found.run.startedAt) found = { workspaceId: workspace.id, run, metadata: workspace.metadata ?? {} };
+  }
+  return found;
+}
+
+export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<PrereviewStatus> {
+  const history = await readReviews(ref);
+  const clone = await findClone(paseo, ref.owner, ref.repo);
+  if (!clone) return { cloned: false, run: null, history };
+  const found = await findRun(paseo, ref, clone.projectId);
+  if (!found) return { cloned: true, run: null, history };
+  let agentStatus: string | null = null;
+  try {
+    const agent = paseo.agents.ref(found.run.agentId);
+    await agent.refresh();
+    agentStatus = agent.archivedAt ? "closed" : (agent.status ?? null);
+  } catch {
+    agentStatus = null;
+  }
+  const result = prereviewResultSchema.safeParse(found.metadata[PRE_REVIEW.result]);
+  return {
+    cloned: true,
+    run: {
+      workspaceId: found.workspaceId,
+      kind: found.run.kind,
+      agentId: found.run.agentId,
+      agentStatus,
+      headSha: found.run.headSha,
+      provider: found.run.provider,
+      startedAt: found.run.startedAt,
+      result: result.success ? result.data : null,
+    },
+    history,
+  };
+}
+
+/**
+ * Checks the pull request out into a new worktree of the user's clone, locks the worktree down,
+ * and starts a pre-review agent in it. One pre-review per pull request at a time.
+ */
+export function startPrereview(
+  paseo: Paseo,
+  ref: PrRef,
+  headSha: string,
+  provider: string,
+  question: string | null = null,
+): Promise<{ workspaceId: string; agentId: string }> {
+  return oneAtATime(ref, () => start(paseo, ref, headSha, provider, question));
+}
+
+async function start(
+  paseo: Paseo,
+  ref: PrRef,
+  headSha: string,
+  provider: string,
+  question: string | null,
+): Promise<{ workspaceId: string; agentId: string }> {
+  const clone = await findClone(paseo, ref.owner, ref.repo);
+  if (!clone) throw new Error("このリポジトリは、Paseo のプロジェクトとして手元に clone されていません。");
+  const detail = await prDetail(ref, true);
+  if (detail.headSha !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
+  const claudeConfig = touchesClaudeConfig((detail.files ?? []).flatMap((file) => [file.path, ...(file.previousPath ? [file.previousPath] : [])]));
+  if (claudeConfig.length > 0) {
+    throw new Error(`この PR は Claude Code の設定（${claudeConfig.slice(0, 3).join("、")}）を変えているため、事前レビューのエージェントは起動しません。`);
+  }
+  if (await findRun(paseo, ref, clone.projectId)) throw new Error("この PR の事前レビューがすでにあります。やり直すときは、先に片付けてください。");
+  const body = await prOverview(ref).then((overview) => overview.body, () => "");
+  const branchesBefore = await localBranches(clone.path);
+  const agentId = randomUUID();
+  const identity: PrIdentity = { owner: ref.owner, repo: ref.repo, number: ref.number, headSha };
+  const title = question ? `#${ref.number} についての質問` : `#${ref.number} の事前レビュー`;
+  const kind = question ? "ask" : "review";
+  const startedAt = new Date().toISOString();
+  // The same request as `paseo workspace create --mode checkout-pr`; the forge comes from the clone.
+  const workspace = await paseo.workspaces.create({
+    source: {
+      kind: "worktree",
+      projectId: clone.projectId,
+      cwd: clone.path,
+      action: "checkout",
+      checkoutSource: { kind: "change_request", number: ref.number },
+    },
+    title,
+    metadata: { [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, kind } },
+  });
+  let directory: string | null = null;
+  try {
+    const current = await workspace.refresh();
+    directory = current?.workspaceDirectory ?? workspace.directory;
+    if (!directory) throw new Error("ワークツリーの場所が分かりませんでした。");
+    const branch = current?.branch ?? null;
+    const createdBranch = branch && !branchesBefore.has(branch) ? branch : null;
+    await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, directory, createdBranch, kind } });
+    await waitForCheckout(directory, headSha);
+    await lockDown(directory);
+    await workspace.agents.create({
+      agentId,
+      config: { provider, modeId: "plan", toolPolicy: TOOL_POLICY },
+      prompt: prompt(ref, detail, body, question),
+      title,
+      labels: { [PRE_REVIEW.label]: PRE_REVIEW.role },
+      metadata: { [PRE_REVIEW.pr]: identity },
+    });
+  } catch (error) {
+    // Leave no worktree behind without its agent.
+    if (directory) await unlock(directory).catch(() => undefined);
+    await workspace.archive().catch(() => undefined);
+    throw error;
+  }
+  return { workspaceId: workspace.id, agentId };
+}
+
+/**
+ * Archives the pre-review workspace, which removes its worktree and agent, and the local branch
+ * Paseo made for it. The results stay in the plugin's store.
+ */
+export function archivePrereview(paseo: Paseo, ref: PrRef): Promise<void> {
+  return oneAtATime(ref, () => archive(paseo, ref));
+}
+
+async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
+  const clone = await findClone(paseo, ref.owner, ref.repo);
+  if (!clone) return;
+  const found = await findRun(paseo, ref, clone.projectId);
+  if (!found) return;
+  const { run } = found;
+  if (run.directory) await unlock(run.directory).catch(() => undefined);
+  await paseo.workspaces.archive(found.workspaceId);
+  if (!run.createdBranch) return;
+  // Only the branch this run made, still where it was made, and no longer checked out anywhere.
+  const tip = await git(clone.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${run.createdBranch}`]).catch(() => "");
+  const worktrees = await git(clone.path, ["worktree", "list", "--porcelain"]).catch(() => null);
+  if (tip.trim() === run.headSha && worktrees !== null && !worktrees.includes(`branch refs/heads/${run.createdBranch}\n`)) {
+    await git(clone.path, ["branch", "-D", run.createdBranch]).catch(() => undefined);
+  }
+}
+
+/**
+ * Sends the user's question to the pull request's pre-review agent. A question that arrives while
+ * the agent works waits for its turn. Without an agent, one starts with the question.
+ */
+export function askPrereview(
+  paseo: Paseo,
+  ref: PrRef,
+  headSha: string,
+  provider: string,
+  text: string,
+): Promise<{ agentId: string; started: boolean }> {
+  return oneAtATime(ref, async () => {
+    const clone = await findClone(paseo, ref.owner, ref.repo);
+    if (!clone) throw new Error("このリポジトリは、Paseo のプロジェクトとして手元に clone されていません。");
+    const found = await findRun(paseo, ref, clone.projectId);
+    if (found) {
+      // The question quotes the diff on screen; an agent on an older checkout would answer about other code.
+      if (found.run.headSha !== headSha) {
+        throw new Error("事前レビューのエージェントは、前のコミットを見ています。片付けてから、もう一度聞いてください。");
+      }
+      await paseo.agents.ref(found.run.agentId).send(text, { activeTurnBehavior: "queue" });
+      return { agentId: found.run.agentId, started: false };
+    }
+    const started = await start(paseo, ref, headSha, provider, text);
+    return { agentId: started.agentId, started: true };
+  });
+}

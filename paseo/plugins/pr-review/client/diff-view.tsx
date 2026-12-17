@@ -5,11 +5,12 @@ import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
 import { commentTarget, parsePatch, type DiffRow, type HunkRow } from "./diff";
 import { EXPAND_STEP, expandGap, splitLines, withExpansions, type Expansion } from "./expand";
 import { grammarFor, highlightRows, type Token } from "./highlight";
-import { draftLines, dropDraft, editDraft, newCommentDraft, readDraft, writeDraft } from "./drafts";
+import { appendToDraft, draftLines, draftRevision, dropDraft, editDraft, newCommentDraft, readDraft, writeDraft } from "./drafts";
+import { SuggestionCard, markHandled, type PlacedSuggestion } from "./prereview";
 import { ViewedToggle } from "./file-list";
 import { fileStatus, timeAgo } from "./labels";
 import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
-import { Badge, Button, FIELD_RESET, Message, errorText, isPlainEscape, openOnGitHub, useFieldFocus, type Theme } from "./parts";
+import { Badge, Button, FIELD_RESET, Message, errorText, isAltEnter, isPlainEscape, openOnGitHub, useFieldFocus, type Theme } from "./parts";
 import { useFilePatch, useFileText, type ReviewActions } from "./queries";
 import { isSingleLine, parseRangeKey, rangeBetween, rangeKey, rowsOfRange, type CommentRange } from "./selection";
 import { lineKey, placeThreads } from "./threads";
@@ -41,6 +42,23 @@ function sideName(side: string): string {
 }
 
 /** "12〜15 行目" for a range on one side, with the side named when the range crosses sides. */
+/**
+ * Asks the pre-review agent; null where the pull request has no clone to run an agent in.
+ * `startsWith` names the model a question starts an agent with, when there is none yet.
+ */
+export type AskAgent = { send: (text: string) => Promise<unknown>; busy: boolean; startsWith: string | null } | null;
+
+/** The question as the agent receives it: where, the lines themselves, then what the user asks. */
+function questionAbout(path: string, range: CommentRange, rows: readonly DiffRow[], text: string): string {
+  const span = rowsOfRange(rows, range);
+  const lines = span
+    ? rows.slice(span.from, span.to + 1).flatMap((row) =>
+        row.kind === "add" ? [`+${row.text}`] : row.kind === "del" ? [`-${row.text}`] : row.kind === "context" || row.kind === "expanded" ? [` ${row.text}`] : [],
+      )
+    : [];
+  return [`${path} の${rangeLabel(range)}について質問です。`, "", "```diff", ...lines, "```", "", text.trim()].join("\n");
+}
+
 function rangeLabel(range: CommentRange): string {
   if (isSingleLine(range)) return `${sideName(range.end.side)} ${range.end.line} 行目`;
   if (range.start.side === range.end.side) return `${sideName(range.end.side)} ${range.start.line}〜${range.end.line} 行目`;
@@ -164,6 +182,8 @@ function RowItem({
   comments,
   expansion,
   tokens,
+  suggestions,
+  ask,
   actions,
 }: {
   theme: Theme;
@@ -174,6 +194,9 @@ function RowItem({
   comments: FileComments;
   expansion: FileExpansion;
   tokens: Token[] | null;
+  /** The pre-review's suggestions of this file, by the line they end on. */
+  suggestions: ReadonlyMap<string, PlacedSuggestion[]>;
+  ask: AskAgent;
   actions: ReviewActions;
 }) {
   if (row.kind === "expander") {
@@ -217,15 +240,38 @@ function RowItem({
           ))
         : null}
       {key
+        ? (suggestions.get(key) ?? []).map(({ id, suggestion }) => (
+            <SuggestionCard
+              key={id}
+              theme={theme}
+              suggestion={suggestion}
+              indent={GUTTER}
+              onAdopt={() => {
+                // The draft keeps whatever the user had already written for these lines.
+                const start = { side: suggestion.side, line: suggestion.startLine ?? suggestion.line };
+                const composerKey = rangeKey({ start, end: { side: suggestion.side, line: suggestion.line } });
+                appendToDraft(newCommentDraft(prRef, file.path, composerKey), suggestion.body);
+                comments.openComposer(composerKey, true);
+                markHandled(id);
+              }}
+              onDismiss={() => markHandled(id)}
+            />
+          ))
+        : null}
+      {key
         ? (comments.composersByEnd.get(key) ?? []).map(({ key: composerKey, range }) => (
             <Composer
-              key={composerKey}
+              // A box that is already open is drawn again when a suggestion adds to its draft.
+              key={`${composerKey}#${draftRevision(newCommentDraft(prRef, file.path, composerKey))}`}
               theme={theme}
               indent={GUTTER}
               title={isSingleLine(range) ? undefined : `${rangeLabel(range)}へのコメント`}
               draftKey={newCommentDraft(prRef, file.path, composerKey)}
               submitLabel="コメントを追加"
               busy={actions.addComment.isPending}
+              onAsk={ask ? (text) => ask.send(questionAbout(file.path, range, expansion.display, text)) : undefined}
+              askLabel={ask?.startsWith ? `エージェントに聞く（${ask.startsWith} を起動）` : "エージェントに聞く"}
+              asking={ask?.busy ?? false}
               onClose={() => comments.openComposer(composerKey, false)}
               onSubmit={(text) =>
                 actions.addComment
@@ -510,6 +556,8 @@ export function DiffPane({
   onToggleViewed,
   onClose,
   onStale,
+  suggestions,
+  ask,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -520,6 +568,8 @@ export function DiffPane({
   onToggleViewed: (file: PrFile) => void;
   onClose?: () => void;
   onStale: () => void;
+  suggestions: readonly PlacedSuggestion[];
+  ask: AskAgent;
 }) {
   const patch = useFilePatch(prRef, pr.headSha, file.path, file.hasPatch);
   const rows = useMemo(() => (patch.data?.patch ? parsePatch(patch.data.patch) : []), [patch.data]);
@@ -530,6 +580,7 @@ export function DiffPane({
   const expansion = useExpansion(prRef, pr, file, rows);
   const comments = useFileComments(prRef, file, expansion.display, threads, actions);
   const tokens = useMemo(() => highlightRows(expansion.display, grammarFor(file.path)), [expansion.display, file.path]);
+  const fileSuggestions = useMemo(() => suggestionsByLine(suggestions, file.path), [suggestions, file.path]);
 
   const message = patchMessage(theme, file, patch, stale);
   return (
@@ -545,7 +596,7 @@ export function DiffPane({
       {message ?? (
         <FlatList
           data={expansion.display}
-          extraData={{ comments, expansion }}
+          extraData={{ comments, expansion, fileSuggestions, ask }}
           keyExtractor={rowKey}
           initialNumToRender={80}
           windowSize={15}
@@ -566,6 +617,8 @@ export function DiffPane({
               comments={comments}
               expansion={expansion}
               tokens={tokens[index] ?? null}
+              suggestions={fileSuggestions}
+              ask={ask}
               actions={actions}
             />
           )}
@@ -596,6 +649,8 @@ export function AllFilesView({
   onVisibleFile,
   onToggleViewed,
   onStale,
+  suggestions,
+  ask,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -608,6 +663,8 @@ export function AllFilesView({
   onVisibleFile: (path: string) => void;
   onToggleViewed: (file: PrFile) => void;
   onStale: () => void;
+  suggestions: readonly PlacedSuggestion[];
+  ask: AskAgent;
 }) {
   // Folding set by hand. A change of the Viewed check drops it, so the check decides again.
   const [folded, setFolded] = useState<Map<string, boolean>>(() => new Map());
@@ -671,7 +728,7 @@ export function AllFilesView({
     <FlatList
       ref={listRef}
       data={files}
-      extraData={{ folded, selected, threads, adding: actions.addComment.isPending }}
+      extraData={{ folded, selected, threads, suggestions, ask, adding: actions.addComment.isPending }}
       keyExtractor={(file) => file.path}
       initialNumToRender={4}
       maxToRenderPerBatch={3}
@@ -703,6 +760,8 @@ export function AllFilesView({
           onToggleCollapsed={() => setFolded((current) => new Map(current).set(item.path, !isFolded(item)))}
           onToggleViewed={onToggleViewed}
           onStale={onStale}
+          suggestions={suggestions}
+          ask={ask}
         />
       )}
     />
@@ -721,6 +780,8 @@ function FileSection({
   onToggleCollapsed,
   onToggleViewed,
   onStale,
+  suggestions,
+  ask,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -733,6 +794,8 @@ function FileSection({
   onToggleCollapsed: () => void;
   onToggleViewed: (file: PrFile) => void;
   onStale: () => void;
+  suggestions: readonly PlacedSuggestion[];
+  ask: AskAgent;
 }) {
   // A folded file does not load its diff until it is opened.
   const patch = useFilePatch(prRef, pr.headSha, file.path, file.hasPatch && !collapsed);
@@ -744,6 +807,7 @@ function FileSection({
   const expansion = useExpansion(prRef, pr, file, rows);
   const comments = useFileComments(prRef, file, expansion.display, threads, actions);
   const tokens = useMemo(() => highlightRows(expansion.display, grammarFor(file.path)), [expansion.display, file.path]);
+  const fileSuggestions = useMemo(() => suggestionsByLine(suggestions, file.path), [suggestions, file.path]);
   // A long diff is drawn only when asked, as GitHub does, so the list of all files stays fast.
   const [showLarge, setShowLarge] = useState(false);
 
@@ -786,6 +850,8 @@ function FileSection({
                   comments={comments}
                   expansion={expansion}
                   tokens={tokens[index] ?? null}
+                  suggestions={fileSuggestions}
+                  ask={ask}
                   actions={actions}
                 />
               ))}
@@ -795,6 +861,17 @@ function FileSection({
       )}
     </View>
   );
+}
+
+/** The suggestions of one file, by the line they end on, as threads are placed. */
+function suggestionsByLine(suggestions: readonly PlacedSuggestion[], path: string): Map<string, PlacedSuggestion[]> {
+  const byLine = new Map<string, PlacedSuggestion[]>();
+  for (const placed of suggestions) {
+    if (placed.suggestion.path !== path) continue;
+    const key = lineKey(placed.suggestion.side, placed.suggestion.line);
+    byLine.set(key, [...(byLine.get(key) ?? []), placed]);
+  }
+  return byLine;
 }
 
 /** Tabs as four spaces, since a tab has no fixed width in the line. */
@@ -1059,6 +1136,9 @@ function Composer({
   submitLabel,
   busy,
   onSubmit,
+  onAsk,
+  askLabel = "エージェントに聞く",
+  asking = false,
   onClose,
 }: {
   theme: Theme;
@@ -1070,6 +1150,10 @@ function Composer({
   busy: boolean;
   /** Saves the text. A rejection leaves the box open with the cursor back in it. */
   onSubmit: (text: string) => Promise<unknown>;
+  /** Sends the text to the pre-review agent instead of GitHub. Missing where there is no agent to ask. */
+  onAsk?: (text: string) => Promise<unknown>;
+  askLabel?: string;
+  asking?: boolean;
   onClose: () => void;
 }) {
   const [text, setText] = useState(() => readDraft(draftKey) ?? initial);
@@ -1083,10 +1167,28 @@ function Composer({
     dropDraft(draftKey);
     onClose();
   };
+  // Alt+Enter asks the agent. The field still reports the same Enter as a submit right after, and
+  // that one must not add a GitHub comment as well.
+  const askedByKey = useRef(false);
   const submit = () => {
+    if (askedByKey.current) {
+      askedByKey.current = false;
+      return;
+    }
     if (busy || text.trim() === "") return;
     // Enter blurs the field before saving; after a failure the next keys belong in the field again.
     onSubmit(text).catch(() => inputRef.current?.focus());
+  };
+  const ask = () => {
+    if (!onAsk || asking || text.trim() === "") return;
+    // A question is not a comment: once it is sent, the box closes and its text goes.
+    onAsk(text).then(
+      () => {
+        dropDraft(draftKey);
+        onClose();
+      },
+      () => inputRef.current?.focus(),
+    );
   };
   return (
     <View style={{ marginLeft: indent, marginRight: indent > 0 ? 8 : 0, marginVertical: 6, gap: 8 }}>
@@ -1104,8 +1206,23 @@ function Composer({
         onSubmitEditing={pointerUi ? submit : undefined}
         onKeyPress={(event) => {
           if (isPlainEscape(event)) onClose();
+          else if (onAsk && isAltEnter(event)) {
+            askedByKey.current = true;
+            event.preventDefault();
+            ask();
+            // Without a submit after it, the flag must not hold back the next plain Enter.
+            setTimeout(() => {
+              askedByKey.current = false;
+            }, 0);
+          }
         }}
-        placeholder={pointerUi ? "コメント（Enter で追加、Shift+Enter で改行、Esc で閉じる）" : "コメント（送信するまで自分にしか見えません）"}
+        placeholder={
+          pointerUi
+            ? onAsk
+              ? "コメント（Enter で追加、⌥Enter でエージェントに聞く、Shift+Enter で改行、Esc で閉じる）"
+              : "コメント（Enter で追加、Shift+Enter で改行、Esc で閉じる）"
+            : "コメント（送信するまで自分にしか見えません）"
+        }
         placeholderTextColor={theme.colors.foregroundMuted}
         accessibilityLabel="コメント"
         style={{
@@ -1123,6 +1240,16 @@ function Composer({
       />
       <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
         <Button theme={theme} icon="X" label="キャンセル" onPress={cancel} />
+        {onAsk ? (
+          <Button
+            theme={theme}
+            icon="Sparkles"
+            label={asking ? "送信中" : askLabel}
+            disabled={asking || text.trim() === ""}
+            hint={pointerUi ? "⌥Enter" : undefined}
+            onPress={ask}
+          />
+        ) : null}
         <Button
           theme={theme}
           icon="MessageSquarePlus"

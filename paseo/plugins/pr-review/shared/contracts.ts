@@ -31,6 +31,16 @@ export const prSummarySchema = z.object({
   additions: z.number().int(),
   deletions: z.number().int(),
   changedFiles: z.number().int(),
+  /** The GitHub stack the pull request is part of, and where in it, or null. */
+  stack: z
+    .object({
+      id: z.string(),
+      number: z.number().int(),
+      size: z.number().int(),
+      /** As GitHub numbers it; the lowest sits on the stack's base branch. */
+      position: z.number().int(),
+    })
+    .nullable(),
 });
 export type PrSummary = z.infer<typeof prSummarySchema>;
 
@@ -323,4 +333,145 @@ export const mergePrRpc = defineRpc({
   name: "pr.merge",
   input: prRefSchema.extend({ headSha: headShaSchema, method: z.enum(MERGE_METHOD_VALUES) }),
   output: z.object({}),
+});
+
+/** Labels and metadata keys of the pre-review, an agent that drafts review comments for the user. */
+export const PRE_REVIEW = {
+  /** Agent label that marks a pre-review agent, so the daemon hands it this plugin's tools. */
+  label: "pr-review.role",
+  role: "prereview",
+  /** Workspace and agent metadata: the pull request under review. */
+  pr: "pr-review.pr",
+  /** Workspace metadata: what the agent handed back. */
+  result: "pr-review.result",
+} as const;
+
+export const SEVERITIES = ["must", "should", "nit", "question"] as const;
+
+export const prIdentitySchema = z.object({
+  owner: githubName,
+  repo: githubName,
+  number: z.number().int().positive(),
+  headSha: headShaSchema,
+});
+export type PrIdentity = z.infer<typeof prIdentitySchema>;
+
+/** A review comment the agent proposes. Nothing is sent until the user adopts it. */
+export const suggestionSchema = z.object({
+  path: z.string().min(1).max(1000),
+  /** The last line, as GitHub addresses line comments. */
+  line: z.number().int().positive(),
+  side: z.enum(["LEFT", "RIGHT"]),
+  /** The first line of a range on the same side, or null for one line. */
+  startLine: z.number().int().positive().nullable(),
+  severity: z.enum(SEVERITIES),
+  body: z.string().min(1).max(4000),
+});
+export type Suggestion = z.infer<typeof suggestionSchema>;
+
+export const prereviewResultSchema = z.object({
+  /** The head commit the suggestions point into. */
+  headSha: headShaSchema,
+  summary: z.string().max(4000),
+  suggestions: z.array(suggestionSchema).max(100),
+  submittedAt: z.string(),
+});
+export type PrereviewResult = z.infer<typeof prereviewResultSchema>;
+
+/** The models the user can run a pre-review with. The first is the default. */
+export const PREREVIEW_MODELS = [
+  { provider: "claude/claude-opus-5-5", label: "Opus 5.5" },
+  { provider: "claude/claude-sonnet-5-5", label: "Sonnet 5.5" },
+  { provider: "claude/claude-haiku-5-5", label: "Haiku 5.5" },
+] as const;
+
+const prereviewProviderSchema = z.enum(PREREVIEW_MODELS.map((model) => model.provider) as [string, ...string[]]);
+
+export const prereviewRunSchema = z.object({
+  workspaceId: z.string(),
+  /** review: started to draft a review. ask: started by a question about some lines. */
+  kind: z.string(),
+  agentId: z.string().nullable(),
+  /** initializing, idle, running, error or closed, as Paseo reports the agent; null when it is gone. */
+  agentStatus: z.string().nullable(),
+  /** The head commit the run reviews. */
+  headSha: z.string(),
+  provider: z.string().nullable(),
+  startedAt: z.string(),
+  result: prereviewResultSchema.nullable(),
+});
+export type PrereviewRun = z.infer<typeof prereviewRunSchema>;
+
+/** A pre-review result kept by the plugin, so it stays readable after its workspace is archived. */
+export const storedReviewSchema = prereviewResultSchema.extend({
+  agentId: z.string(),
+  provider: z.string(),
+  startedAt: z.string(),
+});
+export type StoredReview = z.infer<typeof storedReviewSchema>;
+
+export const prereviewStatusSchema = z.object({
+  /** Paseo knows a local clone of the repository, which a pre-review checks the pull request out of. */
+  cloned: z.boolean(),
+  /** The pre-review whose workspace still exists, if any. */
+  run: prereviewRunSchema.nullable(),
+  /** Results handed back so far, newest first, including the current run's. */
+  history: z.array(storedReviewSchema),
+});
+export type PrereviewStatus = z.infer<typeof prereviewStatusSchema>;
+
+export const prereviewStatusRpc = defineRpc({
+  name: "pr.prereview.status",
+  input: prRefSchema,
+  output: prereviewStatusSchema,
+});
+
+/** Checks the pull request out into a new worktree and starts an agent that drafts review comments. */
+export const prereviewStartRpc = defineRpc({
+  name: "pr.prereview.start",
+  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema }),
+  output: z.object({ workspaceId: z.string(), agentId: z.string() }),
+});
+
+/**
+ * Sends a question to the pull request's pre-review agent, behind any turn it is running. Without
+ * one, starts it, with the question as its first message.
+ */
+export const prereviewAskRpc = defineRpc({
+  name: "pr.prereview.ask",
+  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema, text: z.string().trim().min(1).max(20_000) }),
+  output: z.object({ agentId: z.string(), started: z.boolean() }),
+});
+
+/** Archives the pre-review workspace, which removes its worktree and stops its agent. */
+export const prereviewArchiveRpc = defineRpc({
+  name: "pr.prereview.archive",
+  input: prRefSchema,
+  output: z.object({}),
+});
+
+/** A GitHub stack: pull requests that build on each other, bottom first. */
+export const stackSchema = z.object({
+  number: z.number().int(),
+  size: z.number().int(),
+  /** The branch the bottom pull request merges into. */
+  baseRef: z.string(),
+  entries: z.array(
+    z.object({
+      /** 1 is the bottom, on the base branch. */
+      position: z.number().int(),
+      number: z.number().int(),
+      title: z.string(),
+      /** OPEN, CLOSED or MERGED. Merged layers stay in the stack. */
+      state: z.string(),
+      isDraft: z.boolean(),
+    }),
+  ),
+});
+export type Stack = z.infer<typeof stackSchema>;
+
+export const prStackRpc = defineRpc({
+  name: "pr.stack",
+  input: prRefSchema,
+  output: z.object({ stack: stackSchema.nullable(), position: z.number().int().nullable() }),
 });

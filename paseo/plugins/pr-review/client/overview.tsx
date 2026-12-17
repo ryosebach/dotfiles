@@ -10,7 +10,8 @@ import { cleanMarkdown } from "./markdown";
 import { MergeDialog } from "./merge-dialog";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
 import { Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
-import { usePrOverview, type ReviewActions } from "./queries";
+import { PrereviewPanel } from "./prereview";
+import { usePrOverview, type ReviewActions, type usePrereview, type usePrereviewActions } from "./queries";
 import { decisionText, readiness, type Readiness } from "./readiness";
 
 /** Wide enough for a comfortable line of text; the rest of a wide pane stays empty. */
@@ -21,6 +22,7 @@ export type OverviewControl = { scroll: (direction: 1 | -1) => void };
 
 type Item =
   | { type: "merge"; key: string }
+  | { type: "prereview"; key: string }
   | { type: "activity"; key: string }
   | { type: "meta"; key: string }
   | { type: "body"; key: string }
@@ -51,6 +53,10 @@ export function OverviewPane({
   actions,
   onOpenFile,
   controlRef,
+  prereview,
+  prereviewActions,
+  inlinePrereview,
+  prereviewChat,
   mergeAsked,
   onMergeAsked,
 }: {
@@ -66,6 +72,11 @@ export function OverviewPane({
   actions: ReviewActions;
   onOpenFile: (path: string) => void;
   controlRef: { current: OverviewControl | null };
+  prereview: ReturnType<typeof usePrereview>;
+  prereviewActions: ReturnType<typeof usePrereviewActions>;
+  /** The pre-review goes in the list, when the screen has no room for its own column. */
+  inlinePrereview: boolean;
+  prereviewChat: { open: boolean; onOpen: (open: boolean) => void };
   /** M was pressed: open the merge dialog once the overview knows whether it can merge. */
   mergeAsked: boolean;
   onMergeAsked: () => void;
@@ -73,6 +84,7 @@ export function OverviewPane({
   const overview = usePrOverview(prRef, true);
   const toast = useToast();
   const [filter, setFilter] = useState<ConversationFilter>("all");
+
   const [merging, setMerging] = useState(false);
   const listRef = useRef<NativeFlatList<Item>>(null);
   const entries = useMemo(() => conversation(overview.data?.timeline ?? [], threads), [overview.data, threads]);
@@ -81,6 +93,7 @@ export function OverviewPane({
   const items = useMemo<Item[]>(
     () => [
       { type: "merge", key: "merge" },
+      ...(inlinePrereview ? [{ type: "prereview", key: "prereview" } as const] : []),
       { type: "activity", key: "activity" },
       { type: "meta", key: "meta" },
       { type: "body", key: "body" },
@@ -89,7 +102,7 @@ export function OverviewPane({
       // Older comments come last, as the newest are on top.
       ...(older > 0 && filter === "all" ? [{ type: "older", key: "older" } as const] : []),
     ],
-    [entries, filter, older],
+    [entries, filter, older, inlinePrereview],
   );
   const data = overview.data;
   const ready = useMemo(() => (data ? readiness(data.merge, data.checks, pr.headSha) : null), [data, pr.headSha]);
@@ -134,61 +147,88 @@ export function OverviewPane({
 
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <FlatList
-        ref={listRef}
-        data={items}
-        keyExtractor={(item) => item.key}
-        contentContainerStyle={{ padding: compact ? 12 : 16, gap: 12 }}
-        scrollEventThrottle={32}
-        onScroll={(event) => {
-          scrollState.current.offset = event.nativeEvent.contentOffset.y;
-        }}
-        onLayout={(event) => {
-          scrollState.current.height = event.nativeEvent.layout.height;
-        }}
-        onContentSizeChange={(_, height) => {
-          scrollState.current.content = height;
-        }}
-        onScrollToIndexFailed={({ index, averageItemLength }) =>
-          listRef.current?.scrollToOffset({ offset: Math.max(0, averageItemLength * index), animated: true })
-        }
-        renderItem={({ item }) => (
-          <View style={{ width: "100%", maxWidth: MAX_WIDTH, alignSelf: "center" }}>
-            {item.type === "merge" ? (
-              <MergeCard
-                theme={theme}
-                data={data}
-                ready={ready}
-                unresolvedText={unresolvedText}
-                hasUnresolved={threadsLoaded && counts.unresolved > 0}
-                onShowUnresolved={showUnresolved}
-                onMerge={() => setMerging(true)}
-              />
-            ) : null}
-            {item.type === "activity" ? <ActivityCard theme={theme} data={data} threads={threads} /> : null}
-            {item.type === "meta" ? <Meta theme={theme} pr={pr} data={data} /> : null}
-            {item.type === "body" ? <Body theme={theme} body={data.body} /> : null}
-            {item.type === "conversation" ? (
-              <ConversationHeader
-                theme={theme}
-                filter={filter}
-                counts={counts}
-                shown={items.filter((candidate) => candidate.type === "entry").length}
-                threadsTruncated={threadsTruncated}
-                onFilter={setFilter}
-              />
-            ) : null}
-            {item.type === "entry" ? (
-              item.entry.kind === "item" ? (
-                <TimelineEntry theme={theme} item={item.entry.item} />
-              ) : (
-                <ThreadEntry theme={theme} thread={item.entry.thread} at={item.entry.at} onOpenFile={onOpenFile} />
-              )
-            ) : null}
-            {item.type === "older" ? <OlderNote theme={theme} pr={pr} count={older} /> : null}
-          </View>
-        )}
-      />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <FlatList
+          ref={listRef}
+          data={items}
+          keyExtractor={(item) => item.key}
+          // Rows read these beside the items; a change draws them again.
+          extraData={{
+            prereview: prereview.data,
+            prereviewLoading: prereview.isPending,
+            chatOpen: prereviewChat.open,
+            starting: prereviewActions.start.isPending,
+            archiving: prereviewActions.archive.isPending,
+            ready,
+            unresolvedText,
+            threads,
+          }}
+          contentContainerStyle={{ padding: compact ? 12 : 16, gap: 12 }}
+          scrollEventThrottle={32}
+          onScroll={(event) => {
+            scrollState.current.offset = event.nativeEvent.contentOffset.y;
+          }}
+          onLayout={(event) => {
+            scrollState.current.height = event.nativeEvent.layout.height;
+          }}
+          onContentSizeChange={(_, height) => {
+            scrollState.current.content = height;
+          }}
+          onScrollToIndexFailed={({ index, averageItemLength }) =>
+            listRef.current?.scrollToOffset({ offset: Math.max(0, averageItemLength * index), animated: true })
+          }
+          renderItem={({ item }) => (
+            <View style={{ width: "100%", maxWidth: MAX_WIDTH, alignSelf: "center" }}>
+              {item.type === "merge" ? (
+                <MergeCard
+                  theme={theme}
+                  data={data}
+                  ready={ready}
+                  unresolvedText={unresolvedText}
+                  hasUnresolved={threadsLoaded && counts.unresolved > 0}
+                  onShowUnresolved={showUnresolved}
+                  onMerge={() => setMerging(true)}
+                />
+              ) : null}
+              {item.type === "prereview" ? (
+                <PrereviewPanel
+                  theme={theme}
+                  pr={pr}
+                  status={prereview.data}
+                  loading={prereview.isPending}
+                  error={prereview.error}
+                  actions={prereviewActions}
+                  onOpenFile={onOpenFile}
+                  variant="inline"
+                  chatOpen={prereviewChat.open}
+                  onChatOpen={prereviewChat.onOpen}
+                />
+              ) : null}
+              {item.type === "activity" ? <ActivityCard theme={theme} data={data} threads={threads} /> : null}
+              {item.type === "meta" ? <Meta theme={theme} pr={pr} data={data} /> : null}
+              {item.type === "body" ? <Body theme={theme} body={data.body} /> : null}
+              {item.type === "conversation" ? (
+                <ConversationHeader
+                  theme={theme}
+                  filter={filter}
+                  counts={counts}
+                  shown={items.filter((candidate) => candidate.type === "entry").length}
+                  threadsTruncated={threadsTruncated}
+                  onFilter={setFilter}
+                />
+              ) : null}
+              {item.type === "entry" ? (
+                item.entry.kind === "item" ? (
+                  <TimelineEntry theme={theme} item={item.entry.item} />
+                ) : (
+                  <ThreadEntry theme={theme} thread={item.entry.thread} at={item.entry.at} onOpenFile={onOpenFile} />
+                )
+              ) : null}
+              {item.type === "older" ? <OlderNote theme={theme} pr={pr} count={older} /> : null}
+            </View>
+          )}
+        />
+      </View>
       <MergeDialog
         theme={theme}
         pr={pr}

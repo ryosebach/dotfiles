@@ -1,17 +1,21 @@
 import { useActionHandler, useActionScope, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { Loading } from "@getpaseo/plugin/client/ui";
+import { Loading, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type TextInput as NativeTextInput } from "react-native";
 import { z } from "zod";
-import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
+import type { PrDetail, PrFile, PrRef, ReviewEvent, Stack, Thread } from "../shared/contracts";
 import { ACTIONS, SCOPES } from "./actions";
-import { AllFilesView, DiffPane, type Jump } from "./diff-view";
+import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
 import { OverviewPane, type OverviewControl } from "./overview";
+import { PrereviewPanel, preferredModel, preferredModelLabel, suggestionKey, useHandledSuggestions, type PlacedSuggestion } from "./prereview";
+import { Splitter } from "./splitter";
 import { MONOSPACE } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
-import { useHardRefresh, usePrDetail, useReviewActions, useThreads } from "./queries";
+import { useHardRefresh, usePrDetail, usePrStack, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
+import { StackBar } from "./stack-bar";
+import { stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
 import { pendingCount, threadCounts } from "./threads";
 
@@ -23,6 +27,7 @@ const paramsSchema = z.object({
 
 const NO_FILES: PrFile[] = [];
 const NO_THREADS: Thread[] = [];
+const NO_SUGGESTIONS: PlacedSuggestion[] = [];
 
 type DiffMode = "file" | "all";
 type ViewMode = DiffMode | "overview";
@@ -37,6 +42,13 @@ let lastMode: DiffMode = "file";
  */
 const modeByPr = new Map<string, ViewMode>();
 
+/** The pre-review pane on the right, kept while the app runs: open or not, and how wide. */
+let paneOpenSaved = true;
+let paneWidthSaved = 400;
+const PANE_MIN = 300;
+/** Below this width the screen has no room for the pane; the overview shows the pre-review instead. */
+const PANE_SCREEN_MIN = 900;
+
 /** One pull request: its files on the left, the diff of the selected file on the right. */
 export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScreenProps) {
   const parsed = paramsSchema.safeParse(params);
@@ -48,6 +60,12 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
     );
   }
   const prRef = parsed.data;
+  // Another pull request of the stack opens in the view the user is in, unless it was opened before.
+  const openPr = (number: number, mode: ViewMode) => {
+    const key = `${prRef.owner}/${prRef.repo}#${number}`;
+    if (!modeByPr.has(key)) modeByPr.set(key, mode);
+    openScreen({ screenId: "pr", params: { owner: prRef.owner, repo: prRef.repo, number: String(number) } });
+  };
   return (
     <Review
       key={`${prRef.owner}/${prRef.repo}#${prRef.number}`}
@@ -55,11 +73,24 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
       theme={theme}
       compact={layout.compact}
       onBack={() => openScreen({ screenId: "prs" })}
+      onOpenPr={openPr}
     />
   );
 }
 
-function Review({ prRef, theme, compact, onBack }: { prRef: PrRef; theme: Theme; compact: boolean; onBack: () => void }) {
+function Review({
+  prRef,
+  theme,
+  compact,
+  onBack,
+  onOpenPr,
+}: {
+  prRef: PrRef;
+  theme: Theme;
+  compact: boolean;
+  onBack: () => void;
+  onOpenPr: (number: number, mode: ViewMode) => void;
+}) {
   const detail = usePrDetail(prRef);
   const { refreshing, refreshDetail } = useHardRefresh();
   // Kept here rather than in LoadedReview, so new commits do not take the user out of the overview.
@@ -104,6 +135,7 @@ function Review({ prRef, theme, compact, onBack }: { prRef: PrRef; theme: Theme;
       mode={mode}
       onModeState={setMode}
       onBack={onBack}
+      onOpenPr={onOpenPr}
       onRefresh={() => void refreshDetail(prRef).catch(() => undefined)}
       onStale={onStale}
     />
@@ -119,6 +151,7 @@ function LoadedReview({
   mode,
   onModeState,
   onBack,
+  onOpenPr,
   onRefresh,
   onStale,
 }: {
@@ -130,18 +163,82 @@ function LoadedReview({
   mode: ViewMode;
   onModeState: (mode: ViewMode) => void;
   onBack: () => void;
+  onOpenPr: (number: number, mode: ViewMode) => void;
   onRefresh: () => void;
   onStale: () => void;
 }) {
   const threadsQuery = useThreads(prRef);
   const actions = useReviewActions(prRef, pr.headSha);
+  const prereview = usePrereview(prRef);
+  const stackQuery = usePrStack(prRef);
+  const stack = stackQuery.data?.stack ?? null;
+  const stackPosition = stackQuery.data?.position ?? null;
+  const openInStack = (number: number) => onOpenPr(number, mode);
+  const prereviewActions = usePrereviewActions(prRef);
+  const isHandled = useHandledSuggestions();
+  // Suggestions show in the diff only for the commit they were written for, and until handled.
+  // After the pre-review is archived they come from the plugin's store.
+  const suggestions = useMemo<PlacedSuggestion[]>(() => {
+    const live = prereview.data?.run?.result;
+    const result = live?.headSha === pr.headSha ? live : prereview.data?.history.find((review) => review.headSha === pr.headSha);
+    if (!result) return NO_SUGGESTIONS;
+    return result.suggestions
+      .map((suggestion) => ({ id: suggestionKey(result.headSha, suggestion), suggestion }))
+      .filter((placed) => !isHandled(placed.id));
+  }, [prereview.data, pr.headSha, isHandled]);
   const [query, setQuery] = useState("");
   const [onlyUnviewed, setOnlyUnviewed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  // The kind of review the submit dialog opens with, or null while it is closed.
+  const [submitting, setSubmitting] = useState<ReviewEvent | null>(null);
   const [jump, setJump] = useState<Jump>({ path: null, token: 0 });
   // In the all-files view, picking a file scrolls the diffs to it.
   const reveal = (path: string) => setJump((current) => ({ path, token: current.token + 1 }));
+  // The pre-review pane: beside the overview and the diffs, when the screen is wide enough.
+  const [width, setWidth] = useState(0);
+  const [paneOpen, setPaneOpenState] = useState(paneOpenSaved);
+  const setPaneOpen = (open: boolean) => {
+    paneOpenSaved = open;
+    setPaneOpenState(open);
+  };
+  const [paneWidth, setPaneWidthState] = useState(paneWidthSaved);
+  const [chatOpen, setChatOpen] = useState(false);
+  const paneFits = !compact && width >= PANE_SCREEN_MIN;
+  const sidePane = paneFits && paneOpen;
+  // The main area keeps room for the overview, or for the file list and a diff.
+  const paneMax = Math.max(PANE_MIN, width - (mode === "overview" ? 480 : 760));
+  const shownPaneWidth = Math.min(paneMax, Math.max(PANE_MIN, paneWidth));
+  const resizePane = (next: number) => {
+    const clamped = Math.min(paneMax, Math.max(PANE_MIN, Math.round(next)));
+    paneWidthSaved = clamped;
+    setPaneWidthState(clamped);
+  };
+  const togglePane = () => (paneFits ? setPaneOpen(!paneOpen) : setMode("overview"));
+
+  // A question from a comment box goes to the pre-review agent; its answer shows in the agent's
+  // conversation, in the pane or, on a narrow screen, on the overview.
+  // Filled in below, once setMode exists; the question is sent long after this render.
+  const latest = useRef<{ paneFits: boolean; setPaneOpen: (open: boolean) => void; setMode: (mode: ViewMode) => void } | null>(null);
+  const { mutateAsync: askMutate, isPending: askBusy } = prereviewActions.ask;
+  const cloned = prereview.data?.cloned === true;
+  const hasAgent = prereview.data?.run !== null && prereview.data?.run !== undefined;
+  const ask = useMemo<AskAgent>(
+    () =>
+      cloned
+        ? {
+            busy: askBusy,
+            startsWith: hasAgent ? null : preferredModelLabel(),
+            send: async (text: string) => {
+              await askMutate({ headSha: pr.headSha, provider: preferredModel(), text });
+              if (latest.current?.paneFits) latest.current.setPaneOpen(true);
+              else latest.current?.setMode("overview");
+              setChatOpen(true);
+            },
+          }
+        : null,
+    [cloned, hasAgent, askBusy, askMutate, pr.headSha],
+  );
+
   // The overview scrolls with J and K, and opens the merge dialog that M asks for.
   const overviewControl = useRef<OverviewControl | null>(null);
   const [mergeAsked, setMergeAsked] = useState(false);
@@ -158,6 +255,7 @@ function LoadedReview({
   };
   /** Leaves the overview for the diff view the user had. */
   const showDiff = () => setMode(lastMode);
+  latest.current = { paneFits, setPaneOpen, setMode };
 
   const files = pr.files ?? NO_FILES;
   const threads = threadsQuery.data?.threads ?? NO_THREADS;
@@ -241,10 +339,18 @@ function LoadedReview({
     scope,
   });
   useActionHandler(ACTIONS.reviewRefresh.id, onRefresh, { scope });
-  useActionHandler(ACTIONS.reviewSubmit.id, () => (submitReady && pr.state === "OPEN" ? setSubmitting(true) : undefined), { scope });
+  useActionHandler(ACTIONS.reviewSubmit.id, () => (submitReady && pr.state === "OPEN" ? setSubmitting("COMMENT") : undefined), { scope });
+  useActionHandler(ACTIONS.reviewSubmitApprove.id, () => (submitReady && pr.state === "OPEN" ? setSubmitting("APPROVE") : undefined), { scope });
   useActionHandler(ACTIONS.reviewBack.id, onBack, { scope });
   useActionHandler(ACTIONS.viewToggle.id, () => (mode === "overview" ? showDiff() : setMode(mode === "file" ? "all" : "file")), { scope });
   useActionHandler(ACTIONS.viewOverview.id, () => (mode === "overview" ? showDiff() : setMode("overview")), { scope });
+  useActionHandler(ACTIONS.prereviewPane.id, togglePane, { scope });
+  const stepStack = (step: 1 | -1) => {
+    const number = stackNeighbor(stack, stackPosition, step);
+    if (number !== null) openInStack(number);
+  };
+  useActionHandler(ACTIONS.stackUp.id, () => stepStack(1), { scope, enabled: stack !== null });
+  useActionHandler(ACTIONS.stackDown.id, () => stepStack(-1), { scope, enabled: stack !== null });
   const list = (
     <FileList
       theme={theme}
@@ -278,6 +384,10 @@ function LoadedReview({
         actions={actions}
         onOpenFile={showFile}
         controlRef={overviewControl}
+        prereview={prereview}
+        prereviewActions={prereviewActions}
+        inlinePrereview={!paneFits}
+        prereviewChat={{ open: chatOpen, onOpen: setChatOpen }}
         mergeAsked={mergeAsked}
         onMergeAsked={() => setMergeAsked(false)}
       />
@@ -294,6 +404,8 @@ function LoadedReview({
         onVisibleFile={setSelected}
         onToggleViewed={toggleViewed}
         onStale={onStale}
+        suggestions={suggestions}
+        ask={ask}
       />
     ) : file ? (
     <DiffPane
@@ -307,6 +419,8 @@ function LoadedReview({
       onToggleViewed={toggleViewed}
       onClose={compact ? () => setSelected(null) : undefined}
       onStale={onStale}
+      suggestions={suggestions}
+      ask={ask}
     />
   ) : (
     <Message
@@ -332,22 +446,61 @@ function LoadedReview({
         mode={mode}
         diffMode={lastMode}
         onMode={setMode}
+        paneOpen={sidePane}
+        onTogglePane={togglePane}
+        stack={stack}
+        stackPosition={stackPosition}
+        onOpenInStack={openInStack}
         onBack={onBack}
         onRefresh={onRefresh}
-        onSubmit={() => setSubmitting(true)}
+        onSubmit={() => setSubmitting("COMMENT")}
       />
-      {compact ? (
-        <View style={{ flex: 1, minHeight: 0 }}>{mode !== "file" || file ? diff : list}</View>
-      ) : mode === "overview" ? (
-        // The overview is about the whole pull request, so it takes the width of the file list too.
-        <View style={{ flex: 1, minHeight: 0 }}>{diff}</View>
-      ) : (
-        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          <View style={{ width: 320, borderRightWidth: 1, borderColor: theme.colors.border }}>{list}</View>
-          <View style={{ flex: 1, minWidth: 0 }}>{diff}</View>
+      <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {compact ? (
+            <View style={{ flex: 1, minHeight: 0 }}>{mode !== "file" || file ? diff : list}</View>
+          ) : mode === "overview" ? (
+            // The overview is about the whole pull request, so it takes the width of the file list too.
+            <View style={{ flex: 1, minHeight: 0 }}>{diff}</View>
+          ) : (
+            <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
+              <View style={{ width: 320, borderRightWidth: 1, borderColor: theme.colors.border }}>{list}</View>
+              <View style={{ flex: 1, minWidth: 0 }}>{diff}</View>
+            </View>
+          )}
         </View>
-      )}
-      <SubmitDialog theme={theme} prRef={prRef} pending={pending} actions={actions} open={submitting} onClose={() => setSubmitting(false)} />
+        {sidePane ? (
+          <>
+            <Splitter theme={theme} width={shownPaneWidth} onWidth={resizePane} />
+            <View style={{ width: shownPaneWidth }}>
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
+                <PrereviewPanel
+                  theme={theme}
+                  pr={pr}
+                  status={prereview.data}
+                  loading={prereview.isPending}
+                  error={prereview.error}
+                  actions={prereviewActions}
+                  onOpenFile={showFile}
+                  variant="side"
+                  chatOpen={chatOpen}
+                  onChatOpen={setChatOpen}
+                  onClose={() => setPaneOpen(false)}
+                />
+              </ScrollView>
+            </View>
+          </>
+        ) : null}
+      </View>
+      <SubmitDialog
+        theme={theme}
+        prRef={prRef}
+        pending={pending}
+        actions={actions}
+        open={submitting !== null}
+        initialEvent={submitting ?? "COMMENT"}
+        onClose={() => setSubmitting(null)}
+      />
     </View>
   );
 }
@@ -365,6 +518,11 @@ function Header({
   mode,
   diffMode,
   onMode,
+  paneOpen,
+  onTogglePane,
+  stack,
+  stackPosition,
+  onOpenInStack,
   onBack,
   onRefresh,
   onSubmit,
@@ -382,6 +540,11 @@ function Header({
   /** The diff view that O and A go back to from the overview. */
   diffMode: DiffMode;
   onMode: (mode: ViewMode) => void;
+  paneOpen: boolean;
+  onTogglePane: () => void;
+  stack: Stack | null;
+  stackPosition: number | null;
+  onOpenInStack: (number: number) => void;
   onBack: () => void;
   onRefresh: () => void;
   onSubmit: () => void;
@@ -417,6 +580,7 @@ function Header({
           shortcut={mode === "file" ? ACTIONS.viewToggle.id : mode === "overview" && diffMode === "all" ? ACTIONS.viewOverview.id : undefined}
           onPress={() => onMode("all")}
         />
+        <Button theme={theme} icon="Sparkles" label="事前レビュー" active={paneOpen} shortcut={ACTIONS.prereviewPane.id} onPress={onTogglePane} />
         <Button
           theme={theme}
           icon="RefreshCw"
@@ -452,6 +616,7 @@ function Header({
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontFamily: MONOSPACE }}>{`${pr.baseRef} ← ${pr.headRef}`}</Text>
       </View>
+      {stack ? <StackBar theme={theme} stack={stack} position={stackPosition} onOpen={onOpenInStack} /> : null}
       {threadsError ? (
         <Text style={{ color: theme.colors.statusWarning, fontSize: small }}>{`コメントを取得できませんでした。${threadsError}`}</Text>
       ) : null}
