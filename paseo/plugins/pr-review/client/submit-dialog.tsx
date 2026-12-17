@@ -73,9 +73,11 @@ function SubmitBody({
     if (canSend) actions.submit.mutate({ event, body, expectedComments: pending }, { onSuccess: onClose });
   };
 
-  // Cmd+Shift+Enter approves whatever kind is picked; an approval needs no text or comments.
+  // Cmd+Shift+Enter approves, from a comment or an approval; an approval needs no text or comments.
+  // With a change request picked it does nothing, so a slip of Shift never approves those words.
+  const canApprove = !busy && event !== "REQUEST_CHANGES";
   const approve = () => {
-    if (busy) return;
+    if (!canApprove) return;
     setEvent("APPROVE");
     actions.submit.mutate({ event: "APPROVE", body, expectedComments: pending }, { onSuccess: onClose });
   };
@@ -83,7 +85,7 @@ function SubmitBody({
   // A scope inside the dialog stays active while it is open; the review screen's keys do not.
   const scope = useActionScope(SCOPES.submit);
   useActionHandler(ACTIONS.reviewSend.id, send, { scope, enabled: canSend });
-  useActionHandler(ACTIONS.reviewSendApprove.id, approve, { scope, enabled: !busy });
+  useActionHandler(ACTIONS.reviewSendApprove.id, approve, { scope, enabled: canApprove });
 
   return (
     <>
@@ -129,7 +131,7 @@ function SubmitBody({
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Shortcut action={ACTIONS.reviewSendApprove.id} />
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>選んでいる送り方にかかわらず、承認として送信</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>承認として送信（「変更を依頼」を選んでいるときは効かない）</Text>
         </View>
         {event === "APPROVE" ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: small }}>

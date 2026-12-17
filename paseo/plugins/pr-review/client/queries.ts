@@ -274,9 +274,10 @@ export function usePrereview(ref: PrRef) {
     queryFn: () => status(ref),
     staleTime: 10_000,
     refetchOnWindowFocus: true,
+    // Also after a first result: the agent may be asked to go on and hand its review over again.
     refetchInterval: (query) => {
       const run = query.state.data?.run;
-      const working = run && !run.result && (run.agentStatus === "running" || run.agentStatus === "initializing");
+      const working = run && (run.agentStatus === "running" || run.agentStatus === "initializing");
       return working ? 5_000 : false;
     },
   });

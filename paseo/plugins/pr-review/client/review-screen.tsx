@@ -378,8 +378,8 @@ function LoadedReview({
     const number = stackNeighbor(stack, stackPosition, step);
     if (number !== null) openInStack(number);
   };
-  useActionHandler(ACTIONS.stackUp.id, () => stepStack(1), { scope, enabled: stack !== null });
-  useActionHandler(ACTIONS.stackDown.id, () => stepStack(-1), { scope, enabled: stack !== null });
+  useActionHandler(ACTIONS.stackNext.id, () => stepStack(1), { scope, enabled: stack !== null });
+  useActionHandler(ACTIONS.stackPrevious.id, () => stepStack(-1), { scope, enabled: stack !== null });
   const list = (
     <FileList
       theme={theme}

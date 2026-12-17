@@ -55,9 +55,10 @@ export const ACTIONS = {
   viewToggle: { id: "view.toggle", title: "PR：ファイルごとの表示とすべての表示を切り替える", combo: "A", scope: SCOPES.review },
   viewOverview: { id: "view.overview", title: "PR：概要と差分を切り替える", combo: "O", scope: SCOPES.review },
   prereviewPane: { id: "view.prereview", title: "PR：事前レビューの欄を開く・閉じる", combo: "P", scope: SCOPES.review },
-  // As on GitHub: Shift+J and Shift+K move between the layers of a stack.
-  stackDown: { id: "stack.down", title: "PR：Stack の下の PR に移る", combo: "Shift+J", scope: SCOPES.review },
-  stackUp: { id: "stack.up", title: "PR：Stack の上の PR に移る", combo: "Shift+K", scope: SCOPES.review },
+  // Shift+J and Shift+K move through a stack the way J and K move through the list: the list shows
+  // a stack from its first layer down, so J goes to the next layer and K to the one before.
+  stackNext: { id: "stack.next", title: "PR：Stack の次の PR に移る", combo: "Shift+J", scope: SCOPES.review },
+  stackPrevious: { id: "stack.previous", title: "PR：Stack の前の PR に移る", combo: "Shift+K", scope: SCOPES.review },
 
   // Mod+Enter only inside the dialog, so Enter in a comment box never opens or sends a review.
   reviewSend: { id: "review.send", title: "レビューの送信を確定する", combo: "Mod+Enter", scope: SCOPES.submit },

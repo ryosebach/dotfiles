@@ -163,7 +163,8 @@ const submitTool = defineAgentTool({
       const linesByPath = new Map<string, Map<string, number> | null>();
       for (const [index, item] of input.suggestions.entries()) {
         if (!linesByPath.has(item.path)) {
-          const { patch } = await filePatch(refOf(pr), pr.headSha, item.path);
+          const { patch, stale } = await filePatch(refOf(pr), pr.headSha, item.path);
+          if (stale) return failure("PR に新しいコミットが push されました。レビューを始め直す必要があります。");
           linesByPath.set(item.path, patch === null ? null : commentableLines(patch));
         }
         const lines = linesByPath.get(item.path) ?? null;
@@ -200,12 +201,12 @@ const TOOLS = [filesTool, diffTool, submitTool];
 
 /** For tests. */
 export const prereviewTools = TOOLS;
-export { commentableLines };
+export { claudeConfigInCheckout, commentableLines };
 
 /**
- * What GitHub gets instead of the user's login from a pre-review agent. The user's settings can let
- * `gh pr ...` run without asking, in plan mode too, so the agent's shell gets a token GitHub
- * refuses: `gh` then fails on every call, and nothing can be posted in the user's name.
+ * What GitHub gets instead of the user's login from a pre-review agent. The agent has no shell, as
+ * the settings file denies it; should any process of the agent still run `gh`, the token GitHub
+ * refuses makes every call fail, and nothing can be posted in the user's name.
  */
 const NO_GITHUB = "pr-review-prereview-has-no-github-access";
 
@@ -253,6 +254,56 @@ const DENIED_TOOLS = [
   "Read(~/.config/**)",
   "Read(~/.netrc)",
   "Read(**/.env*)",
+  // Tools that act beyond the review. The policy refuses what asks for permission; these are named
+  // too, for the ones that may run without asking, or that the user's settings allow.
+  "SendMessage",
+  "SendToProject",
+  "SendToProjectContext",
+  "RemoteTrigger",
+  "Workflow",
+  "CronCreate",
+  "CronDelete",
+  "PushNotification",
+  "EnterWorktree",
+  "ExitWorktree",
+  ...[
+    "create_agent",
+    "send_agent_prompt",
+    "update_agent",
+    "set_agent_mode",
+    "archive_agent",
+    "kill_agent",
+    "cancel_agent",
+    "respond_to_permission",
+    "create_terminal",
+    "send_terminal_keys",
+    "kill_terminal",
+    "create_workspace",
+    "update_workspace",
+    "rename_workspace",
+    "archive_workspace",
+    "start_workspace_script",
+    "stop_workspace_script",
+    "create_schedule",
+    "update_schedule",
+    "run_schedule_once",
+    "create_heartbeat",
+    "job_board",
+    "browser_new_tab",
+    "browser_navigate",
+    "browser_click",
+    "browser_type",
+    "browser_fill",
+    "browser_keypress",
+    "browser_select",
+    "browser_drag",
+    "browser_upload",
+    "browser_evaluate",
+    "browser_back",
+    "browser_forward",
+    "browser_reload",
+    "browser_close_tab",
+  ].map((tool) => `mcp__paseo__${tool}`),
 ];
 
 /**
@@ -288,6 +339,10 @@ async function waitForCheckout(directory: string, headSha: string): Promise<void
   throw new Error("ワークツリーに、この PR の最新のコミットをチェックアウトできませんでした。");
 }
 
+/**
+ * Writes the settings file. A file already there, which would be the repository's own, is left as
+ * it is and the start is refused.
+ */
 async function lockDown(directory: string): Promise<void> {
   const file = join(directory, SETTINGS_FILE);
   if (await exists(file)) {
@@ -295,7 +350,30 @@ async function lockDown(directory: string): Promise<void> {
   }
   await mkdir(join(directory, ".claude"), { recursive: true });
   const allow = TOOLS.map((tool) => `mcp__paseo__${tool.name}`);
-  await writeFile(file, `${JSON.stringify({ permissions: { allow, deny: DENIED_TOOLS } }, null, 2)}\n`);
+  const settings = {
+    // No hooks run in the pull request's checkout: neither the repository's nor the user's own.
+    disableAllHooks: true,
+    // Local settings win over the user's, which may ask for auto mode.
+    permissions: { defaultMode: "default", allow, deny: DENIED_TOOLS },
+  };
+  await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+/**
+ * Claude config a checkout brings beside the default branch: the pull request's own, and, for a
+ * layer of a stack, what the layers below it changed. Changes of the pull request alone would miss
+ * those. Null when no default branch is there to compare with.
+ */
+async function claudeConfigInCheckout(directory: string): Promise<string[] | null> {
+  // Fresh, so a default branch that moved on does not count its own changes against the checkout.
+  await git(directory, ["fetch", "--quiet", "origin"], 120_000).catch(() => undefined);
+  for (const base of ["origin/HEAD", "origin/main", "origin/master"]) {
+    const found = await git(directory, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).catch(() => "");
+    if (!found.trim()) continue;
+    const changed = await git(directory, ["diff", "--name-only", `${base}...HEAD`, "--", ":(icase).claude", ":(icase).mcp.json"]);
+    return changed.split("\n").filter(Boolean);
+  }
+  return null;
 }
 
 /** Removes the settings file, so the worktree is clean again and Paseo removes it on archive. */
@@ -314,6 +392,21 @@ const TOOL_POLICY = {
   unmatched: "deny" as const,
   denyMessage: "事前レビューでは、ワークツリーの中のファイルを読む道具と、pr_review_ で始まる道具だけを使えます。",
 };
+
+/**
+ * Stops an agent and lets it go. An agent already gone counts as stopped; one still running after
+ * the attempt throws, so the locks it runs under stay.
+ */
+async function stopAgent(paseo: Paseo, agentId: string): Promise<void> {
+  const agent = paseo.agents.ref(agentId);
+  await agent.archive().catch(async (error: unknown) => {
+    const current = await agent.refresh().then(
+      () => agent,
+      () => null,
+    );
+    if (current && !current.archivedAt && (current.status === "running" || current.status === "initializing")) throw error;
+  });
+}
 
 /** Deletes the local branch a run made, when it still points at the reviewed commit and nothing has it checked out. */
 async function dropCreatedBranch(clonePath: string, branch: string, headSha: string): Promise<void> {
@@ -359,7 +452,7 @@ function prompt(ref: PrRef, detail: PrDetail, body: string, question: string | n
   ].join("\n");
 }
 
-const git = async (path: string, args: string[]) => (await execCommand("git", ["-C", path, ...args], { timeout: 20_000 })).stdout;
+const git = async (path: string, args: string[], timeout = 20_000) => (await execCommand("git", ["-C", path, ...args], { timeout })).stdout;
 
 async function localBranches(path: string): Promise<Set<string>> {
   const output = await git(path, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]).catch(() => "");
@@ -468,6 +561,7 @@ async function start(
   if (!clone) throw new Error("このリポジトリは、Paseo のプロジェクトとして手元に clone されていません。");
   const detail = await prDetail(ref, true);
   if (detail.headSha !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
+  if (detail.filesTruncated) throw new Error("この PR は変更ファイルが多すぎて中身を確かめきれないため、事前レビューのエージェントは起動しません。");
   const claudeConfig = touchesClaudeConfig((detail.files ?? []).flatMap((file) => [file.path, ...(file.previousPath ? [file.previousPath] : [])]));
   if (claudeConfig.length > 0) {
     throw new Error(`この PR は Claude Code の設定（${claudeConfig.slice(0, 3).join("、")}）を変えているため、事前レビューのエージェントは起動しません。`);
@@ -494,6 +588,7 @@ async function start(
   });
   let directory: string | null = null;
   let createdBranch: string | null = null;
+  let locked = false;
   try {
     const current = await workspace.refresh();
     directory = current?.workspaceDirectory ?? workspace.directory;
@@ -502,7 +597,13 @@ async function start(
     createdBranch = branch && !branchesBefore.has(branch) ? branch : null;
     await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, directory, createdBranch, kind } });
     await waitForCheckout(directory, headSha);
+    const config = await claudeConfigInCheckout(directory);
+    if (config === null) throw new Error("既定のブランチと比べられないため、事前レビューのエージェントは起動しません。");
+    if (config.length > 0) {
+      throw new Error(`この PR のチェックアウトは Claude Code の設定（${config.slice(0, 3).join("、")}）を変えているため、事前レビューのエージェントは起動しません。`);
+    }
     await lockDown(directory);
+    locked = true;
     await workspace.agents.create({
       agentId,
       // Plan mode would be one more lock, but in it the agent takes handing its review over for a
@@ -514,12 +615,18 @@ async function start(
       metadata: { [PRE_REVIEW.pr]: identity },
     });
   } catch (error) {
-    // Leave no worktree, and no branch made for it, behind without its agent.
-    if (directory) await unlock(directory).catch(() => undefined);
+    // Leave no worktree, and no branch made for it, behind without its agent. An agent that came up
+    // before the failure stops first, so it never runs without its locks; one that will not stop
+    // keeps the workspace as it is, to be cleaned up later. Only the settings file this start wrote
+    // is taken away, and it goes back if the worktree stays.
+    const stopped = !locked || (await stopAgent(paseo, agentId).then(() => true, () => false));
+    if (!stopped) throw error;
+    if (directory && locked) await unlock(directory).catch(() => undefined);
     const archived = await workspace.archive().then(
       () => true,
       () => false,
     );
+    if (!archived && directory && locked) await lockDown(directory).catch(() => undefined);
     if (archived && createdBranch) await dropCreatedBranch(clone.path, createdBranch, headSha);
     throw error;
   }
@@ -540,11 +647,14 @@ async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
   const found = await findRun(paseo, ref, clone.projectId);
   if (!found) return;
   const { run } = found;
+  // The agent stops first: with the settings file gone it would run without its locks. One that
+  // will not stop keeps everything as it is.
+  await stopAgent(paseo, run.agentId);
   if (run.directory) await unlock(run.directory).catch(() => undefined);
   try {
     await paseo.workspaces.archive(found.workspaceId);
   } catch (error) {
-    // The worktree and its agent stay, so the locks go back on.
+    // The worktree stays, so the locks go back on for whatever opens in it next.
     if (run.directory) await lockDown(run.directory).catch(() => undefined);
     throw error;
   }

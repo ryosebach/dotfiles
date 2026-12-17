@@ -6,8 +6,9 @@ import { MONOSPACE, buttonColors } from "./palette";
 import type { Theme } from "./parts";
 
 /**
- * The stack a pull request is part of, from its base branch up, as GitHub's stack map has it.
- * Each layer opens with a press; Shift+J and Shift+K step down and up, as on GitHub.
+ * The stack a pull request is part of, from its base branch on, first layer first. Each layer opens
+ * with a press; Shift+J goes to the next layer and Shift+K to the one before, as J and K do in the
+ * list.
  */
 export function StackBar({ theme, stack, position, onOpen }: { theme: Theme; stack: Stack; position: number | null; onOpen: (number: number) => void }) {
   const small = theme.fontSize?.sm ?? 12;
@@ -59,8 +60,8 @@ export function StackBar({ theme, stack, position, onOpen }: { theme: Theme; sta
       })}
       {position !== null ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginLeft: 6 }}>
-          <StepHint theme={theme} action={ACTIONS.stackDown.id} label="下の PR" />
-          <StepHint theme={theme} action={ACTIONS.stackUp.id} label="上の PR" />
+          <StepHint theme={theme} action={ACTIONS.stackPrevious.id} label="前の PR" />
+          <StepHint theme={theme} action={ACTIONS.stackNext.id} label="次の PR" />
         </View>
       ) : null}
     </View>

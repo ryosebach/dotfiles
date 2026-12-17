@@ -132,7 +132,7 @@ export function PrereviewPanel({
     return <Text style={muted}>AI の事前レビューは、手元に clone してあるリポジトリの PR で使えます。</Text>;
   }
 
-  const working = run !== null && !run.result && (run.agentStatus === "running" || run.agentStatus === "initializing");
+  const working = run !== null && (run.agentStatus === "running" || run.agentStatus === "initializing");
   const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
 
   return (
@@ -160,7 +160,7 @@ export function PrereviewPanel({
         <View style={{ gap: 8 }}>
           {working ? (
             <Text style={muted}>
-              {run.kind === "ask"
+              {run.kind === "ask" || run.result
                 ? `エージェント（${modelLabel(run.provider)}）が答えています。`
                 : `エージェント（${modelLabel(run.provider)}）がレビューしています。${timeAgo(run.startedAt)}に開始。`}
             </Text>
