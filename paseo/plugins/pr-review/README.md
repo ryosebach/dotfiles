@@ -207,5 +207,17 @@ Viewed にしたあとで変更されたファイルは「変更あり」と出�
 ```sh
 npm install --ignore-scripts
 npm run typecheck
+npm test
 paseo plugin reload pr-review
 ```
+
+`npm test` は、`test/` のテストを Node のテストランナーで動かす。プラグインの `.ts` をそのまま読み込むので、Node 22.18 以降が要る（Node 24.13 で確かめた）。
+
+テストは GitHub にもネットにもつながず、あなたの Paseo のデータにも触れない。
+
+- テストのファイルごとに一時フォルダを作り、終わったら消す。
+- `gh` は、テストが用意した PR に答える偽物（`test/helpers/fake-gh.mjs`）に差し替える。答えるのは事前レビューが読むもの（PR の情報、変更ファイルと差分、概要）だけで、ほかの呼び出しはテストの失敗になる。
+- git のリモートは、一時フォルダの中の bare リポジトリにする。git はあなたの設定を読まず、手元のリポジトリにしかつながない。
+- 事前レビューの結果の保存先（`PASEO_HOME`）も、一時フォルダの中にする。
+
+`test/` のファイルは `index.client.tsx` からも `index.server.ts` からも import しない。Paseo がコンパイルするのはこの 2 つと、そこから import されるファイルだけなので、プラグインには入らない。
