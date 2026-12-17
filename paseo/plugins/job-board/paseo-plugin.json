@@ -1,0 +1,9 @@
+{
+  "id": "job-board",
+  "name": "Job Board",
+  "description": "A per-workspace job board that agents keep up to date and the user follows in the side panel",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.5"
+  }
+}
