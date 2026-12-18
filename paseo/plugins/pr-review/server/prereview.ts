@@ -325,14 +325,20 @@ export function isPrereviewWorktree(path: string): boolean {
   return path.split(/[\\/]+/).some((part) => WORKTREE_NAME.test(part));
 }
 
+/** Whether the worktree has the settings file that locks a pre-review agent down. */
+const lockedDown = (cwd: unknown) => typeof cwd === "string" && cwd !== "" && existsSync(join(cwd, SETTINGS_FILE));
+const UNLOCKED = "事前レビューの制限の設定ファイルがないワークツリーでは、事前レビューのエージェントを動かしません。PR の画面から事前レビューを始め直してください。";
+
 /** A launcher that starts nothing: `true` takes the shell and its arguments, and exits 0. */
 const DO_NOTHING = ["/usr/bin/true", "/bin/true"].find((path) => existsSync(path)) ?? null;
 const NO_COMMANDS = "事前レビューのワークツリーでは、paseo.json のコマンドを動かしません。";
 
 /**
  * Hands the tools to pre-review agents only, and takes their GitHub access away. The hook runs for
- * every agent the daemon opens, so it reads nothing and fails nothing: any other agent, or any
- * surprise, leaves the request as it is.
+ * every agent the daemon opens, so it looks up nothing and leaves any other agent as it is. It
+ * fails only a pre-review agent opened to work without its settings file in its worktree, such as
+ * one brought back after its pre-review was cleaned up: the locks must be on before it runs. One
+ * opened only to show its conversation is let through.
  *
  * Paseo runs the `paseo.json` of a new worktree: its setup as the worktree is made, its terminals,
  * and its teardown on archive. In a pull request's checkout that file is the pull request's own, and
@@ -354,6 +360,9 @@ export function registerPrereview(server: PluginServerContext): void {
     return { ...request, wrap: [DO_NOTHING] };
   });
   server.addHook("agent.open.before", async ({ request }) => {
+    if (request.labels?.[PRE_REVIEW.label] === PRE_REVIEW.role && request.purpose !== "history" && !lockedDown(request.cwd)) {
+      throw new Error(UNLOCKED);
+    }
     try {
       if (request.labels?.[PRE_REVIEW.label] !== PRE_REVIEW.role) return undefined;
       return {
