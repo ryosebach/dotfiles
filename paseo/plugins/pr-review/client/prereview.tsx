@@ -180,23 +180,28 @@ export function PrereviewPanel({
       ))}
     </View>
   );
-  // The efforts the picked model takes. 既定 chooses none, so the provider's default applies.
+  // The efforts the picked model takes. 設定どおり chooses none: Paseo then sets no thinking option,
+  // and Claude Code goes by the user's own settings (effortLevel), which may differ from model to
+  // model and from Paseo's listed default. The note says so, as "default" reads like Medium.
   const efforts = (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-      <Text style={muted}>思考</Text>
-      {[null, ...prereviewEfforts(model)].map((option) => (
-        <Chip
-          key={option ?? "default"}
-          theme={theme}
-          label={option ? effortLabel(option) : "既定"}
-          active={effort === option}
-          onPress={() => {
-            lastModel = model;
-            lastEffort = option;
-            setEffort(option);
-          }}
-        />
-      ))}
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        <Text style={muted}>思考</Text>
+        {[null, ...prereviewEfforts(model)].map((option) => (
+          <Chip
+            key={option ?? "default"}
+            theme={theme}
+            label={option ? effortLabel(option) : "設定どおり"}
+            active={effort === option}
+            onPress={() => {
+              lastModel = model;
+              lastEffort = option;
+              setEffort(option);
+            }}
+          />
+        ))}
+      </View>
+      {effort === null ? <Text style={muted}>設定どおりは、Claude Code の設定（effortLevel）に従います。</Text> : null}
     </View>
   );
   const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
