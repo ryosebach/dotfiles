@@ -471,7 +471,7 @@ function ReviewView({
       {[...byFile.entries()].map(([path, suggestions]) => (
         <View key={path} style={{ gap: 6 }}>
           <Pressable accessibilityRole="link" accessibilityLabel={`${path} の差分を開く`} onPress={() => onOpenFile(path)} hitSlop={4}>
-            <Text style={{ color: theme.colors.foreground, fontSize: small, fontFamily: MONOSPACE, textDecorationLine: "underline" }}>{path}</Text>
+            <Text style={{ color: theme.colors.foreground, fontSize: small, fontFamily: MONOSPACE, textDecorationLine: "underline" }}>{breakablePath(path)}</Text>
           </Pressable>
           {suggestions.map((suggestion) => (
             <SuggestionEntry
@@ -487,16 +487,17 @@ function ReviewView({
   );
 }
 
-/** A suggestion in the panel: its place, its weight, and its text, folded to a few lines. */
+/**
+ * A suggestion in the panel: its place, its weight, and its text, folded to a few lines. Only the
+ * header and the folded text open and close it. The full text sits outside the pressable part: on
+ * the web that part is a button, whose styles center text and break the Markdown's lines and lists.
+ */
 function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggestion: Suggestion; handled: boolean }) {
   const [open, setOpen] = useState(false);
   const badge = severityBadge(suggestion.severity);
   const small = theme.fontSize?.sm ?? 12;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      onPress={() => setOpen((value) => !value)}
+    <View
       style={{
         gap: 4,
         padding: 8,
@@ -507,24 +508,40 @@ function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggest
         opacity: handled ? 0.55 : 1,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name={badge.icon} size={13} color={badgeColors(theme.colors, badge.tone).text} />
-        <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>{badge.label}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontFamily: MONOSPACE }}>
-          {`${suggestion.side === "LEFT" ? "削除側 " : ""}${suggestion.startLine ? `${suggestion.startLine}-` : ""}${suggestion.line} 行目`}
-        </Text>
-        {handled ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>対応済み</Text> : null}
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={open ? "案を畳む" : "案の全文を開く"}
+        onPress={() => setOpen((value) => !value)}
+        style={{ gap: 4 }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name={badge.icon} size={13} color={badgeColors(theme.colors, badge.tone).text} />
+          <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>{badge.label}</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontFamily: MONOSPACE }}>
+            {`${suggestion.side === "LEFT" ? "削除側 " : ""}${suggestion.startLine ? `${suggestion.startLine}-` : ""}${suggestion.line} 行目`}
+          </Text>
+          {handled ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>対応済み</Text> : null}
+          <View style={{ flex: 1 }} />
+          <Icon name={open ? "ChevronUp" : "ChevronDown"} size={13} color={theme.colors.foregroundMuted} />
+        </View>
+        {open ? null : (
+          <Text style={{ color: theme.colors.foreground, fontSize: small, lineHeight: 18 }} numberOfLines={3}>
+            {suggestion.body}
+          </Text>
+        )}
+      </Pressable>
       {open ? (
-        <Markdown>{suggestion.body}</Markdown>
-      ) : (
-        <Text style={{ color: theme.colors.foreground, fontSize: small, lineHeight: 18 }} numberOfLines={3}>
-          {suggestion.body}
-        </Text>
-      )}
-    </Pressable>
+        <View style={{ alignItems: "stretch" }}>
+          <Markdown>{suggestion.body}</Markdown>
+        </View>
+      ) : null}
+    </View>
   );
 }
+
+/** A path that wraps after its slashes rather than inside a name. Zero-width spaces mark the places. */
+const breakablePath = (path: string) => path.replace(/\//g, "/\u200b");
 
 function Chip({ theme, label, active, onPress }: { theme: Theme; label: string; active: boolean; onPress: () => void }) {
   return (
