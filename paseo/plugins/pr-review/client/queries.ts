@@ -311,7 +311,7 @@ export function usePrereviewActions(ref: PrRef) {
     },
   });
   const startStack = useMutation({
-    mutationFn: (input: { headSha: string; provider: string; numbers: number[] }) => startStackCall({ ...ref, ...input }),
+    mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort; numbers: number[] }) => startStackCall({ ...ref, ...input }),
     onSuccess: () => {
       toast.show("Stack の事前レビューを始めました", { variant: "success" });
       void refreshLayers();

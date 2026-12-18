@@ -985,7 +985,8 @@ async function start(
  * Starts one pre-review for several layers of the pull request's stack: the group `stackRunLayers`
  * puts it in, which must be the `numbers` the user was shown. One agent reviews them all in a
  * checkout of the top one, which has the others in it, and hands back a review for each. The start
- * holds the queue of every layer, so nothing else starts on any of them meanwhile.
+ * holds the queue of every layer, so nothing else starts on any of them meanwhile. The agent thinks
+ * with the effort given, as one of a single pull request does.
  */
 export function startStackPrereview(
   paseo: Paseo,
@@ -993,9 +994,10 @@ export function startStackPrereview(
   headSha: string,
   provider: string,
   numbers: number[],
+  effort: string | null = null,
 ): Promise<{ workspaceId: string; agentId: string; numbers: number[] }> {
   const layers = [...new Set([ref.number, ...numbers])].map((number) => ({ owner: ref.owner, repo: ref.repo, number }));
-  return allAtATime(layers, () => startStack(paseo, ref, headSha, provider, numbers));
+  return allAtATime(layers, () => startStack(paseo, ref, headSha, provider, numbers, effort));
 }
 
 async function startStack(
@@ -1004,7 +1006,10 @@ async function startStack(
   headSha: string,
   provider: string,
   numbers: number[],
+  effort: string | null,
 ): Promise<{ workspaceId: string; agentId: string; numbers: number[] }> {
+  // Before the stack is read or any layer checked; start() checks it again.
+  checkEffort(provider, effort);
   const { stack, position } = await prStack(ref);
   if (!stack || position === null) throw new Error("この PR は Stack に入っていません。");
   const plan = stackRunLayers(stack, position);
@@ -1035,6 +1040,7 @@ async function startStack(
   const top = checked[checked.length - 1];
   const started = await start(paseo, top.ref, top.detail.headSha, provider, null, {
     checked: top,
+    effort,
     stack: {
       layers,
       title: `Stack の事前レビュー（${layers.map((layer) => `#${layer.number}`).join("、")}）`,

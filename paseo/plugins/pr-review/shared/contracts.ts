@@ -520,13 +520,15 @@ export const prereviewAskRpc = defineRpc({
 /**
  * Checks out the top of the layers of the pull request's stack that one pre-review covers, and
  * starts one agent that reviews each of them. `numbers` are the layers the user was shown, bottom
- * first; the daemon works them out again and refuses when they differ.
+ * first; the daemon works them out again and refuses when they differ. The effort is checked
+ * against the model as for one pull request.
  */
 export const prereviewStackStartRpc = defineRpc({
   name: "pr.prereview.stack.start",
   input: prRefSchema.extend({
     headSha: headShaSchema,
     provider: prereviewProviderSchema,
+    effort: prereviewEffortSchema.optional(),
     numbers: z.array(z.number().int().positive()).min(2).max(MAX_STACK_LAYERS),
   }),
   output: z.object({ workspaceId: z.string(), agentId: z.string(), numbers: z.array(z.number().int()) }),

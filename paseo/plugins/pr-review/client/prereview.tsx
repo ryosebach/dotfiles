@@ -394,7 +394,9 @@ export function PrereviewPanel({
                 icon="Layers"
                 label={actions.startStack.isPending ? "準備中" : `${plan.layers.length} 層をまとめてレビューする`}
                 disabled={actions.startStack.isPending || actions.start.isPending}
-                onPress={() => actions.startStack.mutate({ headSha: pr.headSha, provider: model, numbers: plan.layers.map((layer) => layer.number) })}
+                onPress={() =>
+                  actions.startStack.mutate({ headSha: pr.headSha, provider: model, effort: effort ?? undefined, numbers: plan.layers.map((layer) => layer.number) })
+                }
               />
             </View>
           </View>
