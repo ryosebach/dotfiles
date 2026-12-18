@@ -21,6 +21,8 @@ import { StackBar } from "./stack-bar";
 import { stackLayer, stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
 import { pendingCount, threadCounts } from "./threads";
+import type { ScrollControl, ScrollSize } from "./scroll";
+import { editingText } from "./web";
 
 const paramsSchema = z.object({
   owner: z.string().regex(/^[A-Za-z0-9_.-]+$/),
@@ -329,10 +331,21 @@ function LoadedReview({
   const step = (offset: number) => {
     if (visible.length === 0) return;
     const index = visible.findIndex((candidate) => candidate.path === selected);
-    if (mode === "overview") return overviewControl.current?.scroll(offset > 0 ? 1 : -1);
+    if (mode === "overview") return overviewControl.current?.scroll(offset > 0 ? 1 : -1, "part");
     const next = index < 0 ? (offset > 0 ? 0 : visible.length - 1) : Math.max(0, Math.min(visible.length - 1, index + offset));
     selectByKey(visible[next].path);
   };
+  // The arrows scroll whatever is on screen, the overview or the diffs, and never change the file.
+  // While a text field has the focus they stay with its caret.
+  const diffScroll = useRef<ScrollControl | null>(null);
+  const scrollView = (direction: 1 | -1, size: ScrollSize) => {
+    if (editingText()) return { handled: false as const };
+    (mode === "overview" ? overviewControl.current : diffScroll.current)?.scroll(direction, size);
+  };
+  useActionHandler(ACTIONS.scrollDown.id, () => scrollView(1, "line"), { scope });
+  useActionHandler(ACTIONS.scrollUp.id, () => scrollView(-1, "line"), { scope });
+  useActionHandler(ACTIONS.pageDown.id, () => scrollView(1, "half"), { scope });
+  useActionHandler(ACTIONS.pageUp.id, () => scrollView(-1, "half"), { scope });
   const nextUnviewed = () => {
     const index = visible.findIndex((candidate) => candidate.path === selected);
     // From the overview the search starts at the selected file itself.
@@ -442,6 +455,7 @@ function LoadedReview({
         onStale={onStale}
         suggestions={suggestions}
         ask={ask}
+        scrollRef={diffScroll}
       />
     ) : file ? (
     <DiffPane
@@ -457,6 +471,7 @@ function LoadedReview({
       onStale={onStale}
       suggestions={suggestions}
       ask={ask}
+      scrollRef={diffScroll}
     />
   ) : (
     <Message

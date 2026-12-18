@@ -7,6 +7,8 @@ import { Platform } from "react-native";
 
 type Listener = () => void;
 
+declare const document: { activeElement: { tagName?: string; isContentEditable?: boolean } | null } | undefined;
+
 declare const window:
   | {
       addEventListener(type: "pointerup" | "pointercancel", listener: Listener): void;
@@ -39,4 +41,15 @@ export function onNextPointerRelease(handler: Listener): () => void {
 export function clearTextSelection(): void {
   if (!pointerUi || typeof window === "undefined") return;
   window.getSelection?.()?.removeAllRanges();
+}
+
+/**
+ * True while a text field has the focus, where the arrow keys move the caret and must not scroll
+ * the diff. On native the keys do not reach the screen while one is typing, so it is false there.
+ */
+export function editingText(): boolean {
+  if (!pointerUi || typeof document === "undefined") return false;
+  const element = document.activeElement;
+  if (!element) return false;
+  return element.tagName === "INPUT" || element.tagName === "TEXTAREA" || element.isContentEditable === true;
 }

@@ -13,12 +13,14 @@ import { Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { PrereviewPanel } from "./prereview";
 import { usePrOverview, usePrStack, type ReviewActions, type usePrereview, type usePrereviewActions } from "./queries";
 import { decisionText, readiness, type Readiness } from "./readiness";
+import { stepTo, type ScrollControl } from "./scroll";
 
 /** Wide enough for a comfortable line of text; the rest of a wide pane stays empty. */
 const MAX_WIDTH = 920;
 
 /** What the review screen's keys do to the overview: J and K scroll it. */
-export type OverviewControl = { scroll: (direction: 1 | -1) => void };
+/** J and K scroll the overview by a part of the view, the arrows by a few lines or half of it. */
+export type OverviewControl = ScrollControl;
 
 type Item =
   | { type: "merge"; key: string }
@@ -109,17 +111,16 @@ export function OverviewPane({
   const data = overview.data;
   const ready = useMemo(() => (data ? readiness(data.merge, data.checks, pr.headSha) : null), [data, pr.headSha]);
 
-  // J and K scroll by a part of the visible height, from where the last key left the list.
+  // The keys scroll by a step of the visible height, from where the last key left the list.
   const scrollState = useRef({ offset: 0, height: 0, content: 0 });
   useEffect(() => {
     controlRef.current = {
-      scroll: (direction) => {
+      scroll: (direction, size) => {
         const state = scrollState.current;
-        const step = Math.max(80, state.height * 0.4);
-        const max = Math.max(0, state.content - state.height);
-        const offset = Math.min(max, Math.max(0, state.offset + direction * step));
+        const offset = stepTo(state, direction, size);
         state.offset = offset;
-        listRef.current?.scrollToOffset({ offset, animated: true });
+        // A held arrow key repeats faster than an animation ends, so small steps jump.
+        listRef.current?.scrollToOffset({ offset, animated: size !== "line" });
       },
     };
     return () => {
