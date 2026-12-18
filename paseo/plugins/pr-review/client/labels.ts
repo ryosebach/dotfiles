@@ -22,6 +22,22 @@ export function checksBadge(state: string | null): BadgeSpec | null {
   }
 }
 
+/** Whether a pull request is open, a draft, merged or closed. */
+export function prStateBadge(state: string, isDraft: boolean): BadgeSpec {
+  if (state === "MERGED") return { tone: "muted", icon: "GitMerge", label: "マージ済み" };
+  if (state === "CLOSED") return { tone: "danger", icon: "GitPullRequestClosed", label: "クローズ" };
+  if (isDraft) return { tone: "muted", icon: "GitPullRequestDraft", label: "ドラフト" };
+  return { tone: "success", icon: "GitPullRequest", label: "オープン" };
+}
+
+/** Whether an issue is open, or how it was closed. */
+export function issueStateBadge(state: string, stateReason: string | null): BadgeSpec {
+  if (state === "OPEN") return { tone: "success", icon: "CircleDot", label: "オープン" };
+  if (stateReason === "NOT_PLANNED") return { tone: "muted", icon: "CircleSlash", label: "対応しない" };
+  if (stateReason === "DUPLICATE") return { tone: "muted", icon: "Copy", label: "重複" };
+  return { tone: "muted", icon: "CircleCheck", label: "完了" };
+}
+
 /** The review decision, when the repository requires reviews. */
 export function reviewBadge(decision: string | null): BadgeSpec | null {
   switch (decision) {

@@ -11,7 +11,8 @@ const STATE = process.env.PR_REVIEW_TEST_GITHUB;
  * title, body, author, url, baseRef, headRef, headSha, and files as GitHub's REST API lists them
  * (filename, status, additions, deletions, patch, previous_filename). A pull request in a stack also
  * has `stack: { number, position }`, and `state` when it is not OPEN (MERGED or CLOSED); the stack
- * query is answered from the pull requests served with the same stack number.
+ * query is answered from the pull requests served with the same stack number. An issue is served
+ * the same way, with `kind: "issue"` and its `stateReason`, `comments` and `labels`.
  */
 export function servePullRequest(pr) {
   const pulls = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};

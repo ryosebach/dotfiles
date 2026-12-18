@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { ACTIONS, type ActionSpec } from "./client/actions";
+import { PrLinkPreview } from "./client/link-preview";
 import { PrListScreen } from "./client/list-screen";
 import { PrReviewScreen } from "./client/review-screen";
 import { PrSidebarItem } from "./client/sidebar-item";
@@ -23,6 +24,11 @@ export default function contribute(client: PluginClientContext) {
     // The Command Center row shows the action's keys.
     client.addCommandCenterItem({ id: "open-prs", action: ACTIONS.openList.id, keywords: ["pull request", "review"] }),
   ];
+
+  // Cards for links to pull requests in chats. An app without chat footer items goes without them.
+  if (typeof client.addChatFooterItem === "function") {
+    cleanups.push(client.addChatFooterItem({ id: "pr-link-preview", Component: PrLinkPreview }));
+  }
 
   // A key string the app refuses costs only that key, not the screens and the sidebar row.
   const bind = (action: ActionSpec) => {

@@ -17,6 +17,7 @@ declare const window:
       addEventListener(type: "pointerup" | "pointercancel" | "keydown", listener: Listener): void;
       removeEventListener(type: "pointerup" | "pointercancel" | "keydown", listener: Listener): void;
       getSelection?: () => { removeAllRanges(): void } | null;
+      getComputedStyle?: (element: unknown) => { overflowY?: string };
     }
   | undefined;
 
@@ -115,4 +116,103 @@ export function onUserMove(scroller: unknown, handler: Listener): () => void {
   for (const type of events) target.addEventListener(type, listener, { passive: true });
   page.addEventListener("keydown", listener);
   return cleanup;
+}
+
+/** Where something is on the page, in pixels from the top left of the window. */
+export type PageRect = { top: number; bottom: number; left: number; right: number };
+
+/** Where `node` is on the page now. Null outside the web, or when it is not on the page. */
+export function rectOf(node: unknown): PageRect | null {
+  if (!pointerUi || !isBox(node)) return null;
+  const box = node.getBoundingClientRect() as PageRect;
+  return { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
+}
+
+/** An element of the page, as far as finding what it is in goes. */
+type PageNode = { parentElement?: unknown; closest?: (selector: string) => unknown };
+
+/**
+ * The element that `node` scrolls in: the nearest one above it that scrolls up and down. Null
+ * outside the web, or when there is none.
+ */
+export function scrollerAbove(node: unknown): unknown {
+  if (!pointerUi || typeof window === "undefined" || typeof window.getComputedStyle !== "function") return null;
+  let current = (node as PageNode | null)?.parentElement;
+  for (let depth = 0; current && depth < 60; depth += 1) {
+    const overflow = window.getComputedStyle(current).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && isScroller(current)) return current;
+    current = (current as PageNode).parentElement;
+  }
+  return null;
+}
+
+/** A link of the page, as far as watching it goes. */
+type PageLink = Box & { href: string; textContent: string | null; contains(other: unknown): boolean };
+
+/**
+ * Watches the links inside `root` whose address `match` takes. `onEnter` is called when the pointer
+ * comes onto one, with where the link is on the page and its text, and `onLeave` when it leaves it;
+ * `onScroll` when `root` scrolls. Returns a cancel function. Does nothing outside the web.
+ */
+export function watchLinks(
+  root: unknown,
+  handlers: { match: (href: string) => boolean; onEnter: (href: string, place: PageRect, text: string) => void; onLeave: () => void; onScroll: () => void },
+): () => void {
+  if (!pointerUi || !isScroller(root)) return () => {};
+  const target = root;
+  let current: PageLink | null = null;
+  const linkOf = (node: unknown): PageLink | null => {
+    const found = (node as PageNode | null)?.closest?.("a[href]");
+    return found && typeof (found as PageLink).href === "string" && isBox(found) ? (found as PageLink) : null;
+  };
+  const over = (event?: { target?: unknown }) => {
+    const link = linkOf(event?.target);
+    if (!link || link === current || !handlers.match(link.href)) return;
+    current = link;
+    const place = rectOf(link);
+    if (place) handlers.onEnter(link.href, place, link.textContent ?? "");
+  };
+  const out = (event?: { target?: unknown; relatedTarget?: unknown }) => {
+    if (!current || linkOf(event?.target) !== current || current.contains(event?.relatedTarget)) return;
+    current = null;
+    handlers.onLeave();
+  };
+  const scroll = () => {
+    current = null;
+    handlers.onScroll();
+  };
+  target.addEventListener("mouseover", over);
+  target.addEventListener("mouseout", out);
+  target.addEventListener("scroll", scroll, { passive: true });
+  return () => {
+    target.removeEventListener("mouseover", over);
+    target.removeEventListener("mouseout", out);
+    target.removeEventListener("scroll", scroll);
+  };
+}
+
+/** Something on the page that takes event listeners. */
+type EventNode = {
+  addEventListener(type: string, listener: Listener): void;
+  removeEventListener(type: string, listener: Listener): void;
+};
+
+const isEventNode = (value: unknown): value is EventNode =>
+  typeof (value as Partial<EventNode> | null)?.addEventListener === "function" && typeof (value as Partial<EventNode> | null)?.removeEventListener === "function";
+
+/**
+ * Calls `onEnter` when the pointer comes onto `node`, and `onLeave` when it leaves it. Moving onto
+ * what is inside it does not count as leaving. A Pressable is told the pointer left it as soon as it
+ * moves onto a Pressable inside, such as a button in a card. Returns a cancel function. Does nothing
+ * outside the web.
+ */
+export function watchHover(node: unknown, onEnter: Listener, onLeave: Listener): () => void {
+  if (!pointerUi || !isEventNode(node)) return () => {};
+  const target = node;
+  target.addEventListener("pointerenter", onEnter);
+  target.addEventListener("pointerleave", onLeave);
+  return () => {
+    target.removeEventListener("pointerenter", onEnter);
+    target.removeEventListener("pointerleave", onLeave);
+  };
 }

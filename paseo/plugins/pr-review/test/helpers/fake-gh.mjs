@@ -51,6 +51,7 @@ const QUERIES = [
   ["overview", /timelineItems/],
   ["head", /pullRequest\(number: \$number\) \{ headRefOid \}/],
   ["state", /pullRequest\(number: \$number\) \{ state \}/],
+  ["preview", /issueOrPullRequest\(number: \$number\)/],
   ["stack", /entries\(first: 100\) \{ nodes \{ position pullRequest/],
 ];
 
@@ -99,6 +100,49 @@ function graphql() {
   if (kind === "head") return reply(kind, pr, { data: { repository: { pullRequest: { headRefOid: pr.headSha } } } });
   if (kind === "state") return reply(kind, pr, { data: { repository: { pullRequest: { state: pr.state ?? "OPEN" } } } });
   if (kind === "stack") return reply(kind, pr, { data: { repository: { pullRequest: stackOf(pr, query) } } });
+  // An item served with kind "issue" answers as an issue; anything else as a pull request.
+  if (kind === "preview") {
+    if (pr.kind === "issue") {
+      return reply(kind, pr, {
+        data: {
+          repository: {
+            issueOrPullRequest: {
+              __typename: "Issue",
+              title: pr.title,
+              url: pr.url,
+              state: pr.state ?? "OPEN",
+              stateReason: pr.stateReason ?? null,
+              updatedAt: "2026-12-01T00:00:00Z",
+              author: { login: pr.author },
+              comments: { totalCount: pr.comments ?? 0 },
+              labels: { nodes: (pr.labels ?? []).map((name) => ({ name })) },
+            },
+          },
+        },
+      });
+    }
+    const sum = (key) => pr.files.reduce((total, file) => total + (file[key] ?? 0), 0);
+    return reply(kind, pr, {
+      data: {
+        repository: {
+          issueOrPullRequest: {
+            __typename: "PullRequest",
+            title: pr.title,
+            url: pr.url,
+            state: pr.state ?? "OPEN",
+            isDraft: false,
+            updatedAt: "2026-12-01T00:00:00Z",
+            additions: sum("additions"),
+            deletions: sum("deletions"),
+            changedFiles: pr.files.length,
+            reviewDecision: "REVIEW_REQUIRED",
+            author: { login: pr.author },
+            commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+          },
+        },
+      },
+    });
+  }
   if (kind === "detail") {
     return reply(kind, pr, {
       data: {
