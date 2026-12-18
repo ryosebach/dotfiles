@@ -6,8 +6,11 @@ import { defineAgentTool, execCommand, type AgentToolContext, type PluginHandler
 import { z } from "zod";
 import {
   HEAD_MOVED_MESSAGE,
+  PREREVIEW_MODELS,
   PRE_REVIEW,
   SEVERITIES,
+  effortFits,
+  effortLabel,
   prIdentitySchema,
   prereviewResultSchema,
   type PrDetail,
@@ -53,6 +56,8 @@ const refOf = (pr: PrIdentity) => ({ owner: pr.owner, repo: pr.repo, number: pr.
 const runSchema = prIdentitySchema.extend({
   agentId: z.string(),
   provider: z.string(),
+  /** The thinking option the agent started with; null for the provider's default, and for older runs. */
+  effort: z.string().nullable().default(null),
   startedAt: z.string(),
   /** The worktree, where the run's Claude settings file is. */
   directory: z.string().nullable().default(null),
@@ -193,6 +198,7 @@ const submitTool = defineAgentTool({
         ...result,
         agentId: context.agent.id,
         provider: run.success ? run.data.provider : context.agent.provider,
+        effort: run.success ? run.data.effort : null,
         startedAt: run.success ? run.data.startedAt : result.submittedAt,
       });
       return { text: `ユーザーに渡しました（案 ${suggestions.length} 件）。` };
@@ -670,6 +676,7 @@ export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<Prerevi
       agentStatus,
       headSha: found.run.headSha,
       provider: found.run.provider,
+      effort: found.run.effort,
       startedAt: found.run.startedAt,
       result: result.success ? result.data : null,
     },
@@ -687,8 +694,19 @@ export function startPrereview(
   headSha: string,
   provider: string,
   question: string | null = null,
+  effort: string | null = null,
 ): Promise<{ workspaceId: string; agentId: string }> {
-  return oneAtATime(ref, () => start(paseo, ref, headSha, provider, question));
+  return oneAtATime(ref, () => start(paseo, ref, headSha, provider, question, { effort }));
+}
+
+/**
+ * Refuses an effort the model does not take. The client offers only those, so this catches a stale
+ * screen or a hand-made request, before anything is touched.
+ */
+function checkEffort(provider: string, effort: string | null): void {
+  if (effortFits(provider, effort)) return;
+  const model = PREREVIEW_MODELS.find((option) => option.provider === provider)?.label ?? provider;
+  throw new Error(`${model} では、思考の「${effortLabel(effort ?? "")}」を選べません。`);
 }
 
 type Checked = { clone: Clone; detail: PrDetail };
@@ -730,8 +748,11 @@ async function start(
   headSha: string,
   provider: string,
   question: string | null,
-  options: { previous?: StoredReview | null; checked?: Checked } = {},
+  options: { previous?: StoredReview | null; checked?: Checked; effort?: string | null } = {},
 ): Promise<{ workspaceId: string; agentId: string }> {
+  // A thinking option for the agent; none leaves the provider's default, as before it could be chosen.
+  const effort = options.effort ?? null;
+  checkEffort(provider, effort);
   const { clone, detail } = options.checked ?? (await preflight(paseo, ref, headSha));
   const previous = question ? null : (options.previous ?? null);
   if (await findRun(paseo, ref, clone.projectId)) throw new Error("この PR の事前レビューがすでにあります。やり直すときは、先に片付けてください。");
@@ -754,7 +775,7 @@ async function start(
       worktreeSlug: worktreeSlug(ref.number),
     },
     title,
-    metadata: { [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, kind } },
+    metadata: { [PRE_REVIEW.pr]: { ...identity, agentId, provider, effort, startedAt, kind } },
   });
   let directory: string | null = null;
   let createdBranch: string | null = null;
@@ -768,7 +789,7 @@ async function start(
     if (!isPrereviewWorktree(directory)) {
       throw new Error("事前レビューのワークツリーに決まった名前を付けられなかったため、PR の paseo.json のコマンドを止められません。事前レビューは始めません。");
     }
-    await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...identity, agentId, provider, startedAt, directory, createdBranch, kind } });
+    await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...identity, agentId, provider, effort, startedAt, directory, createdBranch, kind } });
     await waitForCheckout(directory, headSha);
     const config = await claudeConfigInCheckout(directory);
     if (config === null) throw new Error("既定のブランチと比べられないため、事前レビューのエージェントは起動しません。");
@@ -782,7 +803,7 @@ async function start(
       agentId,
       // Plan mode would be one more lock, but in it the agent takes handing its review over for a
       // change and holds it back. The settings file and the policy are the locks that hold.
-      config: { provider, modeId: "default", toolPolicy: TOOL_POLICY },
+      config: { provider, modeId: "default", toolPolicy: TOOL_POLICY, ...(effort ? { thinkingOptionId: effort } : {}) },
       prompt: prompt(ref, detail, body, question, earlier),
       title,
       labels: { [PRE_REVIEW.label]: PRE_REVIEW.role },
@@ -845,6 +866,7 @@ export function askPrereview(
   headSha: string,
   provider: string,
   text: string,
+  effort: string | null = null,
 ): Promise<{ agentId: string; started: boolean }> {
   return oneAtATime(ref, async () => {
     const clone = await findClone(paseo, ref.owner, ref.repo);
@@ -858,7 +880,7 @@ export function askPrereview(
       await paseo.agents.ref(found.run.agentId).send(text, { activeTurnBehavior: "queue" });
       return { agentId: found.run.agentId, started: false };
     }
-    const started = await start(paseo, ref, headSha, provider, text);
+    const started = await start(paseo, ref, headSha, provider, text, { effort });
     return { agentId: started.agentId, started: true };
   });
 }
@@ -874,8 +896,11 @@ export function rereviewPrereview(
   ref: PrRef,
   headSha: string,
   provider: string,
+  effort: string | null = null,
 ): Promise<{ workspaceId: string; agentId: string; continued: boolean }> {
   return oneAtATime(ref, async () => {
+    // Before the earlier pre-review can be archived; the agent that goes on keeps its own effort.
+    checkEffort(provider, effort);
     const checked = await preflight(paseo, ref, headSha);
     const found = await findRun(paseo, ref, checked.clone.projectId);
     if (found && found.run.headSha === headSha) throw new Error("事前レビューは、すでに最新のコミットを見ています。");
@@ -885,7 +910,7 @@ export function rereviewPrereview(
       if (continued) return continued;
       await archive(paseo, ref);
     }
-    return { ...(await start(paseo, ref, headSha, provider, null, { previous, checked })), continued: false };
+    return { ...(await start(paseo, ref, headSha, provider, null, { previous, checked, effort })), continued: false };
   });
 }
 
@@ -969,7 +994,9 @@ async function fetchCommit(directory: string, ref: PrRef, sha: string): Promise<
 function newestReview(found: Found | null, history: StoredReview[]): StoredReview | null {
   const live = found ? prereviewResultSchema.safeParse(found.metadata[PRE_REVIEW.result]) : null;
   const fromRun: StoredReview | null =
-    found && live?.success ? { ...live.data, agentId: found.run.agentId, provider: found.run.provider, startedAt: found.run.startedAt } : null;
+    found && live?.success
+      ? { ...live.data, agentId: found.run.agentId, provider: found.run.provider, effort: found.run.effort, startedAt: found.run.startedAt }
+      : null;
   const candidates = [...(fromRun ? [fromRun] : []), ...history];
   return candidates.reduce<StoredReview | null>((newest, review) => (!newest || review.submittedAt > newest.submittedAt ? review : newest), null);
 }

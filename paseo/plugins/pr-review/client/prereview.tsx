@@ -1,7 +1,17 @@
 import { AgentChat, Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { PREREVIEW_MODELS, type PrDetail, type PrereviewStatus, type StoredReview, type Suggestion } from "../shared/contracts";
+import {
+  PREREVIEW_MODELS,
+  effortFits,
+  effortLabel,
+  prereviewEfforts,
+  type PrDetail,
+  type PrereviewEffort,
+  type PrereviewStatus,
+  type StoredReview,
+  type Suggestion,
+} from "../shared/contracts";
 import { severityBadge, timeAgo } from "./labels";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
 import { Badge, Button, errorText, type Theme } from "./parts";
@@ -42,10 +52,14 @@ export function useHandledSuggestions(): (key: string) => boolean {
 
 /** The model picked last, so the next pre-review starts with it. */
 let lastModel: string = PREREVIEW_MODELS[0].provider;
+/** The effort picked last, with the model picked last on the same screen; null for the provider's default. */
+let lastEffort: PrereviewEffort | null = null;
 
 /** The model a question from the diff starts an agent with, when the pull request has none. */
 export const preferredModel = () => lastModel;
-export const preferredModelLabel = () => modelLabel(lastModel);
+/** The effort picked last, when the model picked last takes it, so a pair the daemon refuses is never sent. */
+export const preferredEffort = () => (effortFits(lastModel, lastEffort) ? lastEffort : null);
+export const preferredModelLabel = () => runLabel(lastModel, preferredEffort());
 
 type Actions = ReturnType<typeof usePrereviewActions>;
 
@@ -55,6 +69,8 @@ const SEVERITY_ORDER = ["must", "should", "question", "nit"];
 const reviewKey = (review: StoredReview) => `${review.agentId}@${review.headSha}`;
 
 const modelLabel = (provider: string | null) => PREREVIEW_MODELS.find((option) => option.provider === provider)?.label ?? provider ?? "";
+/** The model, and the effort when one was chosen. */
+const runLabel = (provider: string | null, effort: string | null) => `${modelLabel(provider)}${effort ? `・${effortLabel(effort)}` : ""}`;
 
 function when(iso: string): string {
   const date = new Date(iso);
@@ -95,6 +111,7 @@ export function PrereviewPanel({
   onClose?: () => void;
 }) {
   const [model, setModel] = useState(lastModel);
+  const [effort, setEffort] = useState(preferredEffort);
   const setChatOpen = (update: boolean | ((open: boolean) => boolean)) => onChatOpen(typeof update === "function" ? update(chatOpen) : update);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
@@ -115,7 +132,7 @@ export function PrereviewPanel({
   const reviews = useMemo<StoredReview[]>(() => {
     const history = status?.history ?? [];
     const live = run?.result && run.agentId && !history.some((entry) => entry.agentId === run.agentId && entry.headSha === run.result?.headSha)
-      ? [{ ...run.result, agentId: run.agentId, provider: run.provider ?? "", startedAt: run.startedAt }]
+      ? [{ ...run.result, agentId: run.agentId, provider: run.provider ?? "", effort: run.effort, startedAt: run.startedAt }]
       : [];
     return [...live, ...history];
   }, [status, run]);
@@ -151,11 +168,40 @@ export function PrereviewPanel({
           label={option.label}
           active={model === option.provider}
           onPress={() => {
+            // An effort the new model does not take goes back to the default. The pair is kept
+            // together, as another open pull request may have picked the last one.
+            const next = effortFits(option.provider, effort) ? effort : null;
             lastModel = option.provider;
+            lastEffort = next;
             setModel(option.provider);
+            setEffort(next);
           }}
         />
       ))}
+    </View>
+  );
+  // The efforts the picked model takes. 設定どおり chooses none: Paseo then sets no thinking option,
+  // and Claude Code goes by the user's own settings (effortLevel), which may differ from model to
+  // model and from Paseo's listed default. The note says so, as "default" reads like Medium.
+  const efforts = (
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        <Text style={muted}>思考</Text>
+        {[null, ...prereviewEfforts(model)].map((option) => (
+          <Chip
+            key={option ?? "default"}
+            theme={theme}
+            label={option ? effortLabel(option) : "設定どおり"}
+            active={effort === option}
+            onPress={() => {
+              lastModel = model;
+              lastEffort = option;
+              setEffort(option);
+            }}
+          />
+        ))}
+      </View>
+      {effort === null ? <Text style={muted}>設定どおりは、Claude Code の設定（effortLevel）に従います。</Text> : null}
     </View>
   );
   const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
@@ -193,7 +239,12 @@ export function PrereviewPanel({
                 ? "押すと、今のワークスペースを片付けて、新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"
                 : "新しいエージェントが前回の案を踏まえて、変わったところを中心に見直します。"}
           </Text>
-          {goesOn ? null : models}
+          {goesOn ? null : (
+            <>
+              {models}
+              {efforts}
+            </>
+          )}
           <View style={{ flexDirection: "row" }}>
             <Button
               theme={theme}
@@ -201,7 +252,11 @@ export function PrereviewPanel({
               label={actions.rereview.isPending ? "準備中" : "新しいコミットをレビューし直す"}
               active
               disabled={actions.rereview.isPending || working}
-              onPress={() => actions.rereview.mutate({ headSha: pr.headSha, provider: goesOn && run?.provider ? run.provider : model })}
+              onPress={() =>
+                actions.rereview.mutate(
+                  goesOn && run?.provider ? { headSha: pr.headSha, provider: run.provider } : { headSha: pr.headSha, provider: model, effort: effort ?? undefined },
+                )
+              }
             />
           </View>
           {working ? <Text style={muted}>エージェントが動いている間は、レビューし直せません。終わってから押してください。</Text> : null}
@@ -213,8 +268,8 @@ export function PrereviewPanel({
           {working ? (
             <Text style={muted}>
               {run.kind === "ask" || run.result
-                ? `エージェント（${modelLabel(run.provider)}）が答えています。`
-                : `エージェント（${modelLabel(run.provider)}）がレビューしています。${timeAgo(run.startedAt)}に開始。`}
+                ? `エージェント（${runLabel(run.provider, run.effort)}）が答えています。`
+                : `エージェント（${runLabel(run.provider, run.effort)}）がレビューしています。${timeAgo(run.startedAt)}に開始。`}
             </Text>
           ) : null}
           {!working && run.kind === "ask" && !run.result ? (
@@ -272,10 +327,11 @@ export function PrereviewPanel({
         <View style={{ gap: 8 }}>
           <Text style={muted}>
             {reviews.length > 0
-              ? "別のモデルで、もう一度レビューできます。"
+              ? "別のモデルや思考の深さで、もう一度レビューできます。"
               : "この PR をチェックアウトしたワークツリーで、エージェントがレビューの案を書きます。案は差分の中に出し、GitHub には何も送りません。"}
           </Text>
           {models}
+          {efforts}
           <View style={{ flexDirection: "row" }}>
             <Button
               theme={theme}
@@ -283,7 +339,7 @@ export function PrereviewPanel({
               label={actions.start.isPending ? "準備中" : reviews.length > 0 ? "もう一度レビューする" : "事前レビューを始める"}
               active
               disabled={actions.start.isPending}
-              onPress={() => actions.start.mutate({ headSha: pr.headSha, provider: model })}
+              onPress={() => actions.start.mutate({ headSha: pr.headSha, provider: model, effort: effort ?? undefined })}
             />
           </View>
         </View>
@@ -335,7 +391,7 @@ function ReviewView({
   const stale = review.headSha !== pr.headSha;
   return (
     <View style={{ gap: 10 }}>
-      <Text style={muted}>{`${when(review.submittedAt)} · ${modelLabel(review.provider)} · ${review.headSha.slice(0, 7)}`}</Text>
+      <Text style={muted}>{`${when(review.submittedAt)} · ${runLabel(review.provider, review.effort)} · ${review.headSha.slice(0, 7)}`}</Text>
       {stale ? (
         <Text style={{ ...muted, color: theme.colors.statusWarning }}>
           前のコミットに対するレビューです。行の位置がずれている場合があるので、差分の中には出しません。

@@ -25,6 +25,7 @@ import {
   type MergeMethod,
   type PrDetail,
   type PrRef,
+  type PrereviewEffort,
   type ReviewEvent,
 } from "../shared/contracts";
 import { errorText } from "./parts";
@@ -295,7 +296,7 @@ export function usePrereviewActions(ref: PrRef) {
   const rereviewCall = useRpc(prereviewRereviewRpc);
   const refresh = () => client.invalidateQueries({ queryKey: prereviewKey(ref) });
   const start = useMutation({
-    mutationFn: (input: { headSha: string; provider: string }) => startCall({ ...ref, ...input }),
+    mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort }) => startCall({ ...ref, ...input }),
     onSuccess: () => {
       toast.show("事前レビューを始めました", { variant: "success" });
       void refresh();
@@ -314,7 +315,7 @@ export function usePrereviewActions(ref: PrRef) {
     },
   });
   const ask = useMutation({
-    mutationFn: (input: { headSha: string; provider: string; text: string }) => askCall({ ...ref, ...input }),
+    mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort; text: string }) => askCall({ ...ref, ...input }),
     onSuccess: () => void refresh(),
     onError: (error) => {
       toast.error(errorText(error));
@@ -322,7 +323,7 @@ export function usePrereviewActions(ref: PrRef) {
     },
   });
   const rereview = useMutation({
-    mutationFn: (input: { headSha: string; provider: string }) => rereviewCall({ ...ref, ...input }),
+    mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort }) => rereviewCall({ ...ref, ...input }),
     onSuccess: ({ continued }) => {
       toast.show(continued ? "前のエージェントが、新しいコミットを続けて見直しています" : "新しいエージェントで、新しいコミットをレビューし直しています", {
         variant: "success",
