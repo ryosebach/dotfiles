@@ -10,7 +10,7 @@ import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
 import { OverviewPane, type OverviewControl } from "./overview";
 import { usePaneLayout } from "./layout";
-import { PrereviewPanel, preferredModel, preferredModelLabel, suggestionKey, useHandledSuggestions, type PlacedSuggestion } from "./prereview";
+import { PrereviewPanel, preferredEffort, preferredModel, preferredModelLabel, suggestionKey, useHandledSuggestions, type PlacedSuggestion } from "./prereview";
 import { Splitter } from "./splitter";
 import { MONOSPACE } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
@@ -257,7 +257,7 @@ function LoadedReview({
             busy: askBusy,
             startsWith: hasAgent ? null : preferredModelLabel(),
             send: async (text: string) => {
-              await askMutate({ headSha: pr.headSha, provider: preferredModel(), text });
+              await askMutate({ headSha: pr.headSha, provider: preferredModel(), effort: preferredEffort() ?? undefined, text });
               if (latest.current?.paneFits) latest.current.setPaneOpen(true);
               else latest.current?.setMode("overview");
               setChatOpen(true);

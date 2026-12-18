@@ -401,6 +401,43 @@ export const PREREVIEW_MODELS = [
 
 const prereviewProviderSchema = z.enum(PREREVIEW_MODELS.map((model) => model.provider) as [string, ...string[]]);
 
+/**
+ * How hard a pre-review agent thinks: the ids of Paseo's thinking options, with Paseo's labels.
+ * Choosing none leaves the provider's default. Options that change how the agent works rather than
+ * how hard it thinks, such as Codex's ultra (which hands parts of the task to other agents) and
+ * persistent, are not offered.
+ */
+export const PREREVIEW_EFFORTS = [
+  { id: "off", label: "Off" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "xhigh", label: "Extra High" },
+  { id: "max", label: "Max" },
+] as const;
+export type PrereviewEffort = (typeof PREREVIEW_EFFORTS)[number]["id"];
+
+const prereviewEffortSchema = z.enum(PREREVIEW_EFFORTS.map((effort) => effort.id) as [PrereviewEffort, ...PrereviewEffort[]]);
+
+/** The efforts each model takes, as Paseo lists its thinking options. Only Haiku can turn thinking off. */
+const MODEL_EFFORTS: Readonly<Record<string, readonly PrereviewEffort[]>> = {
+  "claude/claude-opus-5-5": ["low", "medium", "high", "xhigh", "max"],
+  "claude/claude-sonnet-5-5": ["low", "medium", "high", "xhigh", "max"],
+  "claude/claude-haiku-5-5": ["off", "low", "medium", "high", "xhigh", "max"],
+};
+
+/** The efforts a model takes, in order; none for a model the plugin does not offer. */
+export function prereviewEfforts(provider: string): readonly PrereviewEffort[] {
+  return MODEL_EFFORTS[provider] ?? [];
+}
+
+/** Whether a new agent can start on the model with the effort. No effort, the provider's default, always can. */
+export function effortFits(provider: string, effort: string | null | undefined): boolean {
+  return !effort || prereviewEfforts(provider).some((id) => id === effort);
+}
+
+export const effortLabel = (effort: string) => PREREVIEW_EFFORTS.find((option) => option.id === effort)?.label ?? effort;
+
 export const prereviewRunSchema = z.object({
   workspaceId: z.string(),
   /** review: started to draft a review. ask: started by a question about some lines. */
@@ -411,6 +448,8 @@ export const prereviewRunSchema = z.object({
   /** The head commit the run reviews. */
   headSha: z.string(),
   provider: z.string().nullable(),
+  /** The thinking option the agent started with, or null for the provider's default. */
+  effort: z.string().nullable().default(null),
   startedAt: z.string(),
   result: prereviewResultSchema.nullable(),
   /**
@@ -431,6 +470,8 @@ export type PrereviewRun = z.infer<typeof prereviewRunSchema>;
 export const storedReviewSchema = prereviewResultSchema.extend({
   agentId: z.string(),
   provider: z.string(),
+  /** Null for the provider's default, and for results kept before the effort could be chosen. */
+  effort: z.string().nullable().default(null),
   startedAt: z.string(),
 });
 export type StoredReview = z.infer<typeof storedReviewSchema>;
@@ -451,20 +492,28 @@ export const prereviewStatusRpc = defineRpc({
   output: prereviewStatusSchema,
 });
 
-/** Checks the pull request out into a new worktree and starts an agent that drafts review comments. */
+/**
+ * Checks the pull request out into a new worktree and starts an agent that drafts review comments.
+ * The daemon checks the effort against the model; none leaves the provider's default.
+ */
 export const prereviewStartRpc = defineRpc({
   name: "pr.prereview.start",
-  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema }),
+  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema, effort: prereviewEffortSchema.optional() }),
   output: z.object({ workspaceId: z.string(), agentId: z.string() }),
 });
 
 /**
  * Sends a question to the pull request's pre-review agent, behind any turn it is running. Without
- * one, starts it, with the question as its first message.
+ * one, starts it, with the question as its first message; only then do the model and effort count.
  */
 export const prereviewAskRpc = defineRpc({
   name: "pr.prereview.ask",
-  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema, text: z.string().trim().min(1).max(20_000) }),
+  input: prRefSchema.extend({
+    headSha: headShaSchema,
+    provider: prereviewProviderSchema,
+    effort: prereviewEffortSchema.optional(),
+    text: z.string().trim().min(1).max(20_000),
+  }),
   output: z.object({ agentId: z.string(), started: z.boolean() }),
 });
 
@@ -496,11 +545,11 @@ export const prereviewArchiveRpc = defineRpc({
 /**
  * Reviews the pull request's new head commit. The pre-review's own agent goes on in its session
  * when it can (`continued`); otherwise the pre-review is archived and a new agent starts with the
- * review handed back last. Either goes over what changed since.
+ * review handed back last, on the model and effort given. Either goes over what changed since.
  */
 export const prereviewRereviewRpc = defineRpc({
   name: "pr.prereview.rereview",
-  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema }),
+  input: prRefSchema.extend({ headSha: headShaSchema, provider: prereviewProviderSchema, effort: prereviewEffortSchema.optional() }),
   output: z.object({ workspaceId: z.string(), agentId: z.string(), continued: z.boolean() }),
 });
 

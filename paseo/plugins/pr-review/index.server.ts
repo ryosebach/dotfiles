@@ -41,12 +41,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(prOverviewRpc, (ref) => prOverview(ref));
   server.handle(prStackRpc, (ref) => prStack(ref));
   server.handle(prereviewStatusRpc, (ref, { paseo }) => prereviewStatus(paseo, ref));
-  server.handle(prereviewStartRpc, ({ headSha, provider, ...ref }, { paseo }) => startPrereview(paseo, ref, headSha, provider));
+  server.handle(prereviewStartRpc, ({ headSha, provider, effort, ...ref }, { paseo }) => startPrereview(paseo, ref, headSha, provider, null, effort ?? null));
   server.handle(prereviewStackStartRpc, ({ headSha, provider, numbers, ...ref }, { paseo }) =>
     startStackPrereview(paseo, ref, headSha, provider, numbers),
   );
-  server.handle(prereviewAskRpc, ({ headSha, provider, text, ...ref }, { paseo }) => askPrereview(paseo, ref, headSha, provider, text));
-  server.handle(prereviewRereviewRpc, ({ headSha, provider, ...ref }, { paseo }) => rereviewPrereview(paseo, ref, headSha, provider));
+  server.handle(prereviewAskRpc, ({ headSha, provider, effort, text, ...ref }, { paseo }) => askPrereview(paseo, ref, headSha, provider, text, effort ?? null));
+  server.handle(prereviewRereviewRpc, ({ headSha, provider, effort, ...ref }, { paseo }) => rereviewPrereview(paseo, ref, headSha, provider, effort ?? null));
   server.handle(prereviewArchiveRpc, async (ref, { paseo }) => {
     await archivePrereview(paseo, ref);
     return {};
