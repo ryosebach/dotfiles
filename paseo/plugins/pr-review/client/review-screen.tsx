@@ -9,6 +9,7 @@ import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
 import { OverviewPane, type OverviewControl } from "./overview";
+import { rememberViewed } from "./last-viewed";
 import { usePaneLayout } from "./layout";
 import { PrereviewPanel, preferredEffort, preferredModel, preferredModelLabel, suggestionKey, useHandledSuggestions, type PlacedSuggestion } from "./prereview";
 import { Splitter } from "./splitter";
@@ -34,10 +35,11 @@ const NO_SUGGESTIONS: PlacedSuggestion[] = [];
 type DiffMode = "file" | "all";
 type ViewMode = DiffMode | "overview";
 /**
- * The diff view the user picked last, kept while the app runs. O and A go back to it from the
- * overview, and every pull request uses it.
+ * The diff view each pull request was left on, while the app runs. O and A go back to it from the
+ * overview. A pull request starts with all its diffs; one file at a time is a switch away (A).
  */
-let lastMode: DiffMode = "file";
+const diffModeByPr = new Map<string, DiffMode>();
+const diffModeOf = (key: string): DiffMode => diffModeByPr.get(key) ?? "all";
 /**
  * The view each pull request was left on, while the app runs. A pull request opened for the first
  * time starts on its overview; opened again, it comes back where the user was.
@@ -64,6 +66,8 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
   const openPr = (number: number, mode: ViewMode) => {
     const key = `${prRef.owner}/${prRef.repo}#${number}`;
     if (!modeByPr.has(key)) modeByPr.set(key, mode);
+    // A step in the diff view keeps it for the next pull request too.
+    if (mode !== "overview" && !diffModeByPr.has(key)) diffModeByPr.set(key, mode);
     openScreen({ screenId: "pr", params: { owner: prRef.owner, repo: prRef.repo, number: String(number) } });
   };
   return (
@@ -95,6 +99,9 @@ function Review({
   const { refreshing, refreshDetail } = useHardRefresh();
   // Kept here rather than in LoadedReview, so new commits do not take the user out of the overview.
   const prKey = `${prRef.owner}/${prRef.repo}#${prRef.number}`;
+  // The list puts its cursor here when the user goes back to it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per pull request
+  useEffect(() => rememberViewed(prRef), [prKey]);
   const [mode, setModeState] = useState<ViewMode>(() => modeByPr.get(prKey) ?? "overview");
   const setMode = useCallback(
     (next: ViewMode) => {
@@ -270,9 +277,10 @@ function LoadedReview({
   // The overview scrolls with J and K, and opens the merge dialog that M asks for.
   const overviewControl = useRef<OverviewControl | null>(null);
   const [mergeAsked, setMergeAsked] = useState(false);
+  const prKey = `${prRef.owner}/${prRef.repo}#${prRef.number}`;
   const setMode = (next: ViewMode) => {
     if (next !== "overview") {
-      lastMode = next;
+      diffModeByPr.set(prKey, next);
       setMergeAsked(false);
     }
     // The file list comes back from the overview at the top; it scrolls to the selected file.
@@ -282,7 +290,7 @@ function LoadedReview({
     if (next === "all" && selected) reveal(selected);
   };
   /** Leaves the overview for the diff view the user had. */
-  const showDiff = () => setMode(lastMode);
+  const showDiff = () => setMode(diffModeOf(prKey));
   latest.current = { paneFits, setPaneOpen, setMode };
 
   const files = pr.files ?? NO_FILES;
@@ -305,7 +313,7 @@ function LoadedReview({
   // Picking a file shows its diff, from the overview as well.
   const showFile = (path: string) => {
     setSelected(path);
-    const view = mode === "overview" ? lastMode : mode;
+    const view = mode === "overview" ? diffModeOf(prKey) : mode;
     if (mode === "overview") onModeState(view);
     if (view === "all") reveal(path);
   };
@@ -472,7 +480,7 @@ function LoadedReview({
         // The dialog shows how many pending comments go out, so it opens only when that number is complete.
         submitReady={submitReady}
         mode={mode}
-        diffMode={lastMode}
+        diffMode={diffModeOf(prKey)}
         onMode={setMode}
         paneOpen={sidePane}
         onTogglePane={togglePane}
