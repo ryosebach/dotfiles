@@ -47,6 +47,12 @@ export const ACTIONS = {
   fileOnlyUnviewed: { id: "filter.unviewed", title: "PR：未チェックのファイルだけにする（切り替え）", combo: "U", scope: SCOPES.review },
   fileGitHub: { id: "file.github", title: "PR：ファイルを GitHub で開く", combo: "G", scope: SCOPES.review },
   reviewRefresh: { id: "review.refresh", title: "PR：再取得", combo: "R", scope: SCOPES.review },
+  // The arrows scroll the view on screen and never leave the file, beside J and K, which go to
+  // the next file (and scroll the overview by a larger part).
+  scrollDown: { id: "view.scroll.down", title: "PR：少し下にスクロール", combo: "ArrowDown", scope: SCOPES.review },
+  scrollUp: { id: "view.scroll.up", title: "PR：少し上にスクロール", combo: "ArrowUp", scope: SCOPES.review },
+  pageDown: { id: "view.page.down", title: "PR：半画面下にスクロール", combo: "Shift+ArrowDown", scope: SCOPES.review },
+  pageUp: { id: "view.page.up", title: "PR：半画面上にスクロール", combo: "Shift+ArrowUp", scope: SCOPES.review },
   reviewSubmit: { id: "review.submit", title: "PR：レビューを送信", combo: "S", scope: SCOPES.review },
   reviewSubmitApprove: { id: "review.approve", title: "PR：承認を選んでレビューの送信ダイアログを開く", combo: "Shift+S", scope: SCOPES.review },
   reviewBack: { id: "review.back", title: "PR：PR 一覧に戻る", combo: "B", scope: SCOPES.review },

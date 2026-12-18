@@ -1,6 +1,6 @@
 import { FlatList, Icon, Loading, Markdown, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View, type FlatList as NativeFlatList, type TextInput as NativeTextInput, type ViewStyle, type ViewToken } from "react-native";
+import { Pressable, Text, View, type TextInput as NativeTextInput, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
 import { commentTarget, parsePatch, type DiffRow, type HunkRow } from "./diff";
 import { EXPAND_STEP, expandGap, splitLines, withExpansions, type Expansion } from "./expand";
@@ -15,6 +15,7 @@ import { useFilePatch, useFileText, type ReviewActions } from "./queries";
 import { isSingleLine, parseRangeKey, rangeBetween, rangeKey, rowsOfRange, type CommentRange } from "./selection";
 import { lineKey, placeThreads } from "./threads";
 import { clearTextSelection, onNextPointerRelease, pointerUi } from "./web";
+import { useKeyScroll, type ScrollControl } from "./scroll";
 
 /** Space before thread cards, so they line up with the code rather than the line numbers. */
 const GUTTER = 104;
@@ -558,6 +559,7 @@ export function DiffPane({
   onStale,
   suggestions,
   ask,
+  scrollRef,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -570,7 +572,10 @@ export function DiffPane({
   onStale: () => void;
   suggestions: readonly PlacedSuggestion[];
   ask: AskAgent;
+  /** Where the screen's arrow keys find this file's list, to scroll it without leaving the file. */
+  scrollRef?: { current: ScrollControl | null };
 }) {
+  const keyScroll = useKeyScroll<DiffRow>(scrollRef);
   const patch = useFilePatch(prRef, pr.headSha, file.path, file.hasPatch);
   const rows = useMemo(() => (patch.data?.patch ? parsePatch(patch.data.patch) : []), [patch.data]);
   const stale = patch.data?.stale === true;
@@ -595,6 +600,8 @@ export function DiffPane({
       </View>
       {message ?? (
         <FlatList
+          ref={keyScroll.listRef}
+          {...keyScroll.listProps}
           data={expansion.display}
           extraData={{ comments, expansion, fileSuggestions, ask }}
           keyExtractor={rowKey}
@@ -651,6 +658,7 @@ export function AllFilesView({
   onStale,
   suggestions,
   ask,
+  scrollRef,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -665,6 +673,8 @@ export function AllFilesView({
   onStale: () => void;
   suggestions: readonly PlacedSuggestion[];
   ask: AskAgent;
+  /** Where the screen's arrow keys find this list, to scroll it without moving to another file. */
+  scrollRef?: { current: ScrollControl | null };
 }) {
   // Folding set by hand. A change of the Viewed check drops it, so the check decides again.
   const [folded, setFolded] = useState<Map<string, boolean>>(() => new Map());
@@ -682,7 +692,7 @@ export function AllFilesView({
   }, [files]);
   const isFolded = (file: PrFile) => folded.get(file.path) ?? file.viewedState === "VIEWED";
 
-  const listRef = useRef<NativeFlatList<PrFile>>(null);
+  const { listRef, listProps } = useKeyScroll<PrFile>(scrollRef);
   const filesRef = useRef(files);
   filesRef.current = files;
   // While the list scrolls to a picked file, the files passing by must not take the selection.
@@ -727,6 +737,7 @@ export function AllFilesView({
   return (
     <FlatList
       ref={listRef}
+      {...listProps}
       data={files}
       extraData={{ folded, selected, threads, suggestions, ask, adding: actions.addComment.isPending }}
       keyExtractor={(file) => file.path}
