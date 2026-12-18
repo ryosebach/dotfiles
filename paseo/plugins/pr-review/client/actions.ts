@@ -62,7 +62,11 @@ export const ACTIONS = {
 
   // Mod+Enter only inside the dialog, so Enter in a comment box never opens or sends a review.
   reviewSend: { id: "review.send", title: "レビューの送信を確定する", combo: "Mod+Enter", scope: SCOPES.submit },
-  reviewSendApprove: { id: "review.send.approve", title: "レビューを承認として送信する", combo: "Mod+Shift+Enter", scope: SCOPES.submit },
+  // Picking how a review goes is one step, sending it (Mod+Enter) another, so an approval never
+  // leaves on one slip of the keys. Alt with the letter of the choice: Comment, Approve, Request.
+  reviewKindComment: { id: "review.kind.comment", title: "送り方を「コメントだけ」にする", combo: "Alt+C", scope: SCOPES.submit },
+  reviewKindApprove: { id: "review.kind.approve", title: "送り方を「承認」にする", combo: "Alt+A", scope: SCOPES.submit },
+  reviewKindChanges: { id: "review.kind.changes", title: "送り方を「変更を依頼」にする", combo: "Alt+R", scope: SCOPES.submit },
   // Only inside the merge dialog, which shows what will be merged and how.
   mergeRun: { id: "merge.run", title: "マージを確定する", combo: "Mod+Enter", scope: SCOPES.merge },
 } satisfies Record<string, ActionSpec>;

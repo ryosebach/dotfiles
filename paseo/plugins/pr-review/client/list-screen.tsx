@@ -5,6 +5,7 @@ import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-na
 import type { PrList, PrSummary } from "../shared/contracts";
 import { ACTIONS, SCOPES } from "./actions";
 import { checksBadge, reviewBadge, timeAgo } from "./labels";
+import { prKeyOf, useLastViewed } from "./last-viewed";
 import { focusRingColor } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useHardRefresh, usePrList } from "./queries";
@@ -46,7 +47,7 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
   const prItems = useMemo(() => items.filter((item): item is Extract<Item, { type: "pr" }> => item.type === "pr"), [items]);
   const [cursor, setCursor] = useState(0);
   const listRef = useRef<NativeFlatList<Item>>(null);
-  // Only a key press scrolls the list; opening the screen leaves it at the top.
+  // Only a key press, or coming back from a pull request, scrolls the list; opening it leaves it at the top.
   const movedByKey = useRef(false);
   const padding = layout.compact ? 12 : 20;
 
@@ -63,6 +64,20 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
     [openScreen],
   );
   const refresh = useCallback(() => void refreshList().catch(() => undefined), [refreshList]);
+
+  // Back from a pull request, the cursor is on it (the one opened, or the one a stack step went
+  // to), scrolled into view. Once per pull request viewed, so J and K move freely afterwards; it
+  // waits for the list to load, and lets a pull request that is not in the list go.
+  const viewed = useLastViewed();
+  const placed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!viewed || placed.current === viewed || prItems.length === 0) return;
+    placed.current = viewed;
+    const index = prItems.findIndex((item) => prKeyOf(item.pr) === viewed);
+    if (index < 0) return;
+    movedByKey.current = true;
+    setCursor(index);
+  }, [viewed, prItems]);
 
   // Keep the cursor on a pull request when the list changes size.
   const current = prItems.length === 0 ? null : prItems[Math.min(cursor, prItems.length - 1)];

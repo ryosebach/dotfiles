@@ -1,5 +1,5 @@
 import { useActionHandler, useActionScope } from "@getpaseo/plugin/client";
-import { Modal, Shortcut, TextInput } from "@getpaseo/plugin/client/ui";
+import { Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import type { PrRef, ReviewEvent } from "../shared/contracts";
@@ -7,10 +7,10 @@ import { ACTIONS, SCOPES } from "./actions";
 import { Button, FIELD_RESET, useFieldFocus, type Theme } from "./parts";
 import type { ReviewActions } from "./queries";
 
-const EVENTS: { event: ReviewEvent; icon: string; label: string }[] = [
-  { event: "COMMENT", icon: "MessageSquare", label: "コメントだけ" },
-  { event: "APPROVE", icon: "Check", label: "承認" },
-  { event: "REQUEST_CHANGES", icon: "CircleAlert", label: "変更を依頼" },
+const EVENTS: { event: ReviewEvent; icon: string; label: string; action: string }[] = [
+  { event: "COMMENT", icon: "MessageSquare", label: "コメントだけ", action: ACTIONS.reviewKindComment.id },
+  { event: "APPROVE", icon: "Check", label: "承認", action: ACTIONS.reviewKindApprove.id },
+  { event: "REQUEST_CHANGES", icon: "CircleAlert", label: "変更を依頼", action: ACTIONS.reviewKindChanges.id },
 ];
 
 /** Publishes the review. The body unmounts when the dialog closes, so every opening starts over. */
@@ -73,19 +73,13 @@ function SubmitBody({
     if (canSend) actions.submit.mutate({ event, body, expectedComments: pending }, { onSuccess: onClose });
   };
 
-  // Cmd+Shift+Enter approves, from a comment or an approval; an approval needs no text or comments.
-  // With a change request picked it does nothing, so a slip of Shift never approves those words.
-  const canApprove = !busy && event !== "REQUEST_CHANGES";
-  const approve = () => {
-    if (!canApprove) return;
-    setEvent("APPROVE");
-    actions.submit.mutate({ event: "APPROVE", body, expectedComments: pending }, { onSuccess: onClose });
-  };
-
-  // A scope inside the dialog stays active while it is open; the review screen's keys do not.
+  // A scope inside the dialog stays active while it is open; the review screen's keys do not. Keys
+  // pick how the review goes and only Mod+Enter sends it, so no key approves at once.
   const scope = useActionScope(SCOPES.submit);
   useActionHandler(ACTIONS.reviewSend.id, send, { scope, enabled: canSend });
-  useActionHandler(ACTIONS.reviewSendApprove.id, approve, { scope, enabled: canApprove });
+  useActionHandler(ACTIONS.reviewKindComment.id, () => setEvent("COMMENT"), { scope, enabled: !busy });
+  useActionHandler(ACTIONS.reviewKindApprove.id, () => setEvent("APPROVE"), { scope, enabled: !busy });
+  useActionHandler(ACTIONS.reviewKindChanges.id, () => setEvent("REQUEST_CHANGES"), { scope, enabled: !busy });
 
   return (
     <>
@@ -125,13 +119,10 @@ function SubmitBody({
               icon={option.icon}
               label={option.label}
               active={event === option.event}
+              shortcut={option.action}
               onPress={() => setEvent(option.event)}
             />
           ))}
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Shortcut action={ACTIONS.reviewSendApprove.id} />
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>承認として送信（「変更を依頼」を選んでいるときは効かない）</Text>
         </View>
         {event === "APPROVE" ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: small }}>
