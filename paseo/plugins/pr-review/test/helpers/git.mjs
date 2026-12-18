@@ -70,6 +70,73 @@ export const OWNER = "example";
 export const REPO = "app";
 
 /**
+ * A GitHub stack of `example/<repo>`: main, then one branch per layer, each on the one below, and a
+ * clone with the GitHub remote. `layers` are `{ number, files }`, bottom first, with the files each
+ * layer writes. Each layer's head is on its branch and under refs/pull/<number>/head.
+ *
+ * - `pullRequest(number, changes)`: the layer as the fake gh serves it, from the remote as it is now.
+ *   Its files are its diff against the layer below, from where they part, as GitHub shows a stacked
+ *   pull request. `changes` are laid over it.
+ * - `push(number, files)`: one more commit on a layer, as its author would push it, leaving the
+ *   layers above as they are.
+ */
+export function stackOfPullRequests({ repo, baseFiles, layers }) {
+  const { origin, work } = newRemote();
+  commit(work, "Start the app", baseFiles);
+  git(work, "push", "--quiet", origin, "main");
+  // Each branch starts where the one below ends.
+  const branches = layers.map((layer, index) => {
+    const branch = `layer-${index + 1}`;
+    git(work, "switch", "--quiet", "--create", branch);
+    commit(work, `Layer ${index + 1}`, layer.files);
+    git(work, "push", "--quiet", origin, branch, `${branch}:refs/pull/${layer.number}/head`);
+    return branch;
+  });
+  const clone = cloneOf(origin, { owner: OWNER, repo });
+  const indexOf = (number) => layers.findIndex((layer) => layer.number === number);
+  const head = (number) => git(origin, "rev-parse", `refs/pull/${number}/head`).trim();
+  return {
+    owner: OWNER,
+    repo,
+    origin,
+    work,
+    clone,
+    numbers: layers.map((layer) => layer.number),
+    branchOf: (number) => branches[indexOf(number)],
+    ref: (number) => ({ owner: OWNER, repo, number }),
+    head,
+    pullRequest(number, changes = {}) {
+      const index = indexOf(number);
+      const baseRef = index === 0 ? "main" : branches[index - 1];
+      const headSha = head(number);
+      const from = git(work, "merge-base", git(origin, "rev-parse", `refs/heads/${baseRef}`).trim(), headSha).trim();
+      return {
+        owner: OWNER,
+        repo,
+        number,
+        title: `Layer ${index + 1}`,
+        body: `Layer ${index + 1} of the stack.\n<!-- template: say why -->`,
+        author: "dev",
+        url: `https://github.com/${OWNER}/${repo}/pull/${number}`,
+        baseRef,
+        headRef: branches[index],
+        headSha,
+        files: restFiles(work, from, headSha),
+        stack: { number: 1, position: index + 1 },
+        ...changes,
+      };
+    },
+    push(number, files) {
+      const branch = branches[indexOf(number)];
+      git(work, "switch", "--quiet", branch);
+      const sha = commit(work, `More on ${branch}`, files);
+      git(work, "push", "--quiet", origin, branch, `${branch}:refs/pull/${number}/head`);
+      return sha;
+    },
+  };
+}
+
+/**
  * Pull request #8 of example/app, which a pre-review looked at once and which has moved on since:
  *
  * - main: the app, with the repository's own Claude config (`.claude/settings.json`), which the

@@ -13,18 +13,23 @@ import {
   effortLabel,
   prIdentitySchema,
   prereviewResultSchema,
+  stackLayerSchema,
+  stackResultKey,
   type PrDetail,
   type PrIdentity,
   type PrRef,
   type PrereviewResult,
   type PrereviewStatus,
+  type StackLayer,
   type StoredReview,
   type Suggestion,
 } from "../shared/contracts";
 import { commentTarget, parsePatch, type DiffRow } from "../shared/diff";
+import { stackRunLayers } from "../shared/stack-run";
 import { findClone, type Clone } from "./clones";
-import { filePatch, prDetail } from "./github";
+import { filePatch, prDetail, prHead } from "./github";
 import { prOverview } from "./overview";
+import { prStack } from "./stack";
 import { readReviews, saveReview } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -34,20 +39,63 @@ type Paseo = PluginHandlerContext["paseo"];
  * agent's draft comments back to it, so the agent needs no shell and no GitHub access of its own.
  */
 
+/** What a stack pre-review pins beside its own pull request, the top one: its layers, bottom first. */
+const pinnedStackSchema = z.object({ stack: z.object({ layers: z.array(stackLayerSchema).min(2) }) });
+
+/** A pinned pull request with the stack layers pinned beside it, or null when the value has none that parse. */
+function pinsOf(value: unknown): { pr: PrIdentity; layers: StackLayer[] | null } | null {
+  const pr = prIdentitySchema.safeParse(value);
+  if (!pr.success) return null;
+  const stack = pinnedStackSchema.safeParse(value);
+  // A stack that does not parse makes the whole record unreadable, rather than one pull request.
+  const hasStack = typeof value === "object" && value !== null && (value as { stack?: unknown }).stack != null;
+  if (hasStack && !stack.success) return null;
+  return { pr: pr.data, layers: stack.success ? stack.data.stack.layers : null };
+}
+
+/** The pull request a tool call is about, and whether the run reviews the layers of a stack. */
+type Target = { pr: PrIdentity; stack: boolean };
+
 /**
  * The pull request a pre-review agent works on, from its workspace, or from the agent itself. The
  * workspace comes first and is read fresh: a run that goes on to a new head commit records it there.
+ * A stack pre-review pins several, each at its own head commit: a call names one with `number`, and
+ * any other number is refused.
  */
-async function prOf(context: AgentToolContext): Promise<PrIdentity> {
+async function prOf(context: AgentToolContext, number?: number): Promise<Target> {
+  let found: ReturnType<typeof pinsOf> = null;
   if (context.agent.workspaceId) {
     const workspace = context.paseo.workspaces.ref(context.agent.workspaceId);
     await workspace.refresh().catch(() => null);
-    const fromWorkspace = prIdentitySchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
-    if (fromWorkspace.success) return fromWorkspace.data;
+    found = pinsOf(workspace.metadata?.[PRE_REVIEW.pr]);
   }
-  const fromAgent = prIdentitySchema.safeParse(context.agent.metadata[PRE_REVIEW.pr]);
-  if (fromAgent.success) return fromAgent.data;
-  throw new Error("このエージェントには、レビューする PR が設定されていません。");
+  found ??= pinsOf(context.agent.metadata[PRE_REVIEW.pr]);
+  if (!found) throw new Error("このエージェントには、レビューする PR が設定されていません。");
+  const { pr, layers } = found;
+  if (!layers) {
+    if (number !== undefined && number !== pr.number) throw new Error(`この事前レビューは #${pr.number} のものです。pr は指定しないでください。`);
+    return { pr, stack: false };
+  }
+  const names = layers.map((layer) => `#${layer.number}`).join("、");
+  if (number === undefined) throw new Error(`Stack の事前レビューです。pr に、PR の番号（${names}）を指定してください。`);
+  const layer = layers.find((entry) => entry.number === number);
+  if (!layer) throw new Error(`#${number} は、この事前レビューの対象ではありません。対象は ${names} です。`);
+  return { pr: { owner: pr.owner, repo: pr.repo, number: layer.number, headSha: layer.headSha }, stack: true };
+}
+
+/** The layer a tool call is about, in a stack pre-review. */
+const prInput = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe("In a pre-review of a stack, the number of the pull request the call is about. Leave out when reviewing one pull request.");
+
+/** A tool's answer when the pull request has moved on from the commit under review. */
+function moved({ pr, stack }: Target): string {
+  return stack
+    ? `#${pr.number} に新しいコミットが push されたため、この PR はここではレビューできません。ほかの PR は続けてください。`
+    : "PR に新しいコミットが push されました。レビューを始め直す必要があります。";
 }
 
 const refOf = (pr: PrIdentity) => ({ owner: pr.owner, repo: pr.repo, number: pr.number });
@@ -65,8 +113,19 @@ const runSchema = prIdentitySchema.extend({
   createdBranch: z.string().nullable().default(null),
   /** review: drafting a review. ask: answering questions about the pull request. */
   kind: z.enum(["review", "ask"]).default("review"),
+  /**
+   * The layers of a stack one agent reviews, bottom first, each pinned at its head commit. The run's
+   * own pull request and head commit are those of the top layer, which the worktree checks out.
+   */
+  stack: z.object({ layers: z.array(stackLayerSchema).min(2) }).nullable().default(null),
 });
 type Run = z.infer<typeof runSchema>;
+
+/** The pull requests a run covers: its own, and the other layers of a stack pre-review. */
+const membersOf = (run: Run) => [...new Set([run.number, ...(run.stack?.layers.map((layer) => layer.number) ?? [])])];
+
+/** The head commit a run pinned for one of its pull requests. */
+const pinnedHead = (run: Run, number: number) => run.stack?.layers.find((layer) => layer.number === number)?.headSha ?? run.headSha;
 
 /** One line per diff row, with the old and new line numbers that review comments use. */
 function numbered(rows: DiffRow[]): string {
@@ -94,13 +153,15 @@ const failure = (text: string) => ({ text, isError: true });
 const filesTool = defineAgentTool({
   name: "pr_review_files",
   title: "PR の変更ファイル",
-  description: "Lists the files the pull request under review changes, with how each changed and how many lines.",
-  input: z.object({}),
-  async execute(_input, context) {
+  description:
+    "Lists the files the pull request under review changes, with how each changed and how many lines. In a pre-review of a stack, pass pr: each pull request's files are what it changes on top of the one below it.",
+  input: z.object({ pr: prInput }),
+  async execute(input, context) {
     try {
-      const pr = await prOf(context);
+      const target = await prOf(context, input.pr);
+      const { pr } = target;
       const detail = await prDetail(refOf(pr), false);
-      if (detail.headSha !== pr.headSha) return failure("PR に新しいコミットが push されました。レビューを始め直す必要があります。");
+      if (detail.headSha !== pr.headSha) return failure(moved(target));
       const lines = (detail.files ?? []).map(
         (file) => `${file.status}\t${file.path}\t+${file.additions} -${file.deletions}${file.hasPatch ? "" : "\t(no diff: binary or too large)"}`,
       );
@@ -115,13 +176,14 @@ const diffTool = defineAgentTool({
   name: "pr_review_diff",
   title: "ファイルの差分",
   description:
-    "Shows the diff of one file of the pull request. Each line starts with its old and new line number. Comment on a new line (+ or unchanged) with side RIGHT and its new number, and on a removed line (-) with side LEFT and its old number.",
-  input: z.object({ path: z.string().min(1).describe("A path from pr_review_files.") }),
-  async execute({ path }, context) {
+    "Shows the diff of one file of the pull request. Each line starts with its old and new line number. Comment on a new line (+ or unchanged) with side RIGHT and its new number, and on a removed line (-) with side LEFT and its old number. In a pre-review of a stack, pass pr: the diff is against the pull request below it.",
+  input: z.object({ pr: prInput, path: z.string().min(1).describe("A path from pr_review_files.") }),
+  async execute({ pr: number, path }, context) {
     try {
-      const pr = await prOf(context);
+      const target = await prOf(context, number);
+      const { pr } = target;
       const { patch, stale } = await filePatch(refOf(pr), pr.headSha, path);
-      if (stale) return failure("PR に新しいコミットが push されました。レビューを始め直す必要があります。");
+      if (stale) return failure(moved(target));
       if (patch === null) return failure(`${path} の差分はありません（バイナリか大きすぎるファイル、またはこの PR が変えていないファイルです）。`);
       return { text: numbered(parsePatch(patch)) };
     } catch (error) {
@@ -162,19 +224,23 @@ const submitTool = defineAgentTool({
   name: "pr_review_submit",
   title: "事前レビューを渡す",
   description:
-    "Hands your review to the user: a summary and draft comments on lines of the diff. Nothing reaches GitHub; the user reads each draft and decides. Call it once at the end. A later call replaces the earlier one.",
-  input: submissionSchema,
+    "Hands your review to the user: a summary and draft comments on lines of the diff. Nothing reaches GitHub; the user reads each draft and decides. Call it once at the end. A later call replaces the earlier one. In a pre-review of a stack, pass pr and call it once for each pull request, with the review of that one only.",
+  input: submissionSchema.extend({ pr: prInput }),
   async execute(input, context) {
     try {
-      const pr = await prOf(context);
+      const target = await prOf(context, input.pr);
+      const { pr } = target;
       if (!context.agent.workspaceId) return failure("このエージェントはワークスペースの外にいます。");
+      // The diffs come from a cache that knows only the commit pinned, so a moved layer of a stack is
+      // asked of GitHub here: a review must not reach the user for a commit nobody looks at any more.
+      if (target.stack && (await prHead(refOf(pr))) !== pr.headSha) return failure(moved(target));
       const problems: string[] = [];
       const suggestions: Suggestion[] = [];
       const linesByPath = new Map<string, Map<string, number> | null>();
       for (const [index, item] of input.suggestions.entries()) {
         if (!linesByPath.has(item.path)) {
           const { patch, stale } = await filePatch(refOf(pr), pr.headSha, item.path);
-          if (stale) return failure("PR に新しいコミットが push されました。レビューを始め直す必要があります。");
+          if (stale) return failure(moved(target));
           linesByPath.set(item.path, patch === null ? null : commentableLines(patch));
         }
         const lines = linesByPath.get(item.path) ?? null;
@@ -190,7 +256,8 @@ const submitTool = defineAgentTool({
       }
       const result: PrereviewResult = { headSha: pr.headSha, summary: input.summary, suggestions, submittedAt: new Date().toISOString() };
       const workspace = context.paseo.workspaces.ref(context.agent.workspaceId);
-      await workspace.setMetadata({ [PRE_REVIEW.result]: result });
+      // Each layer of a stack has its own, beside the others.
+      await workspace.setMetadata({ [target.stack ? stackResultKey(pr.number) : PRE_REVIEW.result]: result });
       // Kept apart from the workspace too, so the review can still be read once it is archived.
       await workspace.refresh().catch(() => null);
       const run = runSchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
@@ -201,7 +268,7 @@ const submitTool = defineAgentTool({
         effort: run.success ? run.data.effort : null,
         startedAt: run.success ? run.data.startedAt : result.submittedAt,
       });
-      return { text: `ユーザーに渡しました（案 ${suggestions.length} 件）。` };
+      return { text: `${target.stack ? `#${pr.number} のレビューを` : ""}ユーザーに渡しました（案 ${suggestions.length} 件）。` };
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error));
     }
@@ -599,6 +666,52 @@ function prompt(ref: PrRef, detail: PrDetail, body: string, question: string | n
   ].join("\n");
 }
 
+/** Each layer's description is cut shorter than one pull request's, as there are several. */
+const MAX_LAYER_DESCRIPTION = 3000;
+
+/** A description without its template comments, cut to `max` characters. */
+function described(body: string, max: number): string {
+  const description = body.replace(/<!--[\s\S]*?-->/g, "").trim();
+  return description.length > max ? `${description.slice(0, max)}\n…` : description;
+}
+
+type PromptLayer = { number: number; detail: PrDetail; body: string };
+
+/** What the agent of a stack pre-review is told: the layers, bottom first, and to hand back one review each. */
+function stackPrompt(ref: PrRef, layers: PromptLayer[]): string {
+  const top = layers[layers.length - 1];
+  return [
+    `You are preparing code reviews of ${layers.length} pull requests of ${ref.owner}/${ref.repo} for the user, who will read your draft comments and decide which ones to post. They form a stack: each builds on the one below it, and its diff is what it changes on top of that one. Review each as a careful senior reviewer of this codebase.`,
+    "",
+    "The pull requests, bottom first:",
+    ...layers.flatMap((layer, index) => [
+      "",
+      `${index + 1}. #${layer.number} "${layer.detail.title}" by ${layer.detail.author ?? "unknown"}, ${layer.detail.baseRef} <- ${layer.detail.headRef}`,
+      "Description:",
+      "<<<",
+      described(layer.body, MAX_LAYER_DESCRIPTION) || "(no description)",
+      ">>>",
+    ]),
+    "",
+    `The working directory is a checkout of the top one, #${top.number}, so it has the changes of all of them. Read any file with Read, Grep and Glob to understand the changes in context. There is no shell. A file you read is as the top one leaves it: a pull request above may have changed it again.`,
+    `Each tool takes pr, the number of the pull request the call is about: one of ${layers.map((layer) => `#${layer.number}`).join(", ")}.`,
+    "- pr_review_files lists the files one pull request changes.",
+    "- pr_review_diff shows the diff of one file of one pull request, against the one below it, with old and new line numbers.",
+    "- pr_review_submit hands the summary and draft comments of one pull request to the user. Call it once for each pull request.",
+    "",
+    "Rules:",
+    "- Your only output is pr_review_submit, once for each pull request. You cannot post to GitHub, run commands or change files.",
+    "- Write every summary and comment in Japanese.",
+    "- Go bottom first. Hand over each pull request's review as soon as you are done with it, before you go on to the next one.",
+    "- Each review is about its own pull request. Comment only on lines that pr_review_diff shows for that pull request: side RIGHT with the new line number for added or unchanged lines, side LEFT with the old line number for removed lines. Take line numbers from pr_review_diff only, never from Read. A range must stay within one hunk.",
+    "- Put each problem in the review of the pull request that brings it in. If a pull request above fixes it, mention that in the comment.",
+    "- Look for what matters: bugs, edge cases, security and data risks, missing tests, confusing code, and mismatches with the description. Prefer a few specific comments over many vague ones. Mark style-only points as nit, and questions to the author as question.",
+    "- Each comment must stand on its own: what you see, why it matters, and a concrete suggestion.",
+    "- If a pull request looks good, submit no comments for it and say so in its summary.",
+    "- If a tool refuses one pull request, for example because new commits were pushed to it, leave that one and go on with the others.",
+  ].join("\n");
+}
+
 const git = async (path: string, args: string[], timeout = 20_000) => (await execCommand("git", ["-C", path, ...args], { timeout })).stdout;
 
 async function localBranches(path: string): Promise<Set<string>> {
@@ -613,14 +726,32 @@ type Found = { workspaceId: string; run: Run; metadata: Record<string, unknown> 
  * while a start is still checking out does not start a second agent.
  */
 const queues = new Map<string, Promise<unknown>>();
+const queueKey = (ref: PrRef) => `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
 
 function oneAtATime<T>(ref: PrRef, work: () => Promise<T>): Promise<T> {
-  const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
+  const key = queueKey(ref);
   const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
   const settled = next.catch(() => undefined);
   queues.set(key, settled);
   void settled.then(() => {
     if (queues.get(key) === settled) queues.delete(key);
+  });
+  return next;
+}
+
+/**
+ * One queue for several pull requests at once: the work waits for what each of them has queued, and
+ * whatever comes next for any of them waits for the work. A stack pre-review starts and is archived
+ * this way, so no start, question or archive of one of its layers runs in between. Work only ever
+ * waits for work queued before it, so two of these cannot wait for each other.
+ */
+function allAtATime<T>(refs: PrRef[], work: () => Promise<T>): Promise<T> {
+  const keys = [...new Set(refs.map(queueKey))];
+  const next = Promise.all(keys.map((key) => (queues.get(key) ?? Promise.resolve()).catch(() => undefined))).then(work);
+  const settled = next.catch(() => undefined);
+  for (const key of keys) queues.set(key, settled);
+  void settled.then(() => {
+    for (const key of keys) if (queues.get(key) === settled) queues.delete(key);
   });
   return next;
 }
@@ -638,7 +769,10 @@ async function projectWorkspaces(paseo: Paseo, projectId: string) {
   return all;
 }
 
-/** The newest pre-review workspace of the pull request in its clone's project, if any. */
+/**
+ * The newest pre-review workspace of the pull request in its clone's project, if any: its own, or
+ * that of a stack pre-review it is a layer of.
+ */
 async function findRun(paseo: Paseo, ref: PrRef, projectId: string): Promise<Found | null> {
   const entries = await projectWorkspaces(paseo, projectId);
   let found: Found | null = null;
@@ -646,7 +780,7 @@ async function findRun(paseo: Paseo, ref: PrRef, projectId: string): Promise<Fou
     const parsed = runSchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
     if (!parsed.success) continue;
     const run = parsed.data;
-    if (run.owner.toLowerCase() !== ref.owner.toLowerCase() || run.repo.toLowerCase() !== ref.repo.toLowerCase() || run.number !== ref.number) continue;
+    if (run.owner.toLowerCase() !== ref.owner.toLowerCase() || run.repo.toLowerCase() !== ref.repo.toLowerCase() || !membersOf(run).includes(ref.number)) continue;
     if (!found || run.startedAt > found.run.startedAt) found = { workspaceId: workspace.id, run, metadata: workspace.metadata ?? {} };
   }
   return found;
@@ -666,7 +800,10 @@ export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<Prerevi
   } catch {
     agentStatus = null;
   }
-  const result = prereviewResultSchema.safeParse(found.metadata[PRE_REVIEW.result]);
+  // A layer of a stack pre-review shows its own head commit and its own review, beside the others'.
+  const { stack } = found.run;
+  const resultOf = (number: number | null) => prereviewResultSchema.safeParse(found.metadata[number === null ? PRE_REVIEW.result : stackResultKey(number)]);
+  const result = resultOf(stack ? ref.number : null);
   return {
     cloned: true,
     run: {
@@ -674,11 +811,14 @@ export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<Prerevi
       kind: found.run.kind,
       agentId: found.run.agentId,
       agentStatus,
-      headSha: found.run.headSha,
+      headSha: pinnedHead(found.run, ref.number),
       provider: found.run.provider,
       effort: found.run.effort,
       startedAt: found.run.startedAt,
       result: result.success ? result.data : null,
+      ...(stack
+        ? { stack: { layers: stack.layers.map((layer) => ({ ...layer, reviewed: resultOf(layer.number).success })), checkedOut: found.run.number } }
+        : {}),
     },
     history,
   };
@@ -711,12 +851,15 @@ function checkEffort(provider: string, effort: string | null): void {
 
 type Checked = { clone: Clone; detail: PrDetail };
 
-/** What every start checks before it touches anything: the clone, the head commit, and the files. */
-async function preflight(paseo: Paseo, ref: PrRef, headSha: string): Promise<Checked> {
+/**
+ * What every start checks before it touches anything: the clone, the head commit, and the files.
+ * A null head commit takes the one GitHub has now, for the layers of a stack the user is not on.
+ */
+async function preflight(paseo: Paseo, ref: PrRef, headSha: string | null): Promise<Checked> {
   const clone = await findClone(paseo, ref.owner, ref.repo);
   if (!clone) throw new Error("このリポジトリは、Paseo のプロジェクトとして手元に clone されていません。");
   const detail = await prDetail(ref, true);
-  if (detail.headSha !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
+  if (headSha !== null && detail.headSha !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
   if (detail.filesTruncated) throw new Error("この PR は変更ファイルが多すぎて中身を確かめきれないため、事前レビューのエージェントは起動しません。");
   const claudeConfig = touchesClaudeConfig((detail.files ?? []).flatMap((file) => [file.path, ...(file.previousPath ? [file.previousPath] : [])]));
   if (claudeConfig.length > 0) {
@@ -742,13 +885,19 @@ async function changedSince(directory: string, from: string, detail: PrDetail): 
   return (detail.files ?? []).map((file) => file.path).filter((path) => changed.has(path));
 }
 
+/**
+ * What a stack pre-review brings to a start, which checks out its top layer: all its layers, pinned,
+ * its title and prompt, and a check of the checkout before the agent starts.
+ */
+type StackStart = { layers: StackLayer[]; title: string; prompt: string; verify: (directory: string) => Promise<void> };
+
 async function start(
   paseo: Paseo,
   ref: PrRef,
   headSha: string,
   provider: string,
   question: string | null,
-  options: { previous?: StoredReview | null; checked?: Checked; effort?: string | null } = {},
+  options: { previous?: StoredReview | null; checked?: Checked; effort?: string | null; stack?: StackStart } = {},
 ): Promise<{ workspaceId: string; agentId: string }> {
   // A thinking option for the agent; none leaves the provider's default, as before it could be chosen.
   const effort = options.effort ?? null;
@@ -760,7 +909,10 @@ async function start(
   const branchesBefore = await localBranches(clone.path);
   const agentId = randomUUID();
   const identity: PrIdentity = { owner: ref.owner, repo: ref.repo, number: ref.number, headSha };
-  const title = question ? `#${ref.number} についての質問` : `#${ref.number} の事前レビュー`;
+  // The layers of a stack go wherever its top one is pinned, on the workspace and on the agent, so
+  // the tools know them even when the workspace cannot be read.
+  const pinned = options.stack ? { ...identity, stack: { layers: options.stack.layers } } : identity;
+  const title = options.stack?.title ?? (question ? `#${ref.number} についての質問` : `#${ref.number} の事前レビュー`);
   const kind = question ? "ask" : "review";
   const startedAt = new Date().toISOString();
   // The same request as `paseo workspace create --mode checkout-pr`; the forge comes from the clone.
@@ -775,7 +927,7 @@ async function start(
       worktreeSlug: worktreeSlug(ref.number),
     },
     title,
-    metadata: { [PRE_REVIEW.pr]: { ...identity, agentId, provider, effort, startedAt, kind } },
+    metadata: { [PRE_REVIEW.pr]: { ...pinned, agentId, provider, effort, startedAt, kind } },
   });
   let directory: string | null = null;
   let createdBranch: string | null = null;
@@ -789,13 +941,14 @@ async function start(
     if (!isPrereviewWorktree(directory)) {
       throw new Error("事前レビューのワークツリーに決まった名前を付けられなかったため、PR の paseo.json のコマンドを止められません。事前レビューは始めません。");
     }
-    await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...identity, agentId, provider, effort, startedAt, directory, createdBranch, kind } });
+    await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...pinned, agentId, provider, effort, startedAt, directory, createdBranch, kind } });
     await waitForCheckout(directory, headSha);
     const config = await claudeConfigInCheckout(directory);
     if (config === null) throw new Error("既定のブランチと比べられないため、事前レビューのエージェントは起動しません。");
     if (config.length > 0) {
       throw new Error(`この PR のチェックアウトは Claude Code の設定（${config.slice(0, 3).join("、")}）を変えているため、事前レビューのエージェントは起動しません。`);
     }
+    if (options.stack) await options.stack.verify(directory);
     const earlier = previous ? { review: previous, changed: await changedSince(directory, previous.headSha, detail).catch(() => null) } : null;
     await lockDown(directory);
     locked = true;
@@ -804,10 +957,10 @@ async function start(
       // Plan mode would be one more lock, but in it the agent takes handing its review over for a
       // change and holds it back. The settings file and the policy are the locks that hold.
       config: { provider, modeId: "default", toolPolicy: TOOL_POLICY, ...(effort ? { thinkingOptionId: effort } : {}) },
-      prompt: prompt(ref, detail, body, question, earlier),
+      prompt: options.stack?.prompt ?? prompt(ref, detail, body, question, earlier),
       title,
       labels: { [PRE_REVIEW.label]: PRE_REVIEW.role },
-      metadata: { [PRE_REVIEW.pr]: identity },
+      metadata: { [PRE_REVIEW.pr]: pinned },
     });
   } catch (error) {
     // Leave no worktree, and no branch made for it, behind without its agent. An agent that came up
@@ -829,11 +982,118 @@ async function start(
 }
 
 /**
- * Archives the pre-review workspace, which removes its worktree and agent, and the local branch
- * Paseo made for it. The results stay in the plugin's store.
+ * Starts one pre-review for several layers of the pull request's stack: the group `stackRunLayers`
+ * puts it in, which must be the `numbers` the user was shown. One agent reviews them all in a
+ * checkout of the top one, which has the others in it, and hands back a review for each. The start
+ * holds the queue of every layer, so nothing else starts on any of them meanwhile. The agent thinks
+ * with the effort given, as one of a single pull request does.
  */
-export function archivePrereview(paseo: Paseo, ref: PrRef): Promise<void> {
-  return oneAtATime(ref, () => archive(paseo, ref));
+export function startStackPrereview(
+  paseo: Paseo,
+  ref: PrRef,
+  headSha: string,
+  provider: string,
+  numbers: number[],
+  effort: string | null = null,
+): Promise<{ workspaceId: string; agentId: string; numbers: number[] }> {
+  const layers = [...new Set([ref.number, ...numbers])].map((number) => ({ owner: ref.owner, repo: ref.repo, number }));
+  return allAtATime(layers, () => startStack(paseo, ref, headSha, provider, numbers, effort));
+}
+
+async function startStack(
+  paseo: Paseo,
+  ref: PrRef,
+  headSha: string,
+  provider: string,
+  numbers: number[],
+  effort: string | null,
+): Promise<{ workspaceId: string; agentId: string; numbers: number[] }> {
+  // Before the stack is read or any layer checked; start() checks it again.
+  checkEffort(provider, effort);
+  const { stack, position } = await prStack(ref);
+  if (!stack || position === null) throw new Error("この PR は Stack に入っていません。");
+  const plan = stackRunLayers(stack, position);
+  if (plan.layers === null) throw new Error(plan.reason);
+  const planned = plan.layers;
+  const picked = planned.map((layer) => layer.number);
+  if (picked.join(",") !== numbers.join(",")) throw new Error("Stack の層が変わりました。読み込み直してから、もう一度押してください。");
+  // Every layer gets the checks of a start. The one on screen must still be at the commit the user
+  // sees; the others are pinned at the commit GitHub has for them now.
+  const checked: (Checked & { ref: PrRef })[] = [];
+  for (const number of picked) {
+    const layerRef = { owner: ref.owner, repo: ref.repo, number };
+    checked.push({ ref: layerRef, ...(await preflight(paseo, layerRef, number === ref.number ? headSha : null)) });
+  }
+  const { clone } = checked[0];
+  for (const { ref: layerRef } of checked) {
+    if (await findRun(paseo, layerRef, clone.projectId)) {
+      throw new Error(`#${layerRef.number} の事前レビューがすでにあります。まとめてレビューするときは、先に片付けてください。`);
+    }
+  }
+  const layers: StackLayer[] = checked.map(({ ref: layerRef, detail }, index) => ({
+    number: layerRef.number,
+    headSha: detail.headSha,
+    position: planned[index].position,
+    title: detail.title,
+  }));
+  const bodies = await Promise.all(checked.map(({ ref: layerRef }) => prOverview(layerRef).then((overview) => overview.body, () => "")));
+  const top = checked[checked.length - 1];
+  const started = await start(paseo, top.ref, top.detail.headSha, provider, null, {
+    checked: top,
+    effort,
+    stack: {
+      layers,
+      title: `Stack の事前レビュー（${layers.map((layer) => `#${layer.number}`).join("、")}）`,
+      prompt: stackPrompt(ref, checked.map(({ ref: layerRef, detail }, index) => ({ number: layerRef.number, detail, body: bodies[index] }))),
+      verify: (directory) => checkStack(directory, ref, layers),
+    },
+  });
+  return { ...started, numbers: picked };
+}
+
+/**
+ * Each layer's pinned head commit must be in the one above it. Then the diff GitHub shows of each
+ * layer is the one between pinned commits, and the checkout of the top one holds every layer as
+ * pinned. A lower layer changed after the ones above were stacked on it breaks this until they are
+ * stacked again.
+ */
+async function checkStack(directory: string, ref: PrRef, layers: StackLayer[]): Promise<void> {
+  const lower = layers.slice(0, -1);
+  for (const layer of lower) await fetchCommit(directory, { ...ref, number: layer.number }, layer.headSha);
+  for (const [index, layer] of lower.entries()) {
+    const above = layers[index + 1];
+    const contained = await git(directory, ["merge-base", "--is-ancestor", layer.headSha, above.headSha]).then(
+      () => true,
+      () => false,
+    );
+    if (!contained) {
+      throw new Error(`#${above.number} が #${layer.number} の最新のコミットの上に積まれていないため、まとめてレビューしません。下の層を直したあと、上の層を積み直していないと起きます。`);
+    }
+  }
+}
+
+/**
+ * Archives the pre-review workspace, which removes its worktree and agent, and the local branch
+ * Paseo made for it. The results stay in the plugin's store. A stack pre-review goes from any of its
+ * layers, holding the queue of all of them; they are read before the queue is taken and again
+ * inside it, in case another pre-review took its place meanwhile.
+ */
+export async function archivePrereview(paseo: Paseo, ref: PrRef): Promise<void> {
+  const members = await runMembers(paseo, ref);
+  return allAtATime(members, async () => {
+    const now = await runMembers(paseo, ref);
+    if (now.some((member) => !members.some((held) => held.number === member.number))) {
+      throw new Error("事前レビューが入れ替わりました。読み込み直してから、もう一度押してください。");
+    }
+    await archive(paseo, ref);
+  });
+}
+
+/** The pull request, and the other layers of the stack pre-review it is in, if any. */
+async function runMembers(paseo: Paseo, ref: PrRef): Promise<PrRef[]> {
+  const clone = await findClone(paseo, ref.owner, ref.repo);
+  const found = clone ? await findRun(paseo, ref, clone.projectId) : null;
+  return [...new Set([ref.number, ...(found ? membersOf(found.run) : [])])].map((number) => ({ owner: ref.owner, repo: ref.repo, number }));
 }
 
 async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
@@ -856,6 +1116,8 @@ async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
   if (run.createdBranch) await dropCreatedBranch(clone.path, run.createdBranch, run.headSha);
 }
 
+const STACK_RESTART = "Stack の事前レビューは、新しいコミットに続けて進められません。片付けてから、始め直してください。";
+
 /**
  * Sends the user's question to the pull request's pre-review agent. A question that arrives while
  * the agent works waits for its turn. Without an agent, one starts with the question.
@@ -874,10 +1136,16 @@ export function askPrereview(
     const found = await findRun(paseo, ref, clone.projectId);
     if (found) {
       // The question quotes the diff on screen; an agent on an older checkout would answer about other code.
-      if (found.run.headSha !== headSha) {
-        throw new Error("事前レビューのエージェントは、前のコミットを見ています。事前レビューの欄の「新しいコミットをレビューし直す」を押してから、もう一度聞いてください。");
+      if (pinnedHead(found.run, ref.number) !== headSha) {
+        throw new Error(
+          found.run.stack
+            ? STACK_RESTART
+            : "事前レビューのエージェントは、前のコミットを見ています。事前レビューの欄の「新しいコミットをレビューし直す」を押してから、もう一度聞いてください。",
+        );
       }
-      await paseo.agents.ref(found.run.agentId).send(text, { activeTurnBehavior: "queue" });
+      // The agent of a stack pre-review is told which of its pull requests the lines are from.
+      const message = found.run.stack ? `This question is about #${ref.number}, one of the pull requests you review.\n\n${text}` : text;
+      await paseo.agents.ref(found.run.agentId).send(message, { activeTurnBehavior: "queue" });
       return { agentId: found.run.agentId, started: false };
     }
     const started = await start(paseo, ref, headSha, provider, text, { effort });
@@ -903,6 +1171,9 @@ export function rereviewPrereview(
     checkEffort(provider, effort);
     const checked = await preflight(paseo, ref, headSha);
     const found = await findRun(paseo, ref, checked.clone.projectId);
+    // A stack pre-review does not go on to new commits: its checkout and pins are for all its layers,
+    // and this holds the queue of one of them. It is archived and started again instead.
+    if (found?.run.stack) throw new Error(STACK_RESTART);
     if (found && found.run.headSha === headSha) throw new Error("事前レビューは、すでに最新のコミットを見ています。");
     const previous = newestReview(found, await readReviews(ref));
     if (found) {

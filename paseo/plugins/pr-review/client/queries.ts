@@ -18,6 +18,7 @@ import {
   prereviewArchiveRpc,
   prereviewAskRpc,
   prereviewRereviewRpc,
+  prereviewStackStartRpc,
   prereviewStartRpc,
   prereviewStatusRpc,
   setViewedRpc,
@@ -291,10 +292,13 @@ export function usePrereviewActions(ref: PrRef) {
   const client = useQueryClient();
   const toast = useToast();
   const startCall = useRpc(prereviewStartRpc);
+  const startStackCall = useRpc(prereviewStackStartRpc);
   const archiveCall = useRpc(prereviewArchiveRpc);
   const askCall = useRpc(prereviewAskRpc);
   const rereviewCall = useRpc(prereviewRereviewRpc);
   const refresh = () => client.invalidateQueries({ queryKey: prereviewKey(ref) });
+  // A stack pre-review shows in the pane of each of its layers, which may be loaded already.
+  const refreshLayers = () => client.invalidateQueries({ queryKey: ["prereview", ref.owner, ref.repo] });
   const start = useMutation({
     mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort }) => startCall({ ...ref, ...input }),
     onSuccess: () => {
@@ -306,12 +310,25 @@ export function usePrereviewActions(ref: PrRef) {
       void refresh();
     },
   });
-  const archive = useMutation({
-    mutationFn: () => archiveCall(ref),
-    onSuccess: () => void refresh(),
+  const startStack = useMutation({
+    mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort; numbers: number[] }) => startStackCall({ ...ref, ...input }),
+    onSuccess: () => {
+      toast.show("Stack の事前レビューを始めました", { variant: "success" });
+      void refreshLayers();
+    },
     onError: (error) => {
       toast.error(errorText(error));
-      void refresh();
+      void refreshLayers();
+      // The layers may have changed on GitHub; the pane works them out again from a fresh stack.
+      void client.invalidateQueries({ queryKey: stackKey(ref) });
+    },
+  });
+  const archive = useMutation({
+    mutationFn: () => archiveCall(ref),
+    onSuccess: () => void refreshLayers(),
+    onError: (error) => {
+      toast.error(errorText(error));
+      void refreshLayers();
     },
   });
   const ask = useMutation({
@@ -335,5 +352,5 @@ export function usePrereviewActions(ref: PrRef) {
       void refresh();
     },
   });
-  return { start, archive, ask, rereview };
+  return { start, startStack, archive, ask, rereview };
 }

@@ -9,7 +9,9 @@ const STATE = process.env.PR_REVIEW_TEST_GITHUB;
 /**
  * Serves a pull request, or replaces the one with the same number. Its shape: owner, repo, number,
  * title, body, author, url, baseRef, headRef, headSha, and files as GitHub's REST API lists them
- * (filename, status, additions, deletions, patch, previous_filename).
+ * (filename, status, additions, deletions, patch, previous_filename). A pull request in a stack also
+ * has `stack: { number, position }`, and `state` when it is not OPEN (MERGED or CLOSED); the stack
+ * query is answered from the pull requests served with the same stack number.
  */
 export function servePullRequest(pr) {
   const pulls = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
@@ -17,7 +19,18 @@ export function servePullRequest(pr) {
   writeFileSync(STATE, JSON.stringify(pulls));
 }
 
-/** Every call so far: `{ kind, pr }`, kind being detail, head, overview, files or unexpected. */
+/** The pull request served as `ref` (owner, repo, number), or null. */
+export function servedPullRequest(ref) {
+  const pulls = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
+  return pulls[`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()] ?? null;
+}
+
+/** Serves every layer of a stack (git.mjs), with what `changes` has for a layer's number laid over it. */
+export function serveStack(stack, changes = {}) {
+  for (const number of stack.numbers) servePullRequest(stack.pullRequest(number, changes[number]));
+}
+
+/** Every call so far: `{ kind, pr }`, kind being detail, head, overview, stack, files or unexpected. */
 export function ghCalls() {
   const file = `${STATE}.calls`;
   if (!existsSync(file)) return [];

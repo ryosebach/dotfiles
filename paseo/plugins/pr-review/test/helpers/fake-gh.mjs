@@ -1,8 +1,8 @@
 /**
  * Stands in for the GitHub CLI in the tests; setup.mjs puts it first on PATH. It answers the reads a
- * pre-review makes (server/github.ts and server/overview.ts) from the pull requests the tests serve
- * (github.mjs), and fails any other call. Every call is logged, so the tests can check that none
- * failed unseen: the plugin swallows some failures, such as a missing overview.
+ * pre-review makes (server/github.ts, server/overview.ts and server/stack.ts) from the pull requests
+ * the tests serve (github.mjs), and fails any other call. Every call is logged, so the tests can
+ * check that none failed unseen: the plugin swallows some failures, such as a missing overview.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
@@ -19,10 +19,14 @@ function unexpected(reason) {
   process.exit(1);
 }
 
+/** Every pull request served, by `owner/repo#number`. */
+function servedPulls() {
+  return STATE && existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
+}
+
 function pullRequest(owner, repo, number) {
-  const pulls = STATE && existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
   const key = `${owner}/${repo}#${number}`.toLowerCase();
-  return pulls[key] ?? unexpected(`no pull request ${key} is served`);
+  return servedPulls()[key] ?? unexpected(`no pull request ${key} is served`);
 }
 
 function reply(kind, pr, data) {
@@ -46,13 +50,53 @@ const QUERIES = [
   ["detail", /viewerViewedState/],
   ["overview", /timelineItems/],
   ["head", /pullRequest\(number: \$number\) \{ headRefOid \}/],
+  ["stack", /entries\(first: 100\) \{ nodes \{ position pullRequest/],
 ];
+
+/**
+ * The stack a pull request is in: the pull requests served with the same stack number, bottom
+ * first. Each one's additions and deletions are the sums over its files, as GitHub counts them, and
+ * only when the query selects them, as GitHub answers: the plugin reads a missing count as none,
+ * which would lift the cap on changed lines without a word.
+ */
+function stackOf(pr, query) {
+  if (!pr.stack) return { stackEntry: null, stack: null };
+  const sameRepo = (other) => `${other.owner}/${other.repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
+  const members = Object.values(servedPulls())
+    .filter((other) => sameRepo(other) && other.stack?.number === pr.stack.number)
+    .sort((a, b) => a.stack.position - b.stack.position);
+  // A count summed over the files, under its name, if the query selects it.
+  const count = (files, key) => (new RegExp(`\\b${key}\\b`).test(query) ? { [key]: files.reduce((sum, file) => sum + (file[key] ?? 0), 0) } : {});
+  return {
+    stackEntry: { position: pr.stack.position },
+    stack: {
+      number: pr.stack.number,
+      size: members.length,
+      baseRefName: members[0].baseRef,
+      entries: {
+        nodes: members.map((member) => ({
+          position: member.stack.position,
+          pullRequest: {
+            number: member.number,
+            title: member.title,
+            state: member.state ?? "OPEN",
+            isDraft: false,
+            ...count(member.files, "additions"),
+            ...count(member.files, "deletions"),
+            viewerLatestReview: null,
+          },
+        })),
+      },
+    },
+  };
+}
 
 function graphql() {
   const { query = "", owner, repo, number } = variables(args.slice(2));
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
   const pr = pullRequest(owner, repo, number);
   if (kind === "head") return reply(kind, pr, { data: { repository: { pullRequest: { headRefOid: pr.headSha } } } });
+  if (kind === "stack") return reply(kind, pr, { data: { repository: { pullRequest: stackOf(pr, query) } } });
   if (kind === "detail") {
     return reply(kind, pr, {
       data: {

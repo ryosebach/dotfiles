@@ -225,6 +225,16 @@ query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid } }
 }`;
 
+/** The head commit the pull request has on GitHub now. Unlike the cached diffs, always asked fresh. */
+export async function prHead(ref: PrRef): Promise<string | null> {
+  const data = await graphql<{ repository: { pullRequest: { headRefOid: string } | null } | null }>(HEAD_QUERY, {
+    owner: ref.owner,
+    repo: ref.repo,
+    number: ref.number,
+  });
+  return data.repository?.pullRequest?.headRefOid ?? null;
+}
+
 /**
  * The diff of one file at `headSha`. `stale` means the pull request has moved to another head
  * commit, and the client should load the detail again.
