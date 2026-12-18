@@ -350,6 +350,13 @@ export const PRE_REVIEW = {
 /** Workspace metadata of a stack pre-review: what the agent handed back for one of its layers. */
 export const stackResultKey = (number: number) => `${PRE_REVIEW.result}#${number}`;
 
+/**
+ * A pre-review stays until every pull request it covers is merged or closed, or until it has gone
+ * unused this many days, whichever comes first; the user can also clean it up before. Set to 14 on
+ * 2026-12-18, to be looked at again from the cleanup log.
+ */
+export const PREREVIEW_IDLE_DAYS = 14;
+
 export const SEVERITIES = ["must", "should", "nit", "question"] as const;
 
 export const prIdentitySchema = z.object({

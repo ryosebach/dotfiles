@@ -6,6 +6,7 @@ import { defineAgentTool, execCommand, type AgentToolContext, type PluginHandler
 import { z } from "zod";
 import {
   HEAD_MOVED_MESSAGE,
+  PREREVIEW_IDLE_DAYS,
   PREREVIEW_MODELS,
   PRE_REVIEW,
   SEVERITIES,
@@ -30,7 +31,7 @@ import { findClone, type Clone } from "./clones";
 import { filePatch, prDetail, prHead } from "./github";
 import { prOverview } from "./overview";
 import { prStack } from "./stack";
-import { readReviews, saveReview } from "./store";
+import { readReviews, recordCleanup, saveReview, type CleanupReason } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -268,12 +269,37 @@ const submitTool = defineAgentTool({
         effort: run.success ? run.data.effort : null,
         startedAt: run.success ? run.data.startedAt : result.submittedAt,
       });
+      await tellArrival(context, pr, suggestions.length, run.success ? run.data : null, workspace.metadata ?? {});
       return { text: `${target.stack ? `#${pr.number} のレビューを` : ""}ユーザーに渡しました（案 ${suggestions.length} 件）。` };
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error));
     }
   },
 });
+
+/**
+ * Tells the user a review arrived, since a hidden agent raises no notice of Paseo's own. A stack
+ * pre-review tells once every layer has its review. Pressed, the notice opens the pull request's
+ * screen. Its text names the pull request by number only, as it may be pushed to the user's phone;
+ * the screen it opens takes the owner and repository, which go with it. A notice that cannot be
+ * sent costs the review nothing.
+ */
+async function tellArrival(context: AgentToolContext, pr: PrIdentity, count: number, run: Run | null, metadata: Record<string, unknown>): Promise<void> {
+  try {
+    if (typeof context.notifications?.send !== "function") return;
+    const layers = run?.stack?.layers ?? null;
+    if (layers && !layers.every((layer) => prereviewResultSchema.safeParse(metadata[stackResultKey(layer.number)]).success)) return;
+    const result = await context.notifications.send({
+      title: layers ? "Stack の事前レビューが届きました" : `#${pr.number} の事前レビューが届きました`,
+      body: layers ? `${layers.map((layer) => `#${layer.number}`).join("、")} の案がそろいました。` : `案 ${count} 件。`,
+      key: `pr-review.arrived.${context.agent.id}`,
+      open: { type: "screen", screenId: "pr", params: { owner: pr.owner, repo: pr.repo, number: String(pr.number) } },
+    });
+    if (result.status === "rate_limited") console.log("[pr-review] A pre-review notice was dropped: too many notices.");
+  } catch (error) {
+    console.error("[pr-review] Could not tell of a pre-review that arrived", error);
+  }
+}
 
 const TOOLS = [filesTool, diffTool, submitTool];
 
@@ -719,7 +745,7 @@ async function localBranches(path: string): Promise<Set<string>> {
   return new Set(output.split("\n").filter(Boolean));
 }
 
-type Found = { workspaceId: string; run: Run; metadata: Record<string, unknown> };
+export type Found = { workspaceId: string; run: Run; metadata: Record<string, unknown> };
 
 /**
  * Starts, questions and archives of one pull request run one after another, so a question sent
@@ -756,12 +782,20 @@ function allAtATime<T>(refs: PrRef[], work: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Workspaces of a project, page by page; a few pages cover any real project. */
-async function projectWorkspaces(paseo: Paseo, projectId: string) {
+/**
+ * Workspaces page by page, those of one project or all of them; a few pages cover any real host.
+ * Pre-review workspaces are hidden ones, which a list leaves out unless asked for. They are asked
+ * for at the top and in the filter, as Paseo's own tools do; hosts have read either.
+ */
+async function listWorkspaces(paseo: Paseo, projectId: string | null) {
   const all = [];
   let cursor: string | undefined;
   for (let page = 0; page < 10; page += 1) {
-    const result = await paseo.workspaces.list({ filter: { projectId }, page: { limit: 100, ...(cursor ? { cursor } : {}) } });
+    const result = await paseo.workspaces.list({
+      includeBackground: true,
+      filter: { ...(projectId ? { projectId } : {}), includeBackground: true },
+      page: { limit: 100, ...(cursor ? { cursor } : {}) },
+    });
     all.push(...result.entries);
     if (!result.pageInfo?.hasMore || !result.pageInfo.nextCursor) break;
     cursor = result.pageInfo.nextCursor;
@@ -769,21 +803,57 @@ async function projectWorkspaces(paseo: Paseo, projectId: string) {
   return all;
 }
 
+/** The run a workspace records, if it is a pre-review workspace. */
+function foundIn(workspace: { id: string; metadata?: Record<string, unknown> | null }): Found | null {
+  const parsed = runSchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
+  return parsed.success ? { workspaceId: workspace.id, run: parsed.data, metadata: workspace.metadata ?? {} } : null;
+}
+
 /**
  * The newest pre-review workspace of the pull request in its clone's project, if any: its own, or
  * that of a stack pre-review it is a layer of.
  */
 async function findRun(paseo: Paseo, ref: PrRef, projectId: string): Promise<Found | null> {
-  const entries = await projectWorkspaces(paseo, projectId);
-  let found: Found | null = null;
-  for (const workspace of entries) {
-    const parsed = runSchema.safeParse(workspace.metadata?.[PRE_REVIEW.pr]);
-    if (!parsed.success) continue;
-    const run = parsed.data;
+  let newest: Found | null = null;
+  for (const workspace of await listWorkspaces(paseo, projectId)) {
+    const found = foundIn(workspace);
+    if (!found) continue;
+    const { run } = found;
     if (run.owner.toLowerCase() !== ref.owner.toLowerCase() || run.repo.toLowerCase() !== ref.repo.toLowerCase() || !membersOf(run).includes(ref.number)) continue;
-    if (!found || run.startedAt > found.run.startedAt) found = { workspaceId: workspace.id, run, metadata: workspace.metadata ?? {} };
+    if (!newest || run.startedAt > newest.run.startedAt) newest = found;
   }
-  return found;
+  return newest;
+}
+
+/** Every pre-review on the host, in the workspaces of all projects. */
+export async function prereviewRuns(paseo: Paseo): Promise<Found[]> {
+  return (await listWorkspaces(paseo, null)).map(foundIn).filter((found): found is Found => found !== null);
+}
+
+/** The pull requests a run covers, as references: a stack's bottom first. */
+export const runRefs = ({ run }: Found): PrRef[] =>
+  [...new Set([...(run.stack?.layers.map((layer) => layer.number) ?? []), run.number])].map((number) => ({ owner: run.owner, repo: run.repo, number }));
+
+/**
+ * Whether the run's agent is working, and when the run was last used: the newest of its start, the
+ * last message its agent got (from the pane, from a question, or from a re-review) and the last
+ * review it handed back. `known` is false when the agent cannot be read: then it is taken as not
+ * working, and the last message it got is not known.
+ */
+export async function runUse(paseo: Paseo, found: Found): Promise<{ busy: boolean; known: boolean; lastUsedAt: string }> {
+  const agent = paseo.agents.ref(found.run.agentId);
+  const snapshot = await agent.refresh().then(
+    () => agent.current(),
+    () => null,
+  );
+  const busy = !snapshot?.archivedAt && (snapshot?.status === "running" || snapshot?.status === "initializing");
+  const handedBack = Object.entries(found.metadata)
+    .filter(([key]) => key === PRE_REVIEW.result || key.startsWith(`${PRE_REVIEW.result}#`))
+    .map(([, value]) => prereviewResultSchema.safeParse(value))
+    .flatMap((result) => (result.success ? [result.data.submittedAt] : []));
+  const times = [found.run.startedAt, snapshot?.lastUserMessageAt ?? null, ...handedBack].filter((time): time is string => typeof time === "string");
+  const lastUsedAt = times.reduce((newest, time) => (Date.parse(time) > Date.parse(newest) ? time : newest));
+  return { busy, known: snapshot !== null, lastUsedAt };
 }
 
 export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<PrereviewStatus> {
@@ -928,6 +998,8 @@ async function start(
     },
     title,
     metadata: { [PRE_REVIEW.pr]: { ...pinned, agentId, provider, effort, startedAt, kind } },
+    // Hidden from the sidebar and Paseo's lists: the pull request's pane is where the run is seen.
+    background: true,
   });
   let directory: string | null = null;
   let createdBranch: string | null = null;
@@ -961,6 +1033,8 @@ async function start(
       title,
       labels: { [PRE_REVIEW.label]: PRE_REVIEW.role },
       metadata: { [PRE_REVIEW.pr]: pinned },
+      // Hidden too, and so it raises no notice of Paseo's own; the plugin tells of its review instead.
+      background: true,
     });
   } catch (error) {
     // Leave no worktree, and no branch made for it, behind without its agent. An agent that came up
@@ -1085,8 +1159,47 @@ export async function archivePrereview(paseo: Paseo, ref: PrRef): Promise<void> 
     if (now.some((member) => !members.some((held) => held.number === member.number))) {
       throw new Error("事前レビューが入れ替わりました。読み込み直してから、もう一度押してください。");
     }
-    await archive(paseo, ref);
+    const clone = await findClone(paseo, ref.owner, ref.repo);
+    const found = clone ? await findRun(paseo, ref, clone.projectId) : null;
+    if (!clone || !found) return;
+    // Read before the agent stops, while it can still be read.
+    const { lastUsedAt } = await runUse(paseo, found);
+    await archiveFound(paseo, clone, found);
+    await noteCleanup(found, "manual", lastUsedAt);
   });
+}
+
+/** Why a run is cleaned up now, and when it was last used, as the cleanup log keeps them. */
+export type Due = { reason: CleanupReason; lastUsedAt: string };
+
+/**
+ * Archives a run as 片付ける does, holding the queue of every pull request it covers, when it is
+ * still the run of its pull request and `due` gives a reason, asked of the run as it is by then.
+ * What `due` gave when the run went; null when it stays.
+ */
+export async function archiveRun(paseo: Paseo, found: Found, due: (current: Found) => Promise<Due | null>): Promise<Due | null> {
+  const { owner, repo, number } = found.run;
+  return allAtATime(runRefs(found), async () => {
+    const clone = await findClone(paseo, owner, repo);
+    const current = clone ? await findRun(paseo, { owner, repo, number }, clone.projectId) : null;
+    if (!clone || !current || current.workspaceId !== found.workspaceId) return null;
+    const decided = await due(current);
+    if (!decided) return null;
+    await archiveFound(paseo, clone, current);
+    await noteCleanup(current, decided.reason, decided.lastUsedAt);
+    return decided;
+  });
+}
+
+/** Adds the run that went to the cleanup log. The log is for looking back, so a failure only gets logged. */
+async function noteCleanup(found: Found, reason: CleanupReason, lastUsedAt: string): Promise<void> {
+  const at = new Date();
+  const idleDays = Math.round(((at.getTime() - Date.parse(lastUsedAt)) / (24 * 60 * 60 * 1000)) * 10) / 10;
+  const { owner, repo, startedAt } = found.run;
+  const numbers = runRefs(found).map((ref) => ref.number);
+  await recordCleanup({ at: at.toISOString(), reason, owner, repo, numbers, startedAt, lastUsedAt, idleDays, idleLimitDays: PREREVIEW_IDLE_DAYS }).catch(
+    (error: unknown) => console.error("[pr-review] Could not record a cleanup", error),
+  );
 }
 
 /** The pull request, and the other layers of the stack pre-review it is in, if any. */
@@ -1101,6 +1214,10 @@ async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
   if (!clone) return;
   const found = await findRun(paseo, ref, clone.projectId);
   if (!found) return;
+  await archiveFound(paseo, clone, found);
+}
+
+async function archiveFound(paseo: Paseo, clone: Clone, found: Found): Promise<void> {
   const { run } = found;
   // The agent stops first: with the settings file gone it would run without its locks. One that
   // will not stop keeps everything as it is.

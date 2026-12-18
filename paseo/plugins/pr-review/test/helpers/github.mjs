@@ -19,6 +19,13 @@ export function servePullRequest(pr) {
   writeFileSync(STATE, JSON.stringify(pulls));
 }
 
+/** Stops serving a pull request, so the fake fails every call about it, as for one GitHub cannot find. */
+export function unservePullRequest(ref) {
+  const pulls = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
+  delete pulls[`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()];
+  writeFileSync(STATE, JSON.stringify(pulls));
+}
+
 /** The pull request served as `ref` (owner, repo, number), or null. */
 export function servedPullRequest(ref) {
   const pulls = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
@@ -30,7 +37,7 @@ export function serveStack(stack, changes = {}) {
   for (const number of stack.numbers) servePullRequest(stack.pullRequest(number, changes[number]));
 }
 
-/** Every call so far: `{ kind, pr }`, kind being detail, head, overview, stack, files or unexpected. */
+/** Every call so far: `{ kind, pr }`, kind being detail, head, state, overview, stack, files or unexpected. */
 export function ghCalls() {
   const file = `${STATE}.calls`;
   if (!existsSync(file)) return [];

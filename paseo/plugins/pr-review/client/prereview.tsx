@@ -2,6 +2,7 @@ import { AgentChat, Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  PREREVIEW_IDLE_DAYS,
   PREREVIEW_MODELS,
   effortFits,
   effortLabel,
@@ -347,8 +348,8 @@ export function PrereviewPanel({
           {!working ? (
             <Text style={muted}>
               {stackRun
-                ? "片付けると、まとめた事前レビューのワークツリーとエージェントを消します。どの層の欄から片付けても同じです。案はそれぞれの PR に残ります。"
-                : "片付けると、ワークツリーとエージェントを消します。案はここに残ります。"}
+                ? `片付けると、まとめた事前レビューのワークツリーとエージェントを消します。どの層の欄から片付けても同じです。案はそれぞれの PR に残ります。すべての層がマージかクローズされたときと、エージェントとのやり取りが ${PREREVIEW_IDLE_DAYS} 日ないときは、自動で片付けます。`
+                : `片付けると、ワークツリーとエージェントを消します。案はここに残ります。PR がマージかクローズされたときと、エージェントとのやり取りが ${PREREVIEW_IDLE_DAYS} 日ないときは、自動で片付けます。`}
             </Text>
           ) : null}
           {chatOpen && chatAvailable && run.agentId ? (
@@ -365,7 +366,7 @@ export function PrereviewPanel({
           <Text style={muted}>
             {reviews.length > 0
               ? "別のモデルや思考の深さで、もう一度レビューできます。"
-              : "この PR をチェックアウトしたワークツリーで、エージェントがレビューの案を書きます。案は差分の中に出し、GitHub には何も送りません。"}
+              : "この PR をチェックアウトしたワークツリーで、エージェントがレビューの案を書きます。案は差分の中に出し、GitHub には何も送りません。ワークスペースはサイドバーに出さず、案が届いたら通知します。"}
           </Text>
           {models}
           {efforts}

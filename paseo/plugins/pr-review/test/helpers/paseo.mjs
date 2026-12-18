@@ -7,7 +7,11 @@
  *   (with `ignoreSlug`, by a name of its own, as a Paseo that does not honor it).
  * - Archiving a workspace removes its worktree and fails, as git does, while the worktree has
  *   changes, such as a settings file left in it. `slowArchiveMs` holds it up for that long first.
- * - Agents come up running and stay so until archived.
+ * - Agents come up running and stay so until archived. Each records when it last got a message: its
+ *   prompt, then each one sent.
+ * - Workspaces and agents made hidden (`background`) are left out of lists that do not ask for
+ *   them, as Paseo leaves them out; a workspace read by its id is found either way.
+ * - Notices the agents' tools send are kept in `notifications`.
  *
  * `log` records what happened, in order: create, agent, send, stop and archive entries.
  */
@@ -25,6 +29,7 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
   const workspaces = new Map();
   const agents = new Map();
   const log = [];
+  const notifications = [];
   let created = 0;
   const workspaceOf = (id) => workspaces.get(id) ?? fail(`no workspace ${id}`);
   // Top-level keys replace; null removes the key, as Paseo's setMetadata does.
@@ -52,6 +57,13 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
   function agentHandle(id) {
     const agent = () => agents.get(id);
     const known = () => agent() ?? fail(`no agent ${id}`);
+    // What Paseo's agent snapshot has of it, as far as the plugin reads it.
+    const snapshot = () => {
+      const current = agent();
+      if (!current) return null;
+      const { status, archivedAt, lastUserMessageAt, metadata, background } = current;
+      return structuredClone({ id, status, archivedAt, lastUserMessageAt, metadata, background });
+    };
     return {
       id,
       get status() {
@@ -63,7 +75,8 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
       get metadata() {
         return agent()?.metadata ?? null;
       },
-      refresh: async () => (known(), null),
+      refresh: async () => (known(), { agent: snapshot(), project: null }),
+      current: snapshot,
       async archive() {
         const current = known();
         Object.assign(current, { status: "closed", archivedAt: current.archivedAt ?? new Date().toISOString() });
@@ -71,7 +84,9 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
         return { archivedAt: current.archivedAt };
       },
       async send(text, options) {
-        known().sent.push({ text, options });
+        const current = known();
+        current.sent.push({ text, options });
+        current.lastUserMessageAt = new Date().toISOString();
         log.push(["send", id]);
       },
       setMetadata: async (values) => patch(known().metadata, values),
@@ -102,8 +117,10 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
             title: options.title,
             labels: options.labels,
             metadata: structuredClone(options.metadata ?? {}),
+            background: options.background === true,
             status: "running",
             archivedAt: null,
+            lastUserMessageAt: new Date().toISOString(),
             sent: [],
           });
           log.push(["agent", options.agentId, id]);
@@ -116,14 +133,15 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
   const paseo = {
     projects: { list: async () => ({ projects: [{ projectId, projectKind: "git", projectRootPath: clone }] }) },
     workspaces: {
-      async list({ filter } = {}) {
+      async list({ includeBackground, filter } = {}) {
+        const hidden = includeBackground === true || filter?.includeBackground === true;
         const entries = [...workspaces.values()]
-          .filter((workspace) => !workspace.archived && (!filter?.projectId || workspace.projectId === filter.projectId))
-          .map((workspace) => ({ id: workspace.id, metadata: structuredClone(workspace.metadata) }));
+          .filter((workspace) => !workspace.archived && (hidden || !workspace.background) && (!filter?.projectId || workspace.projectId === filter.projectId))
+          .map((workspace) => ({ id: workspace.id, background: workspace.background, metadata: structuredClone(workspace.metadata) }));
         return { entries, pageInfo: { hasMore: false, nextCursor: null } };
       },
       ref: (workspace) => workspaceHandle(typeof workspace === "string" ? workspace : workspace.id),
-      async create({ source, title, metadata }) {
+      async create({ source, title, metadata, background }) {
         created += 1;
         const number = source.checkoutSource.number;
         const pr = servedPullRequest({ owner, repo, number }) ?? fail(`#${number} is not served`);
@@ -133,7 +151,7 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
         for (let suffix = 1; git(clone, "branch", "--list", branch).trim() !== ""; suffix += 1) branch = `${pr.headRef}-${suffix}`;
         git(clone, "worktree", "add", "--quiet", "-b", branch, directory, pr.headSha);
         const id = `workspace-${created}`;
-        workspaces.set(id, { id, projectId, directory, branch, title, metadata: structuredClone(metadata ?? {}), archived: false });
+        workspaces.set(id, { id, projectId, directory, branch, title, metadata: structuredClone(metadata ?? {}), background: background === true, archived: false });
         log.push(["create", id, number]);
         return workspaceHandle(id);
       },
@@ -147,6 +165,7 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
     workspaces,
     agents,
     log,
+    notifications,
     /** The workspaces not archived. */
     live: () => [...workspaces.values()].filter((workspace) => !workspace.archived),
     /** What a tool call of the agent gets, as Paseo hands it over. */
@@ -164,7 +183,12 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
           metadata: agent.metadata,
         },
         paseo,
-        notifications: {},
+        notifications: {
+          async send(input) {
+            notifications.push(structuredClone(input));
+            return { status: "sent", notificationId: `notice-${notifications.length}` };
+          },
+        },
         signal: new AbortController().signal,
       };
     },
