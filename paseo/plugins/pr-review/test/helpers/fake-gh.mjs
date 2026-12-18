@@ -50,6 +50,7 @@ const QUERIES = [
   ["detail", /viewerViewedState/],
   ["overview", /timelineItems/],
   ["head", /pullRequest\(number: \$number\) \{ headRefOid \}/],
+  ["state", /pullRequest\(number: \$number\) \{ state \}/],
   ["stack", /entries\(first: 100\) \{ nodes \{ position pullRequest/],
 ];
 
@@ -96,6 +97,7 @@ function graphql() {
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
   const pr = pullRequest(owner, repo, number);
   if (kind === "head") return reply(kind, pr, { data: { repository: { pullRequest: { headRefOid: pr.headSha } } } });
+  if (kind === "state") return reply(kind, pr, { data: { repository: { pullRequest: { state: pr.state ?? "OPEN" } } } });
   if (kind === "stack") return reply(kind, pr, { data: { repository: { pullRequest: stackOf(pr, query) } } });
   if (kind === "detail") {
     return reply(kind, pr, {

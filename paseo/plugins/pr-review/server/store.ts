@@ -1,14 +1,17 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { storedReviewSchema, type PrRef, type StoredReview } from "../shared/contracts";
 
+/** The plugin's data, on the daemon machine beside Paseo's own. */
+const DATA = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data", "pr-review");
+
 /**
- * Pre-review results, kept on the daemon machine beside Paseo's own data, one file per pull
- * request. A result outlives its workspace, so an archived pre-review can still be read.
+ * Pre-review results, one file per pull request. A result outlives its workspace, so an archived
+ * pre-review can still be read.
  */
-const ROOT = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data", "pr-review", "prereviews");
+const ROOT = join(DATA, "prereviews");
 /** Results kept per pull request, newest first. */
 const KEEP = 10;
 
@@ -49,4 +52,49 @@ export function saveReview(ref: PrRef, review: StoredReview): Promise<void> {
     if (writes.get(file) === next) writes.delete(file);
   });
   return next;
+}
+
+/**
+ * Why a pre-review was cleaned up: every pull request it covers merged, or closed (some may have
+ * merged), nobody used it for the idle limit, or the user pressed 片付ける.
+ */
+export type CleanupReason = "merged" | "closed" | "idle" | "manual";
+
+export type CleanupRecord = {
+  at: string;
+  reason: CleanupReason;
+  owner: string;
+  repo: string;
+  /** The pull requests the run covered: one, or the layers of a stack. */
+  numbers: number[];
+  startedAt: string;
+  /** When the run was last used: started, asked something, or handed a review back. */
+  lastUsedAt: string;
+  /** Days from lastUsedAt to the cleanup, to one decimal. */
+  idleDays: number;
+  /** The idle limit at the time. */
+  idleLimitDays: number;
+};
+
+/**
+ * Every cleanup, one JSON line each, so whether the idle limit fits can be judged from use: how
+ * long runs sat before they went, and why.
+ */
+const CLEANUPS = join(DATA, "cleanups.jsonl");
+
+export async function recordCleanup(record: CleanupRecord): Promise<void> {
+  await mkdir(DATA, { recursive: true });
+  await appendFile(CLEANUPS, `${JSON.stringify(record)}\n`);
+}
+
+/** The cleanups recorded so far, oldest first. */
+export async function readCleanups(): Promise<CleanupRecord[]> {
+  try {
+    return (await readFile(CLEANUPS, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as CleanupRecord);
+  } catch {
+    return [];
+  }
 }

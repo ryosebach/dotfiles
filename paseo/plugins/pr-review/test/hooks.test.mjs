@@ -1,8 +1,11 @@
 // The hooks: pre-review worktrees run no paseo.json command, pre-review agents get the tools and no
 // GitHub access, and everything else is left alone.
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { isPrereviewWorktree, registerPrereview } from "../server/prereview.ts";
+import { tempDir } from "./helpers/setup.mjs";
 
 const hooks = new Map();
 registerPrereview({ addHook: (name, handler) => hooks.set(name, handler) });
@@ -45,9 +48,24 @@ test("setup, teardown and worktree terminals do nothing in pre-review worktrees 
   }
 });
 
+/** A pre-review worktree with its settings file, as a start leaves it. */
+function lockedWorktree() {
+  const directory = tempDir("locked-");
+  mkdirSync(join(directory, ".claude"));
+  writeFileSync(join(directory, ".claude", "settings.local.json"), "{}\n");
+  return directory;
+}
+
 test("pre-review agents get the tools, no GitHub token and no claude.ai connectors", async () => {
   const open = hooks.get("agent.open.before");
-  const request = { labels: { "pr-review.role": "prereview" }, env: { KEEP: "1" }, tools: [], capabilities: { tools: true } };
+  const request = {
+    labels: { "pr-review.role": "prereview" },
+    cwd: lockedWorktree(),
+    purpose: "interactive",
+    env: { KEEP: "1" },
+    tools: [],
+    capabilities: { tools: true },
+  };
   const opened = await open({ request }, {});
   assert.equal(opened.env.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
   assert.equal(opened.env.GH_TOKEN, "pr-review-prereview-has-no-github-access");
@@ -55,4 +73,17 @@ test("pre-review agents get the tools, no GitHub token and no claude.ai connecto
   assert.equal(opened.env.KEEP, "1");
   assert.equal(opened.tools.length, 3);
   assert.equal(await open({ request: { ...request, labels: {} } }, {}), undefined, "other agents are left alone");
+});
+
+test("a pre-review agent without the settings file in its worktree is refused, but its conversation can be shown", async () => {
+  const open = hooks.get("agent.open.before");
+  const request = { labels: { "pr-review.role": "prereview" }, env: {}, tools: [], capabilities: { tools: true } };
+  // The worktree is gone, as after a cleanup, or the file was taken away.
+  for (const cwd of [join(tempDir("gone-"), "pr-review-agent-8-abc"), tempDir("unlocked-"), undefined]) {
+    await assert.rejects(open({ request: { ...request, cwd, purpose: "interactive" } }, {}), /制限の設定ファイルがない/, String(cwd));
+  }
+  const shown = await open({ request: { ...request, cwd: tempDir("unlocked-"), purpose: "history" } }, {});
+  assert.equal(shown.tools.length, 3);
+  // Any other agent opens anywhere, as before.
+  assert.equal(await open({ request: { ...request, labels: {}, cwd: tempDir("other-"), purpose: "interactive" } }, {}), undefined);
 });

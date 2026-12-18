@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { sweepSoon } from "./server/cleanup";
 import { filePatch, fileText, listPrs, prDetail } from "./server/github";
 import { prOverview } from "./server/overview";
 import { prStack } from "./server/stack";
@@ -33,14 +34,21 @@ import {
  */
 export default function contribute(server: PluginServerContext) {
   registerPrereview(server);
-  server.handle(listPrsRpc, ({ refresh }) => listPrs(refresh === true));
+  // The list and a pull request's pane are where pre-reviews that are done with get swept up.
+  server.handle(listPrsRpc, ({ refresh }, { paseo }) => {
+    sweepSoon(paseo);
+    return listPrs(refresh === true);
+  });
   server.handle(prDetailRpc, ({ refresh, ...ref }) => prDetail(ref, refresh === true));
   server.handle(filePatchRpc, ({ headSha, path, ...ref }) => filePatch(ref, headSha, path));
   server.handle(fileTextRpc, ({ headSha, path, ...ref }) => fileText(ref, headSha, path));
   server.handle(prThreadsRpc, (ref) => prThreads(ref));
   server.handle(prOverviewRpc, (ref) => prOverview(ref));
   server.handle(prStackRpc, (ref) => prStack(ref));
-  server.handle(prereviewStatusRpc, (ref, { paseo }) => prereviewStatus(paseo, ref));
+  server.handle(prereviewStatusRpc, (ref, { paseo }) => {
+    sweepSoon(paseo);
+    return prereviewStatus(paseo, ref);
+  });
   server.handle(prereviewStartRpc, ({ headSha, provider, effort, ...ref }, { paseo }) => startPrereview(paseo, ref, headSha, provider, null, effort ?? null));
   server.handle(prereviewStackStartRpc, ({ headSha, provider, effort, numbers, ...ref }, { paseo }) =>
     startStackPrereview(paseo, ref, headSha, provider, numbers, effort ?? null),
@@ -67,8 +75,10 @@ export default function contribute(server: PluginServerContext) {
     await deleteComment(ref, commentId);
     return {};
   });
-  server.handle(mergePrRpc, async ({ headSha, method, ...ref }) => {
+  server.handle(mergePrRpc, async ({ headSha, method, ...ref }, { paseo }) => {
     await mergePr(ref, headSha, method);
+    // The merged pull request's pre-review goes now, not at the next sweep.
+    sweepSoon(paseo, { now: true });
     return {};
   });
   server.handle(submitReviewRpc, ({ headSha, event, body, expectedComments, ...ref }) =>

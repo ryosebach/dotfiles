@@ -235,6 +235,24 @@ export async function prHead(ref: PrRef): Promise<string | null> {
   return data.repository?.pullRequest?.headRefOid ?? null;
 }
 
+const STATE_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { state } }
+}`;
+
+export type PrState = "OPEN" | "MERGED" | "CLOSED";
+
+/** Whether the pull request is open, merged or closed on GitHub now; null when GitHub says none of them. */
+export async function prState(ref: PrRef): Promise<PrState | null> {
+  const data = await graphql<{ repository: { pullRequest: { state: string } | null } | null }>(STATE_QUERY, {
+    owner: ref.owner,
+    repo: ref.repo,
+    number: ref.number,
+  });
+  const state = data.repository?.pullRequest?.state;
+  return state === "OPEN" || state === "MERGED" || state === "CLOSED" ? state : null;
+}
+
 /**
  * The diff of one file at `headSha`. `stale` means the pull request has moved to another head
  * commit, and the client should load the detail again.
