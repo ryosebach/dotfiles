@@ -2,6 +2,7 @@ import { FlatList, Icon, Loading, Markdown, TextInput } from "@getpaseo/plugin/c
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type TextInput as NativeTextInput, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
+import { JUMP_STEP_MS, afterJumpMove, jumpMove, startJump, type JumpLook } from "../shared/jump";
 import { commentTarget, parsePatch, type DiffRow, type HunkRow } from "./diff";
 import { EXPAND_STEP, expandGap, splitLines, withExpansions, type Expansion } from "./expand";
 import { grammarFor, highlightRows, type Token } from "./highlight";
@@ -639,15 +640,6 @@ export function DiffPane({
 /** Asks the all-files view to scroll to a file; a new token scrolls again to the same file. */
 export type Jump = { path: string | null; token: number };
 
-/** How often a jump looks where its file is, and puts it back at the top. */
-const JUMP_STEP_MS = 50;
-/** A jump ends once its file has stayed at the top this long. */
-const JUMP_STILL_MS = 500;
-/** And at the latest after this long, wherever the file is. */
-const JUMP_LONGEST_MS = 5000;
-/** Space left above the file, as the list's own padding leaves. */
-const JUMP_INSET = 10;
-
 /**
  * Every file in one scrolling list, as in GitHub's "Files changed". A viewed file starts folded,
  * and folds or unfolds when its Viewed check changes; the chevron folds any file by hand. The file
@@ -717,6 +709,12 @@ export function AllFilesView({
   };
   // The sections drawn now, by path, to put a picked one at the top by where it is on screen.
   const sections = useRef(new Map<string, unknown>());
+  // The sections whose diff is still on its way, by path: they will grow.
+  const loadingFiles = useRef(new Set<string>());
+  const onLoading = useCallback((path: string, loading: boolean) => {
+    if (loading) loadingFiles.current.add(path);
+    else loadingFiles.current.delete(path);
+  }, []);
   // Ends the jump under way, if any.
   const stopJump = useRef<(() => void) | null>(null);
   useEffect(
@@ -726,26 +724,22 @@ export function AllFilesView({
     },
     [],
   );
+  /** Off the web only: there the jump moves the list itself. */
   const scrollToFile = (index: number) => {
     holdSelection();
-    listRef.current?.scrollToIndex({ index, viewPosition: 0, animated: !pointerUi });
+    listRef.current?.scrollToIndex({ index, viewPosition: 0, animated: true });
   };
   /**
-   * Puts a file at the top in one go. The list first scrolls near it by its own measure, which falls
-   * short when the files on the way have not been drawn: then it moves past the files drawn so far,
-   * toward it, until it is drawn. Once drawn, the file goes to the top by where it is on screen, and
-   * again whenever the files above it load their diffs and grow, until it stays put for a moment.
-   * The user scrolling, clicking or pressing a key ends it at once. Off the web, where it cannot be
-   * read where a file is drawn, the list scrolls to it by its own measure only.
+   * Puts a file at the top in one go, as shared/jump.ts lays out, by where the files are drawn on
+   * screen. Scrolling, touching or clicking in the list, or pressing a key, ends it at once. Off the
+   * web, where it cannot be read where a file is drawn, the list scrolls to it by its own measure.
    */
   const jumpTo = (index: number) => {
     stopJump.current?.();
     retries.current = 0;
     if (!pointerUi) return scrollToFile(index);
     const scroller = listRef.current?.getScrollableNode();
-    const startedAt = Date.now();
-    let tries = 0;
-    let stillSince: number | null = null;
+    let state = startJump(Date.now());
     let timer: ReturnType<typeof setInterval> | null = null;
     let stopOnUser = () => {};
     const stop = () => {
@@ -754,32 +748,31 @@ export function AllFilesView({
       if (stopJump.current === stop) stopJump.current = null;
     };
     const placeOf = (path: string) => placeInView(scroller, sections.current.get(path));
-    const step = () => {
+    const look = (): JumpLook => {
       const all = filesRef.current;
       const file = all[index];
-      const now = Date.now();
-      if (!file || now - startedAt > JUMP_LONGEST_MS) return stop();
-      holdSelection();
-      const place = placeOf(file.path);
-      if (place) {
-        const moved = Math.abs(place.top - JUMP_INSET) < 1 ? 0 : (scrollViewBy(scroller, place.top - JUMP_INSET) ?? 0);
-        if (Math.abs(moved) >= 1) stillSince = null;
-        else {
-          stillSince ??= now;
-          if (now - stillSince >= JUMP_STILL_MS) stop();
-        }
-        return;
-      }
-      stillSince = null;
-      tries += 1;
       const drawn = all.flatMap((candidate, at) => (sections.current.has(candidate.path) ? [at] : []));
       const lastAbove = Math.max(-1, ...drawn.filter((at) => at < index));
       const firstBelow = Math.min(all.length, ...drawn.filter((at) => at > index));
-      const pastAbove = lastAbove >= 0 && firstBelow === all.length ? placeOf(all[lastAbove].path) : null;
-      const pastBelow = firstBelow < all.length && lastAbove < 0 ? placeOf(all[firstBelow].path) : null;
-      if (tries > 1 && pastAbove) scrollViewBy(scroller, Math.max(pastAbove.bottom, pastAbove.height / 2));
-      else if (tries > 1 && pastBelow) scrollViewBy(scroller, Math.min(pastBelow.top - pastBelow.height, -pastBelow.height / 2));
-      else listRef.current?.scrollToIndex({ index, viewPosition: 0, animated: false });
+      return {
+        now: Date.now(),
+        listed: file !== undefined,
+        target: file ? placeOf(file.path) : null,
+        lastAbove: lastAbove >= 0 && firstBelow === all.length ? placeOf(all[lastAbove].path) : null,
+        firstBelow: firstBelow < all.length && lastAbove < 0 ? placeOf(all[firstBelow].path) : null,
+        loadingAbove: all.slice(0, index).some((candidate) => loadingFiles.current.has(candidate.path)),
+      };
+    };
+    const step = () => {
+      holdSelection();
+      const seen = look();
+      const move = jumpMove(state, seen);
+      let moved = 0;
+      if ((move.kind === "place" || move.kind === "walk") && move.by !== 0) moved = scrollViewBy(scroller, move.by) ?? 0;
+      else if (move.kind === "find") listRef.current?.scrollToIndex({ index, viewPosition: 0, animated: false });
+      const next = afterJumpMove(state, move, moved, seen);
+      state = next.state;
+      if (next.done) stop();
     };
     stopJump.current = stop;
     stopOnUser = onUserMove(scroller, stop);
@@ -834,6 +827,7 @@ export function AllFilesView({
             if (node) sections.current.set(item.path, node);
             else sections.current.delete(item.path);
           }}
+          onLoading={onLoading}
           theme={theme}
           prRef={prRef}
           pr={pr}
@@ -855,6 +849,7 @@ export function AllFilesView({
 
 function FileSection({
   sectionRef,
+  onLoading,
   theme,
   prRef,
   pr,
@@ -871,6 +866,8 @@ function FileSection({
 }: {
   /** Gets the section's view as it is drawn, and null once it is not. */
   sectionRef: (node: unknown) => void;
+  /** Told whether the section's diff is still on its way, and so the section will grow. */
+  onLoading: (path: string, loading: boolean) => void;
   theme: Theme;
   prRef: PrRef;
   pr: PrDetail;
@@ -898,6 +895,10 @@ function FileSection({
   const fileSuggestions = useMemo(() => suggestionsByLine(suggestions, file.path), [suggestions, file.path]);
   // A long diff is drawn only when asked, as GitHub does, so the list of all files stays fast.
   const [showLarge, setShowLarge] = useState(false);
+  // Fetching its first diff: once it comes, the section grows.
+  const loading = patch.isFetching && patch.data === undefined;
+  useEffect(() => onLoading(file.path, loading), [file.path, loading, onLoading]);
+  useEffect(() => () => onLoading(file.path, false), [file.path, onLoading]);
 
   return (
     <View

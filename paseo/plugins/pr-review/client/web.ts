@@ -10,6 +10,8 @@ type Listener = () => void;
 
 declare const document: { activeElement: { tagName?: string; isContentEditable?: boolean } | null } | undefined;
 
+declare const performance: { now(): number } | undefined;
+
 declare const window:
   | {
       addEventListener(type: "pointerup" | "pointercancel" | "keydown", listener: Listener): void;
@@ -90,17 +92,23 @@ export function scrollViewBy(scroller: unknown, delta: number): number | null {
 /**
  * Calls `handler` once, when the user starts to move the view: the wheel, a touch or a click in
  * `scroller`, or any key. Returns a cancel function.
+ *
+ * The key or click that started what the caller does may still be on its way: Paseo takes its
+ * shortcuts as a key press comes in at the window, and the press comes back up to the window after
+ * it has gone through the page. Only events that happen after this call count.
  */
 export function onUserMove(scroller: unknown, handler: Listener): () => void {
   if (!pointerUi || !isScroller(scroller) || typeof window === "undefined") return () => {};
   const target = scroller;
   const page = window;
   const events = ["wheel", "touchstart", "pointerdown"];
+  const since = typeof performance === "undefined" ? 0 : performance.now();
   const cleanup = () => {
     for (const type of events) target.removeEventListener(type, listener);
     page.removeEventListener("keydown", listener);
   };
-  const listener = () => {
+  const listener = (event?: { timeStamp?: number }) => {
+    if (typeof event?.timeStamp === "number" && event.timeStamp <= since) return;
     cleanup();
     handler();
   };
