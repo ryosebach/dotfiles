@@ -1,0 +1,172 @@
+/**
+ * Paseo, as far as a pre-review uses it, over a real clone of a repository the fake gh serves.
+ *
+ * - Creating a workspace checks the pull request out as Paseo does: it fetches the head GitHub keeps
+ *   for it (refs/pull/<number>/head) and adds a worktree on a new branch named after the pull
+ *   request's branch (with -1, -2 when the name is taken), in a folder named by `worktreeSlug`
+ *   (with `ignoreSlug`, by a name of its own, as a Paseo that does not honor it).
+ * - Archiving a workspace removes its worktree and fails, as git does, while the worktree has
+ *   changes, such as a settings file left in it. `slowArchiveMs` holds it up for that long first.
+ * - Agents come up running and stay so until archived.
+ *
+ * `log` records what happened, in order: create, agent, send, stop and archive entries.
+ */
+import { join } from "node:path";
+import { servedPullRequest } from "./github.mjs";
+import { git } from "./git.mjs";
+import { tempDir } from "./setup.mjs";
+
+const fail = (message) => {
+  throw new Error(message);
+};
+
+export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArchiveMs = 0 } = {}) {
+  const projectId = `project-${repo}`;
+  const workspaces = new Map();
+  const agents = new Map();
+  const log = [];
+  let created = 0;
+  const workspaceOf = (id) => workspaces.get(id) ?? fail(`no workspace ${id}`);
+  // Top-level keys replace; null removes the key, as Paseo's setMetadata does.
+  const patch = (target, values) => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null) delete target[key];
+      else target[key] = structuredClone(value);
+    }
+  };
+
+  async function archiveWorkspace(id) {
+    const workspace = workspaceOf(id);
+    if (slowArchiveMs) await new Promise((resolve) => setTimeout(resolve, slowArchiveMs));
+    if (!workspace.archived) {
+      git(clone, "worktree", "remove", workspace.directory);
+      workspace.archived = true;
+      for (const agent of agents.values()) {
+        if (agent.workspaceId === id && !agent.archivedAt) Object.assign(agent, { status: "closed", archivedAt: new Date().toISOString() });
+      }
+      log.push(["archive", id]);
+    }
+    return { requestId: "request", workspaceId: id, archivedAt: new Date().toISOString(), error: null };
+  }
+
+  function agentHandle(id) {
+    const agent = () => agents.get(id);
+    const known = () => agent() ?? fail(`no agent ${id}`);
+    return {
+      id,
+      get status() {
+        return agent()?.status ?? null;
+      },
+      get archivedAt() {
+        return agent()?.archivedAt ?? null;
+      },
+      get metadata() {
+        return agent()?.metadata ?? null;
+      },
+      refresh: async () => (known(), null),
+      async archive() {
+        const current = known();
+        Object.assign(current, { status: "closed", archivedAt: current.archivedAt ?? new Date().toISOString() });
+        log.push(["stop", id]);
+        return { archivedAt: current.archivedAt };
+      },
+      async send(text, options) {
+        known().sent.push({ text, options });
+        log.push(["send", id]);
+      },
+      setMetadata: async (values) => patch(known().metadata, values),
+    };
+  }
+
+  function workspaceHandle(id) {
+    return {
+      id,
+      get directory() {
+        return workspaces.get(id)?.directory ?? null;
+      },
+      get metadata() {
+        return workspaces.get(id)?.metadata ?? null;
+      },
+      async refresh() {
+        const workspace = workspaceOf(id);
+        return { id, workspaceDirectory: workspace.directory, branch: workspace.branch, metadata: workspace.metadata };
+      },
+      setMetadata: async (values) => patch(workspaceOf(id).metadata, values),
+      archive: () => archiveWorkspace(id),
+      agents: {
+        async create(options) {
+          agents.set(options.agentId, {
+            workspaceId: id,
+            config: options.config,
+            prompt: options.prompt,
+            title: options.title,
+            labels: options.labels,
+            metadata: structuredClone(options.metadata ?? {}),
+            status: "running",
+            archivedAt: null,
+            sent: [],
+          });
+          log.push(["agent", options.agentId, id]);
+          return agentHandle(options.agentId);
+        },
+      },
+    };
+  }
+
+  const paseo = {
+    projects: { list: async () => ({ projects: [{ projectId, projectKind: "git", projectRootPath: clone }] }) },
+    workspaces: {
+      async list({ filter } = {}) {
+        const entries = [...workspaces.values()]
+          .filter((workspace) => !workspace.archived && (!filter?.projectId || workspace.projectId === filter.projectId))
+          .map((workspace) => ({ id: workspace.id, metadata: structuredClone(workspace.metadata) }));
+        return { entries, pageInfo: { hasMore: false, nextCursor: null } };
+      },
+      ref: (workspace) => workspaceHandle(typeof workspace === "string" ? workspace : workspace.id),
+      async create({ source, title, metadata }) {
+        created += 1;
+        const number = source.checkoutSource.number;
+        const pr = servedPullRequest({ owner, repo, number }) ?? fail(`#${number} is not served`);
+        const directory = join(tempDir("wt-"), ignoreSlug ? "checkout" : source.worktreeSlug);
+        git(clone, "fetch", "--quiet", "origin", `+refs/pull/${number}/head:refs/remotes/origin/pull/${number}`);
+        let branch = pr.headRef;
+        for (let suffix = 1; git(clone, "branch", "--list", branch).trim() !== ""; suffix += 1) branch = `${pr.headRef}-${suffix}`;
+        git(clone, "worktree", "add", "--quiet", "-b", branch, directory, pr.headSha);
+        const id = `workspace-${created}`;
+        workspaces.set(id, { id, projectId, directory, branch, title, metadata: structuredClone(metadata ?? {}), archived: false });
+        log.push(["create", id, number]);
+        return workspaceHandle(id);
+      },
+      archive: (workspace) => archiveWorkspace(typeof workspace === "string" ? workspace : workspace.id),
+    },
+    agents: { ref: (agent) => agentHandle(typeof agent === "string" ? agent : agent.id) },
+  };
+
+  return {
+    paseo,
+    workspaces,
+    agents,
+    log,
+    /** The workspaces not archived. */
+    live: () => [...workspaces.values()].filter((workspace) => !workspace.archived),
+    /** What a tool call of the agent gets, as Paseo hands it over. */
+    toolContext(agentId) {
+      const agent = agents.get(agentId);
+      return {
+        agent: {
+          id: agentId,
+          workspaceId: agent.workspaceId,
+          parentAgentId: null,
+          provider: agent.config.provider,
+          cwd: workspaces.get(agent.workspaceId).directory,
+          title: agent.title,
+          background: false,
+          metadata: agent.metadata,
+        },
+        paseo,
+        notifications: {},
+        signal: new AbortController().signal,
+      };
+    },
+  };
+}
