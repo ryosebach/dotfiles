@@ -7,10 +7,13 @@ import { linkPreviewRpc, type LinkPreview, type PrRef } from "../shared/contract
 import { numberLinkOf } from "../shared/github-links";
 import { checksBadge, issueStateBadge, prStateBadge, reviewBadge, timeAgo, type BadgeSpec } from "./labels";
 import { Badge, errorText, openOnGitHub, type Theme } from "./parts";
-import { pointerUi, rectOf, scrollerAbove, watchHover, watchLinks } from "./web";
+import { hideTooltips, pointerUi, rectOf, scrollerAbove, watchHover, watchLinks } from "./web";
 
 const CARD_WIDTH = 360;
-/** The pointer rests on a link this long before its card shows, so passing over links shows none. */
+/**
+ * The pointer rests on a link this long before its card shows, so passing over links shows none.
+ * Shorter than Paseo waits before it shows a link's address (400 ms), which the card hides.
+ */
 const SHOW_AFTER_MS = 350;
 /** And may leave it this long, on its way into the card, before the card goes. */
 const HIDE_AFTER_MS = 300;
@@ -18,20 +21,9 @@ const HIDE_AFTER_MS = 300;
 const CARD_ROOM = 200;
 /** Space between a link and its card. */
 const GAP = 6;
-/**
- * Space above a link whose text is not its address, such as `#123`: Paseo shows the address there
- * itself, over the bottom of a card that comes closer, where the card's buttons are.
- */
-const GAP_BELOW_ADDRESS = 36;
 
 /** Where a card is, against the bottom of the chat, where this item sits. */
 type Placed = { ref: PrRef; left: number; top?: number; bottom?: number };
-
-/** Whether a link shows its own address, so Paseo shows no address over it. */
-const showsAddress = (text: string, href: string) => {
-  const shown = text.trim();
-  return shown === href || shown === href.replace(/^https?:\/\//, "");
-};
 
 /**
  * Sits at the bottom of each chat and, on the desktop, shows a card for a link to a pull request or
@@ -65,7 +57,7 @@ export function PrLinkPreview({ theme, openScreen }: PluginChatFooterItemProps) 
     if (!root) return undefined;
     const stop = watchLinks(root, {
       match: (href) => numberLinkOf(href) !== null,
-      onEnter: (href, link, text) => {
+      onEnter: (href, link) => {
         clearShow();
         clearHide();
         showTimer.current = setTimeout(() => {
@@ -77,10 +69,9 @@ export function PrLinkPreview({ theme, openScreen }: PluginChatFooterItemProps) 
           // latest replies sit low in the chat, where the turn's status row and the composer are
           // drawn after this item and would cover a card that reaches them.
           const left = Math.max(0, Math.min(link.left - base.left, base.right - base.left - CARD_WIDTH));
-          const gapAbove = showsAddress(text, href) ? GAP : GAP_BELOW_ADDRESS;
           setPlaced(
-            link.top - view.top >= CARD_ROOM + gapAbove
-              ? { ref, left, bottom: base.top - link.top + gapAbove }
+            link.top - view.top >= CARD_ROOM + GAP
+              ? { ref, left, bottom: base.top - link.top + GAP }
               : { ref, left, top: link.bottom - base.top + GAP },
           );
         }, SHOW_AFTER_MS);
@@ -102,6 +93,11 @@ export function PrLinkPreview({ theme, openScreen }: PluginChatFooterItemProps) 
       clearHide();
     };
   }, [clearHide, hideSoon]);
+
+  // Paseo shows the address over a link whose text is not its address, such as `#123`, right where
+  // the card's buttons are; the card says more, so the address is hidden while the card shows.
+  const shown = placed !== null;
+  useEffect(() => (shown ? hideTooltips() : undefined), [shown]);
 
   if (!pointerUi) return null;
   return (

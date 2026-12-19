@@ -8,7 +8,13 @@ import { Platform } from "react-native";
 
 type Listener = () => void;
 
-declare const document: { activeElement: { tagName?: string; isContentEditable?: boolean } | null } | undefined;
+declare const document:
+  | {
+      activeElement: { tagName?: string; isContentEditable?: boolean } | null;
+      head?: { appendChild(node: unknown): unknown } | null;
+      createElement?: (tag: "style") => { textContent: string | null; remove(): void };
+    }
+  | undefined;
 
 declare const performance: { now(): number } | undefined;
 
@@ -147,16 +153,16 @@ export function scrollerAbove(node: unknown): unknown {
 }
 
 /** A link of the page, as far as watching it goes. */
-type PageLink = Box & { href: string; textContent: string | null; contains(other: unknown): boolean };
+type PageLink = Box & { href: string; contains(other: unknown): boolean };
 
 /**
  * Watches the links inside `root` whose address `match` takes. `onEnter` is called when the pointer
- * comes onto one, with where the link is on the page and its text, and `onLeave` when it leaves it;
- * `onScroll` when `root` scrolls. Returns a cancel function. Does nothing outside the web.
+ * comes onto one, with where the link is on the page, and `onLeave` when it leaves it; `onScroll`
+ * when `root` scrolls. Returns a cancel function. Does nothing outside the web.
  */
 export function watchLinks(
   root: unknown,
-  handlers: { match: (href: string) => boolean; onEnter: (href: string, place: PageRect, text: string) => void; onLeave: () => void; onScroll: () => void },
+  handlers: { match: (href: string) => boolean; onEnter: (href: string, place: PageRect) => void; onLeave: () => void; onScroll: () => void },
 ): () => void {
   if (!pointerUi || !isScroller(root)) return () => {};
   const target = root;
@@ -170,7 +176,7 @@ export function watchLinks(
     if (!link || link === current || !handlers.match(link.href)) return;
     current = link;
     const place = rectOf(link);
-    if (place) handlers.onEnter(link.href, place, link.textContent ?? "");
+    if (place) handlers.onEnter(link.href, place);
   };
   const out = (event?: { target?: unknown; relatedTarget?: unknown }) => {
     if (!current || linkOf(event?.target) !== current || current.contains(event?.relatedTarget)) return;
@@ -214,5 +220,34 @@ export function watchHover(node: unknown, onEnter: Listener, onLeave: Listener):
   return () => {
     target.removeEventListener("pointerenter", onEnter);
     target.removeEventListener("pointerleave", onLeave);
+  };
+}
+
+/** The style that hides Paseo's tooltips, while any card asks for it. */
+let hiding: { style: { remove(): void }; holders: number } | null = null;
+
+/**
+ * Hides the tooltips Paseo shows, such as the address it shows over a link whose text is not its
+ * address, until the returned function is called. They have no mark of their own, so every element
+ * with the tooltip role is hidden meanwhile. Does nothing outside the web.
+ */
+export function hideTooltips(): () => void {
+  if (!pointerUi || typeof document === "undefined" || typeof document.createElement !== "function" || !document.head) return () => {};
+  if (hiding) hiding.holders += 1;
+  else {
+    const style = document.createElement("style");
+    style.textContent = '[role="tooltip"]{visibility:hidden !important}';
+    document.head.appendChild(style);
+    hiding = { style, holders: 1 };
+  }
+  let released = false;
+  return () => {
+    if (released || !hiding) return;
+    released = true;
+    hiding.holders -= 1;
+    if (hiding.holders === 0) {
+      hiding.style.remove();
+      hiding = null;
+    }
   };
 }
