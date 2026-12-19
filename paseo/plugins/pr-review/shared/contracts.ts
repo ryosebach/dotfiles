@@ -95,6 +95,53 @@ export const prDetailSchema = z.object({
 });
 export type PrDetail = z.infer<typeof prDetailSchema>;
 
+/** What a card shows of a pull request a link points at. Enum-like values stay plain strings, as in the list. */
+const prPreviewSchema = z.object({
+  kind: z.literal("pr"),
+  title: z.string(),
+  url: z.string(),
+  /** OPEN, MERGED or CLOSED. */
+  state: z.string(),
+  isDraft: z.boolean(),
+  author: z.string().nullable(),
+  updatedAt: z.string(),
+  additions: z.number().int(),
+  deletions: z.number().int(),
+  changedFiles: z.number().int(),
+  /** APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or null when the repository requires no review. */
+  reviewDecision: z.string().nullable(),
+  /** SUCCESS, FAILURE, ERROR, PENDING or EXPECTED for the head commit, or null without checks. */
+  checks: z.string().nullable(),
+});
+
+/** What a card shows of an issue a link points at. */
+const issuePreviewSchema = z.object({
+  kind: z.literal("issue"),
+  title: z.string(),
+  url: z.string(),
+  /** OPEN or CLOSED. */
+  state: z.string(),
+  /** Why it was closed, such as COMPLETED, NOT_PLANNED or DUPLICATE; null when GitHub does not say. */
+  stateReason: z.string().nullable(),
+  author: z.string().nullable(),
+  updatedAt: z.string(),
+  comments: z.number().int(),
+  labels: z.array(z.string()),
+});
+
+/**
+ * A pull request or an issue, by the number a link points at. Paseo links a `#123` in a reply to
+ * the issue page, which GitHub also serves for a pull request, so the number decides which it is.
+ */
+export const linkPreviewSchema = z.discriminatedUnion("kind", [prPreviewSchema, issuePreviewSchema]);
+export type LinkPreview = z.infer<typeof linkPreviewSchema>;
+
+export const linkPreviewRpc = defineRpc({
+  name: "pr.link.preview",
+  input: prRefSchema,
+  output: linkPreviewSchema,
+});
+
 export const prDetailRpc = defineRpc({
   name: "pr.detail",
   input: prRefSchema.extend({ refresh: z.boolean().optional() }),

@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { sweepSoon } from "./server/cleanup";
-import { filePatch, fileText, listPrs, prDetail } from "./server/github";
+import { filePatch, fileText, linkPreview, listPrs, prDetail } from "./server/github";
 import { prOverview } from "./server/overview";
 import { prStack } from "./server/stack";
 import { archivePrereview, askPrereview, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview, startStackPrereview } from "./server/prereview";
@@ -11,6 +11,7 @@ import {
   editCommentRpc,
   filePatchRpc,
   fileTextRpc,
+  linkPreviewRpc,
   listPrsRpc,
   mergePrRpc,
   prDetailRpc,
@@ -44,6 +45,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(fileTextRpc, ({ headSha, path, ...ref }) => fileText(ref, headSha, path));
   server.handle(prThreadsRpc, (ref) => prThreads(ref));
   server.handle(prOverviewRpc, (ref) => prOverview(ref));
+  server.handle(linkPreviewRpc, (ref) => linkPreview(ref));
   server.handle(prStackRpc, (ref) => prStack(ref));
   server.handle(prereviewStatusRpc, (ref, { paseo }) => {
     sweepSoon(paseo);

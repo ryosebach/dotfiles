@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PrDetail, PrFile, PrList, PrRef, PrSummary } from "../shared/contracts";
+import type { LinkPreview, PrDetail, PrFile, PrList, PrRef, PrSummary } from "../shared/contracts";
 import { gh, graphql, restList } from "./gh";
 
 const PR_FRAGMENT = `
@@ -307,4 +307,83 @@ export async function fileText(ref: PrRef, headSha: string, path: string): Promi
     textCache.delete(oldest);
   }
   return result;
+}
+
+const PREVIEW_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on PullRequest {
+        title url state isDraft updatedAt additions deletions changedFiles reviewDecision
+        author { login }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+      ... on Issue {
+        title url state stateReason updatedAt
+        author { login }
+        comments { totalCount }
+        labels(first: 5) { nodes { name } }
+      }
+    }
+  }
+}`;
+
+type RawPreview = {
+  __typename?: string;
+  title: string;
+  url: string;
+  state: string;
+  updatedAt: string;
+  author?: { login?: string } | null;
+  // A pull request's.
+  isDraft?: boolean;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  reviewDecision?: string | null;
+  commits?: { nodes?: ({ commit?: { statusCheckRollup?: { state?: string } | null } } | null)[] };
+  // An issue's.
+  stateReason?: string | null;
+  comments?: { totalCount?: number };
+  labels?: { nodes?: ({ name?: string } | null)[] };
+};
+
+/** What a card shows of the pull request or issue a link points at, asked of GitHub each time. */
+export async function linkPreview(ref: PrRef): Promise<LinkPreview> {
+  const data = await graphql<{ repository: { issueOrPullRequest: RawPreview | null } | null }>(PREVIEW_QUERY, {
+    owner: ref.owner,
+    repo: ref.repo,
+    number: ref.number,
+  });
+  const item = data.repository?.issueOrPullRequest;
+  if (!item) throw new Error("この PR や Issue は見つかりませんでした。");
+  const author = item.author?.login ?? null;
+  if (item.__typename === "Issue") {
+    return {
+      kind: "issue",
+      title: item.title,
+      url: item.url,
+      state: item.state,
+      stateReason: item.stateReason ?? null,
+      author,
+      updatedAt: item.updatedAt,
+      comments: item.comments?.totalCount ?? 0,
+      labels: (item.labels?.nodes ?? []).flatMap((label) => (label?.name ? [label.name] : [])),
+    };
+  }
+  return {
+    kind: "pr",
+    title: item.title,
+    url: item.url,
+    state: item.state,
+    isDraft: item.isDraft ?? false,
+    author,
+    updatedAt: item.updatedAt,
+    additions: item.additions ?? 0,
+    deletions: item.deletions ?? 0,
+    changedFiles: item.changedFiles ?? 0,
+    reviewDecision: item.reviewDecision ?? null,
+    checks: item.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+  };
 }
