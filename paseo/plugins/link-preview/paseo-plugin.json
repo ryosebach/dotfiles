@@ -1,0 +1,9 @@
+{
+  "id": "link-preview",
+  "name": "Link Preview",
+  "description": "Shows a card for links in agent chats: the title and description of any web page, and the section a link to Paseo's docs points at",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.6"
+  }
+}
