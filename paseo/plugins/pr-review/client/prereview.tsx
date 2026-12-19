@@ -17,6 +17,7 @@ import {
 import { stackRunLayers } from "../shared/stack-run";
 import { severityBadge, timeAgo } from "./labels";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
+import { cleanMarkdown } from "./markdown";
 import { Badge, Button, errorText, type Theme } from "./parts";
 import type { usePrereviewActions } from "./queries";
 
@@ -458,7 +459,8 @@ function ReviewView({
           前のコミットに対するレビューです。行の位置がずれている場合があるので、差分の中には出しません。
         </Text>
       ) : null}
-      {review.summary ? <Markdown>{review.summary}</Markdown> : null}
+      {/* An agent's text loads no images: an image's address would be a way out for an agent with no network. */}
+      {review.summary ? <Markdown>{cleanMarkdown(review.summary)}</Markdown> : null}
       {review.suggestions.length === 0 ? (
         <Text style={muted}>コメントの案はありません。</Text>
       ) : (
@@ -534,7 +536,7 @@ function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggest
       </Pressable>
       {open ? (
         <View style={{ alignItems: "stretch" }}>
-          <Markdown>{suggestion.body}</Markdown>
+          <Markdown>{cleanMarkdown(suggestion.body)}</Markdown>
         </View>
       ) : null}
     </View>
@@ -612,7 +614,7 @@ export function SuggestionCard({
         <Button theme={theme} icon="MessageSquarePlus" label="コメントにする" onPress={onAdopt} />
         <Button theme={theme} icon="X" label="閉じる" onPress={onDismiss} />
       </View>
-      <Markdown>{suggestion.body}</Markdown>
+      <Markdown>{cleanMarkdown(suggestion.body)}</Markdown>
     </View>
   );
 }

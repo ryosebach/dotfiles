@@ -6,7 +6,7 @@ import { ACTIONS } from "./actions";
 import { FALLBACK_DAYS, summarizeActivity } from "./activity";
 import { conversation, filterCounts, matches, type ConversationEntry, type ConversationFilter } from "./conversation";
 import { checkBadge, checkSummary, reviewerBadge, timeAgo, timelineAction } from "./labels";
-import { cleanMarkdown } from "./markdown";
+import { MarkdownBlocks, MarkdownBody, useMarkdownBlocks } from "./markdown-body";
 import { MergeDialog } from "./merge-dialog";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
 import { Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
@@ -491,15 +491,14 @@ function Card({ theme, children }: { theme: Theme; children: ReactNode }) {
 }
 
 function Body({ theme, body }: { theme: Theme; body: string }) {
-  const text = useMemo(() => cleanMarkdown(body), [body]);
   return (
     <Card theme={theme}>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>説明</Text>
-      {text ? (
-        <Markdown>{text}</Markdown>
-      ) : (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14 }}>説明はありません。</Text>
-      )}
+      <MarkdownBody
+        theme={theme}
+        text={body}
+        empty={<Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14 }}>説明はありません。</Text>}
+      />
     </Card>
   );
 }
@@ -626,7 +625,7 @@ const ThreadEntry = memo(function ThreadEntry({
                 <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{comment.author ?? "不明なユーザー"}</Text>
                 {`  ·  ${timeAgo(comment.createdAt)}`}
               </Text>
-              <ThreadBody body={comment.body} />
+              <ThreadBody theme={theme} body={comment.body} />
             </View>
           ))
         : null}
@@ -634,9 +633,8 @@ const ThreadEntry = memo(function ThreadEntry({
   );
 });
 
-function ThreadBody({ body }: { body: string }) {
-  const text = useMemo(() => cleanMarkdown(body), [body]);
-  return <Markdown>{text || "（本文なし）"}</Markdown>;
+function ThreadBody({ theme, body }: { theme: Theme; body: string }) {
+  return <MarkdownBody theme={theme} text={body} empty={<Markdown>（本文なし）</Markdown>} />;
 }
 
 /**
@@ -644,7 +642,7 @@ function ThreadBody({ body }: { body: string }) {
  * or a change request with no text of its own takes one quiet line.
  */
 const TimelineEntry = memo(function TimelineEntry({ theme, item }: { theme: Theme; item: TimelineItem }) {
-  const body = useMemo(() => cleanMarkdown(item.body), [item.body]);
+  const blocks = useMarkdownBlocks(item.body);
   const foldable = item.bot || item.hidden;
   const [open, setOpen] = useState(!foldable);
   const small = theme.fontSize?.sm ?? 12;
@@ -654,7 +652,7 @@ const TimelineEntry = memo(function TimelineEntry({ theme, item }: { theme: Them
   const author = item.author ?? "不明なユーザー";
   const lineComments = item.kind === "review" && item.lineComments > 0 ? `  ·  行コメント ${item.lineComments} 件` : "";
 
-  if (item.kind === "review" && body === "") {
+  if (item.kind === "review" && blocks.length === 0) {
     return (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 4 }}>
         <Icon name={badge.icon} size={14} color={tone} />
@@ -687,7 +685,7 @@ const TimelineEntry = memo(function TimelineEntry({ theme, item }: { theme: Them
         </Pressable>
         <OpenLink theme={theme} url={item.url} />
       </View>
-      {open ? body ? <Markdown>{body}</Markdown> : <Text style={muted}>（本文なし）</Text> : null}
+      {open ? <MarkdownBlocks theme={theme} blocks={blocks} empty={<Text style={muted}>（本文なし）</Text>} /> : null}
     </Card>
   );
 });

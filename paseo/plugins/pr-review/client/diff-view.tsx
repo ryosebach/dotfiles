@@ -1,4 +1,4 @@
-import { FlatList, Icon, Loading, Markdown, TextInput } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type TextInput as NativeTextInput, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
@@ -12,6 +12,7 @@ import { ViewedToggle } from "./file-list";
 import { fileStatus, timeAgo } from "./labels";
 import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
 import { Badge, Button, FIELD_RESET, Message, errorText, isAltEnter, isPlainEscape, openOnGitHub, useFieldFocus, type Theme } from "./parts";
+import { MarkdownBody } from "./markdown-body";
 import { useFilePatch, useFileText, type ReviewActions } from "./queries";
 import { isSingleLine, parseRangeKey, rangeBetween, rangeKey, rowsOfRange, type CommentRange } from "./selection";
 import { lineKey, placeThreads } from "./threads";
@@ -1184,7 +1185,7 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
               }
             />
           ) : (
-            <Markdown>{comment.body}</Markdown>
+            <MarkdownBody theme={theme} text={comment.body} />
           )}
           {comment.pending && comment.mine && state.editingId !== comment.id ? (
             <View style={{ flexDirection: "row", gap: 8 }}>
