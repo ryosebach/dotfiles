@@ -5,6 +5,8 @@
  * - HTML comments are dropped, as GitHub hides them. Pull request templates are full of them.
  * - Images become links. An image in a private repository loads only with a GitHub sign-in, which
  *   the app does not have, so a link that opens the browser works where an image would not.
+ *   `markdownBlocks` takes the lines that hold nothing but images, such as a row of badges, apart,
+ *   for the screen to draw them at their own size; an image among text stays a link.
  * - `<details>`, `<summary>`, `<br>`, `<a>` and plain formatting tags become Markdown or text.
  *
  * Code blocks and inline code stay as they are.
@@ -14,13 +16,17 @@
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
-export function cleanMarkdown(text: string): string {
-  const out: string[] = [];
+/** A line of the text: in a code block, kept as it is, or outside one, with its HTML comments dropped. */
+type Line = { code: boolean; line: string };
+
+/** The lines of a text, telling code blocks apart and dropping HTML comments, which may span lines. */
+function linesOf(text: string): Line[] {
+  const out: Line[] = [];
   let fence: { char: string; size: number } | null = null;
   let inComment = false;
   for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
     if (fence) {
-      out.push(line);
+      out.push({ code: true, line });
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
       if (close && close[1][0] === fence.char && close[1].length >= fence.size) fence = null;
       continue;
@@ -36,20 +42,113 @@ export function cleanMarkdown(text: string): string {
     const open = FENCE.exec(rest);
     if (open) {
       fence = { char: open[1][0], size: open[1].length };
-      out.push(rest);
+      out.push({ code: true, line: rest });
       continue;
     }
     const { kept, openComment } = dropComments(rest);
     inComment = openComment;
     // A line that held only a comment leaves no blank line behind.
     if (kept.trim() === "" && rest.trim() !== "") continue;
-    out.push(outsideInlineCode(kept, (part) => convertHtml(part, isTableRow(kept))));
+    out.push({ code: false, line: kept });
   }
-  return out
+  return out;
+}
+
+/** A line outside code blocks made into Markdown Paseo draws. */
+const cleanLine = (line: string) => outsideInlineCode(line, (part) => convertHtml(part, isTableRow(line)));
+
+const joined = (lines: readonly string[]) =>
+  lines
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+
+export function cleanMarkdown(text: string): string {
+  return joined(linesOf(text).map(({ code, line }) => (code ? line : cleanLine(line))));
 }
+
+/** An image on a line of its own: where it comes from, what it is, where it leads, and the size its tag asks for. */
+export type ImageRef = { alt: string; src: string; href: string | null; width: number | null; height: number | null };
+
+/** Markdown to draw as it is, or a line of images to draw at their own size. */
+export type MarkdownBlock = { kind: "markdown"; text: string } | { kind: "images"; images: ImageRef[] };
+
+/**
+ * The text as `cleanMarkdown` makes it, in blocks: a line that holds nothing but images (Markdown
+ * images, images in links, `<img>` tags, and the `<p>`, `<br>` and spaces around them) becomes a
+ * block of its own. Only a line at the start of a line counts, so an image in a list item, a quote,
+ * a table or indented code stays where it is, as a link.
+ */
+export function markdownBlocks(text: string): MarkdownBlock[] {
+  const blocks: MarkdownBlock[] = [];
+  let lines: string[] = [];
+  const flush = () => {
+    const markdown = joined(lines);
+    if (markdown) blocks.push({ kind: "markdown", text: markdown });
+    lines = [];
+  };
+  for (const { code, line } of linesOf(text)) {
+    const images = code ? null : imageLineOf(line);
+    if (images) {
+      flush();
+      blocks.push({ kind: "images", images });
+    } else lines.push(code ? line : cleanLine(line));
+  }
+  flush();
+  return blocks;
+}
+
+/** A size in pixels an `<img>` asks for; percentages and other units are left to the image. */
+const pixels = (value: string | null): number | null => {
+  const match = value === null ? null : /^\s*(\d{1,5})(?:px)?\s*$/i.exec(value);
+  return match && Number(match[1]) > 0 ? Number(match[1]) : null;
+};
+
+function htmlImage(tag: string, href: string | null): ImageRef | null {
+  const src = attribute(tag, "src");
+  return src ? { alt: attribute(tag, "alt") ?? "", src, href, width: pixels(attribute(tag, "width")), height: pixels(attribute(tag, "height")) } : null;
+}
+
+const MARKDOWN_IMAGE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/;
+const LINKED_IMAGE = /^\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/;
+const HTML_LINKED_IMAGE = /^<a\b[^>]*>\s*(<img\b[^>]*>)\s*<\/a>/i;
+const HTML_IMAGE = /^<img\b[^>]*>/i;
+/** What may stand around images on their line: spaces, line breaks and the tags that only lay them out. */
+const AROUND_IMAGES = /^(?:<br\s*\/?>|&nbsp;|<\/?(?:p|div|center|picture)\b[^>]*>|<source\b[^>]*>)/i;
+
+/** The images of a line that holds nothing else, or null. */
+function imageLineOf(line: string): ImageRef[] | null {
+  if (line.trim() === "" || /^\s/.test(line)) return null;
+  const images: ImageRef[] = [];
+  let rest = line.trim();
+  while (rest !== "") {
+    let match: RegExpExecArray | null;
+    if ((match = LINKED_IMAGE.exec(rest))) images.push({ alt: match[1], src: match[2], href: match[3], width: null, height: null });
+    else if ((match = MARKDOWN_IMAGE.exec(rest))) images.push({ alt: match[1], src: match[2], href: null, width: null, height: null });
+    else if ((match = HTML_LINKED_IMAGE.exec(rest))) {
+      const image = htmlImage(match[1], attribute(match[0], "href"));
+      if (!image) return null;
+      images.push(image);
+    } else if ((match = HTML_IMAGE.exec(rest))) {
+      const image = htmlImage(match[0], null);
+      if (!image) return null;
+      images.push(image);
+    } else if (!(match = AROUND_IMAGES.exec(rest))) return null;
+    rest = rest.slice(match[0].length).trimStart();
+  }
+  return images.length > 0 ? images : null;
+}
+
+/**
+ * Hosts whose images the screen loads as it opens: badges. Loading an image tells its host that the
+ * pull request was opened, so images from anywhere else stay links, opened on purpose.
+ */
+const BADGE_IMAGE = /^https:\/\/(?:img\.shields\.io|badgen\.net|flat\.badgen\.net)\//i;
+
+export const loadsOnOpen = (src: string) => BADGE_IMAGE.test(src);
+
+/** What an image is called where it stays a link. */
+export const imageLabel = (alt: string) => (alt.trim() ? `画像: ${alt.trim()}` : "画像");
 
 /** Removes `<!-- -->` from a line. A comment that does not end on the line hides what follows. */
 function dropComments(line: string): { kept: string; openComment: boolean } {
@@ -86,7 +185,7 @@ const attribute = (tag: string, name: string): string | null => {
   return match ? (match[1] ?? match[2] ?? match[3] ?? null) : null;
 };
 
-const imageLink = (alt: string, url: string) => `[${alt.trim() ? `画像: ${alt.trim()}` : "画像"}](${url})`;
+const imageLink = (alt: string, url: string) => `[${imageLabel(alt)}](${url})`;
 
 function convertHtml(part: string, tableRow: boolean): string {
   return (
