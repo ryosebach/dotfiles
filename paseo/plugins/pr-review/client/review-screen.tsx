@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { PrDetail, PrFile, PrRef, ReviewEvent, Stack, Thread } from "../shared/contracts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
+import { usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
 import { OverviewPane, type OverviewControl } from "./overview";
@@ -326,8 +327,10 @@ function LoadedReview({
   const selectByClick = showFile;
   const submitReady = threadsQuery.isSuccess && !threadsQuery.data.truncated;
 
-  // Keys of this screen. Letter keys do nothing while the user types in the filter or a comment.
-  const scope = useActionScope(SCOPES.review);
+  // Keys of this screen. Letter keys do nothing while the user types in the filter or a comment,
+  // and none work while an image is open over the whole window.
+  const previewing = usePreviewOpen();
+  const scope = useActionScope(SCOPES.review, { active: !previewing });
   const step = (offset: number) => {
     if (visible.length === 0) return;
     const index = visible.findIndex((candidate) => candidate.path === selected);

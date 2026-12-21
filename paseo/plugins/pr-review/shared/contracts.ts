@@ -95,6 +95,16 @@ export const prDetailSchema = z.object({
 });
 export type PrDetail = z.infer<typeof prDetailSchema>;
 
+/**
+ * The bytes of an image of a GitHub text, read by the daemon from GitHub's address of it (one of
+ * `images`) and kept a while, so it still shows once the address's signature has run out.
+ */
+export const imageBytesRpc = defineRpc({
+  name: "pr.image",
+  input: z.object({ url: z.string().max(4096) }),
+  output: z.instanceof(Uint8Array),
+});
+
 /** What a card shows of a pull request a link points at. Enum-like values stay plain strings, as in the list. */
 const prPreviewSchema = z.object({
   kind: z.literal("pr"),
@@ -165,6 +175,11 @@ const commentBodySchema = z.string().trim().min(1).max(65_536);
 export const threadCommentSchema = z.object({
   id: z.string(),
   body: z.string(),
+  /**
+   * GitHub's addresses of the body's images, by the address the body gives each: signed ones of
+   * uploads, valid for five minutes, and GitHub's proxy for the rest. See shared/images.ts.
+   */
+  images: z.record(z.string(), z.string()).default({}),
   author: z.string().nullable(),
   createdAt: z.string(),
   /** In the user's review that has not been submitted yet. Only the user can see it. */
@@ -286,6 +301,11 @@ export const timelineItemSchema = z.object({
   bot: z.boolean(),
   at: z.string(),
   body: z.string(),
+  /**
+   * GitHub's addresses of the body's images, by the address the body gives each: signed ones of
+   * uploads, valid for five minutes, and GitHub's proxy for the rest. See shared/images.ts.
+   */
+  images: z.record(z.string(), z.string()).default({}),
   url: z.string(),
   /** APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED for a review, null for a comment. */
   reviewState: z.string().nullable(),
@@ -336,6 +356,8 @@ export type MergeInfo = z.infer<typeof mergeInfoSchema>;
 /** What GitHub shows on the conversation page of a pull request, apart from the title. */
 export const prOverviewSchema = z.object({
   body: z.string(),
+  /** GitHub's addresses of the description's images, as `images` of a comment. */
+  bodyImages: z.record(z.string(), z.string()).default({}),
   createdAt: z.string(),
   /** MERGEABLE, CONFLICTING, or UNKNOWN while GitHub works it out. */
   mergeable: z.string().nullable(),

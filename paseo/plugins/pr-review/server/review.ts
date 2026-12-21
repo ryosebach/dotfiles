@@ -1,4 +1,5 @@
 import { HEAD_MOVED_MESSAGE, type MergeMethod, type PrRef, type ReviewEvent, type Thread } from "../shared/contracts";
+import { imageSourcesOf } from "../shared/images";
 import { graphql } from "./gh";
 import { forgetList } from "./github";
 
@@ -10,7 +11,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
         totalCount
         nodes {
           id path line diffSide startLine startDiffSide isOutdated isResolved
-          comments(first: 50) { nodes { id body createdAt state viewerDidAuthor author { login } } }
+          comments(first: 50) { nodes { id body bodyHTML createdAt state viewerDidAuthor author { login } } }
         }
       }
     }
@@ -101,6 +102,7 @@ type RawThreads = {
             nodes: ({
               id: string;
               body: string;
+              bodyHTML?: string;
               createdAt: string;
               state: string;
               viewerDidAuthor: boolean;
@@ -194,6 +196,7 @@ export async function prThreads(ref: PrRef): Promise<{ threads: Thread[]; trunca
         .map((comment) => ({
           id: comment.id,
           body: comment.body,
+          images: imageSourcesOf(comment.body, comment.bodyHTML ?? ""),
           author: comment.author?.login ?? null,
           createdAt: comment.createdAt,
           pending: comment.state === "PENDING",
