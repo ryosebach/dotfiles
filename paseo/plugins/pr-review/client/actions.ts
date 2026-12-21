@@ -12,6 +12,7 @@ export const SCOPES = {
   review: "pr-review",
   submit: "pr-review-submit",
   merge: "pr-merge",
+  preview: "pr-image-preview",
 } as const;
 
 export type ActionSpec = {
@@ -75,4 +76,6 @@ export const ACTIONS = {
   reviewKindChanges: { id: "review.kind.changes", title: "送り方を「変更を依頼」にする", combo: "Alt+R", scope: SCOPES.submit },
   // Only inside the merge dialog, which shows what will be merged and how.
   mergeRun: { id: "merge.run", title: "マージを確定する", combo: "Mod+Enter", scope: SCOPES.merge },
+  // Esc closes it too, as the window over the screen takes it.
+  previewClose: { id: "preview.close", title: "画像のプレビューを閉じる", combo: "X", scope: SCOPES.preview },
 } satisfies Record<string, ActionSpec>;

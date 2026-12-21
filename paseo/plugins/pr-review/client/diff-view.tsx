@@ -1185,7 +1185,7 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
               }
             />
           ) : (
-            <MarkdownBody theme={theme} text={comment.body} />
+            <MarkdownBody theme={theme} text={comment.body} images={comment.images} />
           )}
           {comment.pending && comment.mine && state.editingId !== comment.id ? (
             <View style={{ flexDirection: "row", gap: 8 }}>

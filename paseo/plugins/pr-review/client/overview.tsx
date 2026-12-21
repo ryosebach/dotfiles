@@ -213,7 +213,7 @@ export function OverviewPane({
               ) : null}
               {item.type === "activity" ? <ActivityCard theme={theme} data={data} threads={threads} /> : null}
               {item.type === "meta" ? <Meta theme={theme} pr={pr} data={data} /> : null}
-              {item.type === "body" ? <Body theme={theme} body={data.body} /> : null}
+              {item.type === "body" ? <Body theme={theme} body={data.body} images={data.bodyImages} /> : null}
               {item.type === "conversation" ? (
                 <ConversationHeader
                   theme={theme}
@@ -490,13 +490,14 @@ function Card({ theme, children }: { theme: Theme; children: ReactNode }) {
   );
 }
 
-function Body({ theme, body }: { theme: Theme; body: string }) {
+function Body({ theme, body, images }: { theme: Theme; body: string; images: Record<string, string> }) {
   return (
     <Card theme={theme}>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>説明</Text>
       <MarkdownBody
         theme={theme}
         text={body}
+        images={images}
         empty={<Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14 }}>説明はありません。</Text>}
       />
     </Card>
@@ -625,7 +626,7 @@ const ThreadEntry = memo(function ThreadEntry({
                 <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{comment.author ?? "不明なユーザー"}</Text>
                 {`  ·  ${timeAgo(comment.createdAt)}`}
               </Text>
-              <ThreadBody theme={theme} body={comment.body} />
+              <ThreadBody theme={theme} body={comment.body} images={comment.images} />
             </View>
           ))
         : null}
@@ -633,8 +634,8 @@ const ThreadEntry = memo(function ThreadEntry({
   );
 });
 
-function ThreadBody({ theme, body }: { theme: Theme; body: string }) {
-  return <MarkdownBody theme={theme} text={body} empty={<Markdown>（本文なし）</Markdown>} />;
+function ThreadBody({ theme, body, images }: { theme: Theme; body: string; images: Record<string, string> }) {
+  return <MarkdownBody theme={theme} text={body} images={images} empty={<Markdown>（本文なし）</Markdown>} />;
 }
 
 /**
@@ -685,7 +686,7 @@ const TimelineEntry = memo(function TimelineEntry({ theme, item }: { theme: Them
         </Pressable>
         <OpenLink theme={theme} url={item.url} />
       </View>
-      {open ? <MarkdownBlocks theme={theme} blocks={blocks} empty={<Text style={muted}>（本文なし）</Text>} /> : null}
+      {open ? <MarkdownBlocks theme={theme} blocks={blocks} images={item.images} empty={<Text style={muted}>（本文なし）</Text>} /> : null}
     </Card>
   );
 });

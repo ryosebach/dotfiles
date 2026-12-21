@@ -251,3 +251,25 @@ export function hideTooltips(): () => void {
     }
   };
 }
+
+/** What the page offers for drawing bytes as an image: Blob, and URL's object addresses. */
+type ObjectUrls = {
+  Blob?: new (parts: unknown[], options?: { type?: string }) => unknown;
+  URL?: { createObjectURL?: (blob: unknown) => string; revokeObjectURL?: (url: string) => void };
+};
+
+/**
+ * An address the page can load `bytes` from, as an image of `type`, until it is revoked. Null
+ * outside the web.
+ */
+export function objectUrlOf(bytes: Uint8Array, type: string): string | null {
+  const page = globalThis as unknown as ObjectUrls;
+  if (!pointerUi || typeof page.Blob !== "function" || typeof page.URL?.createObjectURL !== "function") return null;
+  return page.URL.createObjectURL(new page.Blob([bytes], { type }));
+}
+
+/** Lets go of an address `objectUrlOf` made. */
+export function revokeObjectUrl(url: string): void {
+  const page = globalThis as unknown as ObjectUrls;
+  if (pointerUi && typeof page.URL?.revokeObjectURL === "function") page.URL.revokeObjectURL(url);
+}

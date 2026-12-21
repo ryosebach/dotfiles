@@ -1,4 +1,5 @@
 import type { ActivityEvent, Check, MergeInfo, PrOverview, PrRef, Reviewer, TimelineItem } from "../shared/contracts";
+import { imageSourcesOf } from "../shared/images";
 import { graphql } from "./gh";
 
 /** Comments and reviews are read from the newest; GitHub shows the older ones. */
@@ -12,7 +13,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod viewerPermission deleteBranchOnMerge
     pullRequest(number: $number) {
-      body createdAt mergeable additions deletions changedFiles
+      body bodyHTML createdAt mergeable additions deletions changedFiles
       state isDraft mergeStateStatus reviewDecision headRefOid isMergeQueueEnabled
       mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
       squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
@@ -38,8 +39,8 @@ query($owner: String!, $repo: String!, $number: Int!) {
         filteredCount
         nodes {
           __typename
-          ... on IssueComment { id url createdAt body isMinimized viewerDidAuthor author { __typename login } }
-          ... on PullRequestReview { id url state submittedAt createdAt body viewerDidAuthor commit { oid } author { __typename login } comments { totalCount } }
+          ... on IssueComment { id url createdAt body bodyHTML isMinimized viewerDidAuthor author { __typename login } }
+          ... on PullRequestReview { id url state submittedAt createdAt body bodyHTML viewerDidAuthor commit { oid } author { __typename login } comments { totalCount } }
         }
       }
       activity: timelineItems(last: ${ACTIVITY_LIMIT}, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) {
@@ -76,6 +77,7 @@ type RawTimelineItem = {
   createdAt?: string;
   submittedAt?: string | null;
   body?: string;
+  bodyHTML?: string;
   isMinimized?: boolean;
   viewerDidAuthor?: boolean;
   state?: string;
@@ -103,6 +105,7 @@ export type RawRepository = {
 
 export type RawOverview = {
   body?: string;
+  bodyHTML?: string;
   createdAt?: string;
   mergeable?: string | null;
   state?: string;
@@ -146,6 +149,7 @@ export function toOverview(pr: RawOverview, repo: RawRepository = {}, viewer: st
   const fetched = pr.timelineItems?.nodes ?? [];
   return {
     body: pr.body ?? "",
+    bodyImages: imageSourcesOf(pr.body ?? "", pr.bodyHTML ?? ""),
     createdAt: pr.createdAt ?? "",
     mergeable: pr.mergeable ?? null,
     commits: pr.commits?.totalCount ?? 0,
@@ -293,6 +297,7 @@ export function toTimelineItem(raw: RawTimelineItem): TimelineItem | null {
     author: raw.author?.login ?? null,
     bot: raw.author?.__typename === "Bot",
     body: raw.body ?? "",
+    images: imageSourcesOf(raw.body ?? "", raw.bodyHTML ?? ""),
     url: raw.url,
     mine: raw.viewerDidAuthor === true,
   };
