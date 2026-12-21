@@ -11,6 +11,7 @@ import {
   fileTextRpc,
   listPrsRpc,
   mergePrRpc,
+  postCommentRpc,
   prDetailRpc,
   prOverviewRpc,
   prStackRpc,
@@ -21,6 +22,7 @@ import {
   prereviewStackStartRpc,
   prereviewStartRpc,
   prereviewStatusRpc,
+  replyRpc,
   setViewedRpc,
   submitReviewRpc,
   type MergeMethod,
@@ -179,7 +181,7 @@ export function useHardRefresh() {
 }
 
 /**
- * Viewed, line comments and submitting, for the head commit the user is looking at. Errors show as
+ * Viewed, line comments, replies and submitting, for the head commit the user is looking at. Errors show as
  * toasts. When new commits arrived, the detail is loaded again so the user sees the new diff.
  */
 export function useReviewActions(ref: PrRef, headSha: string) {
@@ -189,6 +191,8 @@ export function useReviewActions(ref: PrRef, headSha: string) {
   const addCommentCall = useRpc(addCommentRpc);
   const editCommentCall = useRpc(editCommentRpc);
   const deleteCommentCall = useRpc(deleteCommentRpc);
+  const replyCall = useRpc(replyRpc);
+  const commentCall = useRpc(postCommentRpc);
   const submitCall = useRpc(submitReviewRpc);
   const mergeCall = useRpc(mergePrRpc);
 
@@ -222,6 +226,30 @@ export function useReviewActions(ref: PrRef, headSha: string) {
     mutationFn: (input: { path: string; line: number; side: "LEFT" | "RIGHT"; startLine?: number; startSide?: "LEFT" | "RIGHT"; body: string }) =>
       addCommentCall({ ...ref, headSha, ...input }),
     onSuccess: refreshThreads,
+    onError: fail,
+  });
+
+  const reply = useMutation({
+    mutationFn: (input: { threadId: string; body: string; mode: "review" | "now" }) => replyCall({ ...ref, headSha, ...input }),
+    onSuccess: ({ pending }, { mode }) => {
+      void refreshThreads();
+      if (mode === "review" && pending) return;
+      if (mode === "review") toast.error("返信が送信前のレビューに入らず、そのまま公開されました。GitHub で確かめてください。");
+      else toast.show(pending ? "返信は送信前のレビューに入りました" : "返信を送信しました", { variant: "success" });
+      // GitHub shows a reply sent on its own as a review, in the conversation and in the list.
+      void client.invalidateQueries({ queryKey: overviewKey(ref) });
+      void client.invalidateQueries({ queryKey: listKey });
+    },
+    onError: fail,
+  });
+
+  // A comment on the conversation, which GitHub publishes at once.
+  const comment = useMutation({
+    mutationFn: (input: { body: string }) => commentCall({ ...ref, ...input }),
+    onSuccess: () => {
+      toast.show("コメントしました", { variant: "success" });
+      void client.invalidateQueries({ queryKey: overviewKey(ref) });
+    },
     onError: fail,
   });
 
@@ -265,7 +293,7 @@ export function useReviewActions(ref: PrRef, headSha: string) {
     },
   });
 
-  return { viewed, addComment, editComment, deleteComment, submit, merge };
+  return { viewed, addComment, reply, comment, editComment, deleteComment, submit, merge };
 }
 
 export type ReviewActions = ReturnType<typeof useReviewActions>;

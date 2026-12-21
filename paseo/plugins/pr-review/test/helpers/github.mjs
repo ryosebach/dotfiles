@@ -13,6 +13,10 @@ const STATE = process.env.PR_REVIEW_TEST_GITHUB;
  * has `stack: { number, position }`, and `state` when it is not OPEN (MERGED or CLOSED); the stack
  * query is answered from the pull requests served with the same stack number. An issue is served
  * the same way, with `kind: "issue"` and its `stateReason`, `comments` and `labels`.
+ *
+ * Replies and comments are answered only for a pull request served with `writable: true`. Its review threads
+ * are the ids in `threads`, the user's pending review is `pendingReview: { id, comments }`, and
+ * `replyFails: true` makes GitHub refuse each reply.
  */
 export function servePullRequest(pr) {
   const pulls = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
@@ -38,7 +42,11 @@ export function serveStack(stack, changes = {}) {
   for (const number of stack.numbers) servePullRequest(stack.pullRequest(number, changes[number]));
 }
 
-/** Every call so far: `{ kind, pr }`, kind being detail, head, state, overview, stack, files or unexpected. */
+/**
+ * Every call so far: `{ kind, pr }`, kind being detail, head, state, overview, stack, files, write
+ * (the context of a write), pr-id or unexpected. A write also has its `variables`: start-review,
+ * reply, delete-review and comment.
+ */
 export function ghCalls() {
   const file = `${STATE}.calls`;
   if (!existsSync(file)) return [];

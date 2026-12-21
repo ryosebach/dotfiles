@@ -1,5 +1,5 @@
 import { useActionHandler, useActionScope, useRpc } from "@getpaseo/plugin/client";
-import { Markdown } from "@getpaseo/plugin/client/ui";
+import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Image, Modal as WindowModal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
@@ -7,6 +7,8 @@ import { imageBytesRpc } from "../shared/contracts";
 import { imageKeyOf, imageTypeOf, type ImageSources } from "../shared/images";
 import { ACTIONS, SCOPES } from "./actions";
 import { imageLabel, loadsOnOpen, markdownBlocks, type ImageRef, type MarkdownBlock } from "./markdown";
+import { MONOSPACE, diffColors } from "./palette";
+import { changeLinesOf } from "./suggestion";
 import { Button, openOnGitHub, type Theme } from "./parts";
 import { objectUrlOf, revokeObjectUrl } from "./web";
 
@@ -54,19 +56,37 @@ export const useMarkdownBlocks = (text: string) => useMemo(() => markdownBlocks(
  * `images` are GitHub's addresses of the text's images, which the screen loads them from. `empty`
  * shows for a text with nothing to draw.
  */
-export function MarkdownBody({ theme, text, images, empty = null }: { theme: Theme; text: string; images?: ImageSources; empty?: ReactNode }) {
-  return <MarkdownBlocks theme={theme} blocks={useMarkdownBlocks(text)} images={images} empty={empty} />;
+export function MarkdownBody({
+  theme,
+  text,
+  images,
+  suggestionBase,
+  empty = null,
+}: {
+  theme: Theme;
+  text: string;
+  images?: ImageSources;
+  suggestionBase?: readonly string[] | null;
+  empty?: ReactNode;
+}) {
+  return <MarkdownBlocks theme={theme} blocks={useMarkdownBlocks(text)} images={images} suggestionBase={suggestionBase} empty={empty} />;
 }
 
+/**
+ * `suggestionBase` is what a suggested change in the text would replace: the new file's lines the
+ * comment is on, as they read now. Without it, a suggestion shows the lines it puts in only.
+ */
 export function MarkdownBlocks({
   theme,
   blocks,
   images,
+  suggestionBase = null,
   empty = null,
 }: {
   theme: Theme;
   blocks: readonly MarkdownBlock[];
   images?: ImageSources;
+  suggestionBase?: readonly string[] | null;
   empty?: ReactNode;
 }) {
   if (blocks.length === 0) return <>{empty}</>;
@@ -76,6 +96,8 @@ export function MarkdownBlocks({
       {blocks.map((block, index) =>
         block.kind === "markdown" ? (
           <Markdown key={index}>{block.text}</Markdown>
+        ) : block.kind === "suggestion" ? (
+          <SuggestedChange key={index} theme={theme} base={suggestionBase} lines={block.lines} />
         ) : (
           <View key={index} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             {block.images.map((image, at) => (
@@ -83,6 +105,54 @@ export function MarkdownBlocks({
             ))}
           </View>
         ),
+      )}
+    </View>
+  );
+}
+
+/**
+ * A suggested change as GitHub shows it: the lines it takes out in red and the lines it puts in in
+ * green, with the lines both keep between them. Without `base` it shows the lines it puts in.
+ */
+function SuggestedChange({ theme, base, lines }: { theme: Theme; base: readonly string[] | null; lines: readonly string[] }) {
+  const small = theme.fontSize?.sm ?? 12;
+  const code = theme.fontSize?.code ?? 13;
+  const colors = diffColors(theme.colors);
+  const shown = base ? changeLinesOf(base, lines) : lines.map((text) => ({ kind: "add" as const, text }));
+  const unchanged = base !== null && shown.every((line) => line.kind === "same");
+  return (
+    <View style={{ borderWidth: 1, borderColor: theme.colors.border, borderRadius: 6, overflow: "hidden" }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: theme.colors.surface2 }}>
+        <Icon name="FileDiff" size={small} color={theme.colors.foregroundMuted} />
+        <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: small }}>
+          {base ? (unchanged ? "変更の提案（今の行と同じ）" : "変更の提案") : "変更の提案（元の行は差分の中で見られます）"}
+        </Text>
+      </View>
+      {shown.length === 0 ? (
+        <Text style={{ paddingHorizontal: 8, paddingVertical: 4, color: theme.colors.foregroundMuted, fontSize: small }}>（行を消す提案）</Text>
+      ) : (
+        shown.map((line, index) => (
+          <View
+            key={index}
+            style={{
+              flexDirection: "row",
+              backgroundColor: line.kind === "add" ? colors.addBackground : line.kind === "del" ? colors.deleteBackground : undefined,
+            }}
+          >
+            <Text
+              style={{
+                width: 20,
+                textAlign: "center",
+                fontFamily: MONOSPACE,
+                fontSize: code,
+                color: line.kind === "add" ? colors.addMarker : line.kind === "del" ? colors.deleteMarker : theme.colors.foregroundMuted,
+              }}
+            >
+              {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
+            </Text>
+            <Text style={{ flex: 1, paddingRight: 8, fontFamily: MONOSPACE, fontSize: code, color: theme.colors.foreground }}>{line.text || " "}</Text>
+          </View>
+        ))
       )}
     </View>
   );

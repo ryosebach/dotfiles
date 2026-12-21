@@ -23,6 +23,16 @@ export function editDraft(commentId: string): string {
   return `edit|${commentId}`;
 }
 
+/** The key of a reply to a review thread. */
+export function replyDraft(threadId: string): string {
+  return `reply|${threadId}`;
+}
+
+/** The key of the comment box of a pull request's conversation. */
+export function prCommentDraft(ref: PrRef): string {
+  return `comment|${ref.owner}/${ref.repo}#${ref.number}`;
+}
+
 export function readDraft(key: string): string | undefined {
   return drafts.get(key);
 }
