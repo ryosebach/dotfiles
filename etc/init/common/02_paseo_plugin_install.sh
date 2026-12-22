@@ -42,6 +42,16 @@ failed=0
 for manifest in "$DOTPATH"/paseo/plugins/*/paseo-plugin.json; do
 	[ -f "$manifest" ] || continue
 	dir=$(dirname "$manifest")
+	# A plugin that loads npm packages at run time (dependencies in package.json, such as chibi-voice) needs them in
+	# its folder. Lifecycle scripts stay off, as Paseo does for the plugins it installs.
+	if jq -e '(.dependencies // {}) | length > 0' "$dir/package.json" >/dev/null 2>&1 && [ ! -d "$dir/node_modules" ]; then
+		echo "==> Installing npm dependencies of $dir"
+		if ! (cd "$dir" && npm install --ignore-scripts --omit=dev >/dev/null); then
+			echo "==> Could not install the npm dependencies of $dir" >&2
+			failed=1
+			continue
+		fi
+	fi
 	if printf '%s' "$installed" | jq -e --arg dir "$dir" 'any(.[]; .path == $dir)' >/dev/null; then
 		echo "==> Skipping $dir (already installed)"
 	else
