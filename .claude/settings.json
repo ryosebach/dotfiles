@@ -58,8 +58,6 @@
     "deny": [
       "Bash(sudo *)",
       "Bash(git reset *)",
-      "Read(**/*token*)",
-      "Read(!**/design-system/src/themes/tokens.ts)",
       "Read(**/*_key*)",
       "Read(**/*.key)",
       "Read(**/*id_rsa*)",
