@@ -1,0 +1,9 @@
+{
+  "id": "chibi-voice",
+  "name": "読み上げ（chibi-voice）",
+  "description": "Puts a row with a text and a play button in an agent's chat; pressing play speaks the text with chibi-tts's mio voice on that device",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.22.1"
+  }
+}
