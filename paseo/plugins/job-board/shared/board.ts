@@ -16,6 +16,9 @@ export const BOARD_KEY = "job-board.board";
 export const JOB_STATES = ["needs-you", "to-check", "running", "parked", "done"] as const;
 export type JobState = (typeof JOB_STATES)[number];
 
+/** True for the states that wait on the user: a job in them can be ticked done, or replied to. */
+export const waitsOnUser = (state: JobState) => state === "needs-you" || state === "to-check";
+
 /**
  * Bounds that keep the board readable and the stored metadata small. The board travels with the
  * workspace to every app that shows it, so the whole of it has a bound too.
@@ -39,6 +42,8 @@ export const LIMITS = {
   history: 5,
   /** An agent's title, as recorded on the jobs it changed. */
   agentTitle: 80,
+  /** A reply the user sends to a job's agent from the board. It is sent, not stored. */
+  answer: 4000,
   /** The whole board as JSON, in UTF-8 bytes. */
   boardBytes: 128 * 1024,
 } as const;
@@ -81,8 +86,10 @@ export type AgentRecord = z.infer<typeof agentSchema>;
 export const historySchema = z.object({
   state: z.enum(JOB_STATES),
   at: z.string(),
-  /** The id of the agent that set the state, or null when the user ticked the job done. */
+  /** The id of the agent that set the state, or null when the user did: ticked the job done, or replied. */
   by: z.string().nullable(),
+  /** True when the user's reply from the board set the state. */
+  answered: z.boolean().optional().catch(undefined),
 });
 export type HistoryEntry = z.infer<typeof historySchema>;
 
@@ -148,6 +155,20 @@ export const checkItemRpc = defineRpc({
     done: z.boolean(),
   }),
   output: z.object({ changed: z.boolean() }),
+});
+
+/**
+ * Sends the user's reply to a job that waits on the user to the agent that last changed it, and
+ * moves the job back to running. Returns the agent the reply went to.
+ */
+export const answerJobRpc = defineRpc({
+  name: "jobs.answer",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    id: z.number().int().positive(),
+    text: z.string().trim().min(1).max(LIMITS.answer),
+  }),
+  output: z.object({ agentId: z.string() }),
 });
 
 /** The GitHub repository (owner/name) of the workspace's checkout, which a bare `#123` refers to. */

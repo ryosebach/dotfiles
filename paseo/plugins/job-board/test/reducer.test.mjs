@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EMPTY_BOARD, LIMITS } from "../shared/board.ts";
-import { applyChanges, boardBytes, boardText, checkItem, tickJobs } from "../server/reducer.ts";
+import { answerJob, answerMessage, answerTarget, applyChanges, boardBytes, boardText, checkItem, tickJobs } from "../server/reducer.ts";
 
 const T1 = "2026-12-22T01:00:00.000Z";
 const T2 = "2026-12-22T02:00:00.000Z";
@@ -195,4 +195,48 @@ test("the agent's text shows open jobs' checks with the user's ticks, and their 
       "  links: PR (https://github.com/me/dotfiles/pull/31)\n" +
       "#2 [running] Other",
   );
+});
+
+test("a reply goes to the agent that last changed a job that waits on the user", () => {
+  let board = applyChanges(EMPTY_BOARD, [{ title: "Choose", state: "needs-you", note: "A or B?" }], T1, alice);
+  board = applyChanges(board, [{ id: 1, note: "A or B? Or C?" }], T2, bob);
+  const { job, agentId } = answerTarget(board, 1);
+  assert.equal(agentId, "agent-b");
+  assert.equal(job.note, "A or B? Or C?");
+  board = applyChanges(board, [{ id: 1, state: "to-check" }], T2, alice);
+  assert.equal(answerTarget(board, 1).agentId, "agent-a", "a result to check takes a reply too");
+});
+
+test("a reply is refused for a job that is gone, does not wait on the user, or has no agent on record", () => {
+  const board = applyChanges(EMPTY_BOARD, [{ title: "Work" }], T1, alice);
+  assert.throws(() => answerTarget(board, 9), /ジョブ 9 はもうボードにありません/);
+  assert.throws(() => answerTarget(board, 1), /もうあなたを待っていません/);
+  const saved = { nextId: 2, jobs: [{ id: 1, title: "Old", state: "needs-you", note: "", checkedByUser: false, updatedAt: T1 }] };
+  assert.throws(() => answerTarget(saved, 1), /担当のエージェントの記録がありません/);
+});
+
+test("the reply's message names the job and quotes its note", () => {
+  assert.equal(
+    answerMessage({ id: 12, title: "ログイン画面の直し", note: "A と B の\nどちらにしますか？" }, "  A で。\n理由は…  "),
+    "（ジョブボードから）ジョブ 12「ログイン画面の直し」への返事です。\n> A と B の どちらにしますか？\n\nA で。\n理由は…",
+  );
+  assert.equal(answerMessage({ id: 3, title: "Look", note: "" }, "OK"), "（ジョブボードから）ジョブ 3「Look」への返事です。\n\nOK");
+});
+
+test("a job the user replied to goes back to running, with the reply in its history", () => {
+  const board = applyChanges(EMPTY_BOARD, [{ title: "Choose", state: "needs-you" }, { title: "Other" }], T1, alice);
+  const answered = answerJob(board, 1, T2);
+  const [job, other] = answered.jobs;
+  assert.equal(job.state, "running");
+  assert.equal(job.updatedAt, T2);
+  assert.deepEqual(job.history.at(-1), { state: "running", at: T2, by: null, answered: true });
+  assert.deepEqual(job.agent, alice, "the reply leaves the agent in charge as it was");
+  assert.equal(other, board.jobs[1], "other jobs stay as they were");
+});
+
+test("a reply changes nothing when the job moved on or went meanwhile", () => {
+  let board = applyChanges(EMPTY_BOARD, [{ title: "Choose", state: "needs-you" }], T1, alice);
+  board = applyChanges(board, [{ id: 1, state: "done" }], T2, alice);
+  assert.equal(answerJob(board, 1, T3), board, "the same board comes back, so the store saves nothing");
+  assert.equal(answerJob(board, 9, T3), board);
 });

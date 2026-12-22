@@ -3,7 +3,7 @@ import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { JOB_STATES, tickJobsRpc, type Job, type JobState } from "../shared/board";
+import { JOB_STATES, tickJobsRpc, waitsOnUser, type Job, type JobState } from "../shared/board";
 import { JobDetail } from "./job-detail";
 import { LinkPills, NoteText, openableLinks, useRepo, type Navigation } from "./links";
 import { STATE_STYLES, cardTone, stateTone, type CardTone, type Tone } from "./palette";
@@ -30,21 +30,20 @@ function useTick(workspaceId: string): Tick {
   return { run: (ids) => mutation.mutate(ids), pending: mutation.isPending ? (mutation.variables ?? []) : [] };
 }
 
-const tickable = (state: JobState) => state === "needs-you" || state === "to-check";
-
 /** True when some text on the board may hold a `#123`, which needs the workspace's repository. */
 const mentionsReference = (jobs: readonly Job[]) => jobs.some((job) => /#\d/.test(job.note) || /#\d/.test(job.detail ?? ""));
 
 /**
  * Explorer panel that draws the board from the workspace metadata, one section per state in
- * JOB_STATES order, with the done section folded at first. Pressing a job opens its detail view.
- * The writes made from here, ticking jobs done and ticking checks, go through the daemon.
+ * JOB_STATES order, with the done section folded at first. Pressing a job opens its detail view,
+ * with the reply field focused when it was opened from the card's reply button. The writes made from
+ * here, ticking jobs and checks and sending replies, go through the daemon.
  */
 export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
   const board = useBoard(workspaceId);
   const tick = useTick(workspaceId);
   const [showDone, setShowDone] = useState(false);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [opened, setOpened] = useState<{ id: number; answer: boolean } | null>(null);
   const repo = useRepo(workspaceId, useMemo(() => mentionsReference(board.jobs), [board]));
   const groups = useMemo(
     () =>
@@ -53,7 +52,7 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
       ),
     [board],
   );
-  const openJob = openId === null ? undefined : board.jobs.find((job) => job.id === openId);
+  const openJob = opened === null ? undefined : board.jobs.find((job) => job.id === opened.id);
   const padding = layout.compact ? 12 : 14;
 
   if (groups.length === 0) {
@@ -77,7 +76,7 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
             tick={tick}
             repo={repo}
             navigation={navigation}
-            onOpen={setOpenId}
+            onOpen={(id, answer) => setOpened({ id, answer })}
             open={state !== "done" || showDone}
             onToggle={state === "done" ? () => setShowDone((value) => !value) : undefined}
           />
@@ -86,12 +85,13 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
       {openJob ? (
         <JobDetail
           job={openJob}
-          onClose={() => setOpenId(null)}
+          onClose={() => setOpened(null)}
+          focusAnswer={opened?.answer ?? false}
           workspaceId={workspaceId}
           repo={repo}
           theme={theme}
           navigation={navigation}
-          onTick={tickable(openJob.state) ? () => tick.run([openJob.id]) : undefined}
+          onTick={waitsOnUser(openJob.state) ? () => tick.run([openJob.id]) : undefined}
         />
       ) : null}
     </>
@@ -115,7 +115,8 @@ const Section = memo(function Section({
   tick: Tick;
   repo: string | null;
   navigation: Navigation;
-  onOpen: (id: number) => void;
+  /** Opens the job's detail view; `answer` focuses its reply field. */
+  onOpen: (id: number, answer: boolean) => void;
   open: boolean;
   onToggle?: () => void;
 }) {
@@ -173,13 +174,39 @@ const Section = memo(function Section({
               navigation={navigation}
               pending={tick.pending.includes(job.id)}
               onOpen={onOpen}
-              onTick={tickable(state) ? () => tick.run([job.id]) : undefined}
+              onTick={waitsOnUser(state) ? () => tick.run([job.id]) : undefined}
             />
           ))
         : null}
     </View>
   );
 });
+
+/** The button on a card that opens the job's detail view with its reply field ready to type in. */
+function AnswerButton({ jobId, tone, fontSize, onPress }: { jobId: number; tone: Tone; fontSize: number; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`ジョブ ${jobId} に答える`}
+      onPress={onPress}
+      hitSlop={4}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: tone.border,
+        backgroundColor: tone.background,
+      }}
+    >
+      <Icon name="MessageSquareReply" size={12} color={tone.label} />
+      <Text style={{ color: tone.label, fontSize, fontWeight: "600" }}>答える</Text>
+    </Pressable>
+  );
+}
 
 function TickAllButton({ ids, tick, tone, fontSize }: { ids: number[]; tick: Tick; tone: Tone; fontSize: number }) {
   return (
@@ -205,9 +232,10 @@ function TickAllButton({ ids, tick, tone, fontSize }: { ids: number[]; tick: Tic
 }
 
 /**
- * A job's card: everything about the job sits inside it, its links and its tick too. Pressing the
- * card anywhere but on those buttons, or on an address in its note, opens the detail view. The card
- * lights up while the pointer is over any part of it.
+ * A job's card: everything about the job sits inside it, its links and its tick too, and the reply
+ * button of a job that waits on the user's decision. Pressing the card anywhere but on those
+ * buttons, or on an address in its note, opens the detail view. The card lights up while the
+ * pointer is over any part of it.
  */
 const Row = memo(function Row({
   job,
@@ -229,7 +257,8 @@ const Row = memo(function Row({
   repo: string | null;
   navigation: Navigation;
   pending: boolean;
-  onOpen: (id: number) => void;
+  /** Opens the job's detail view; `answer` focuses its reply field. */
+  onOpen: (id: number, answer: boolean) => void;
   onTick?: () => void;
 }) {
   const box = useRef<View>(null);
@@ -251,12 +280,14 @@ const Row = memo(function Row({
   const muted = theme.colors.foregroundMuted;
   const checks = job.checks ?? [];
   const ticked = checks.filter((check) => check.done).length;
+  // A reply goes to the agent that last changed the job, so a job with no agent on record takes none.
+  const canAnswer = job.state === "needs-you" && job.agent !== undefined;
   return (
     <Pressable
       ref={box}
       accessibilityRole="button"
       accessibilityLabel={`ジョブ ${job.id}「${job.title}」の詳細を開く`}
-      onPress={() => onOpen(job.id)}
+      onPress={() => onOpen(job.id, false)}
       style={({ pressed }) => ({
         gap: 8,
         paddingVertical: 8,
@@ -308,9 +339,15 @@ const Row = memo(function Row({
           </Pressable>
         ) : null}
       </View>
-      {links.length > 0 ? (
+      {links.length > 0 || canAnswer ? (
         <View style={{ paddingLeft: 36 }}>
-          <LinkPills links={links} navigation={navigation} theme={theme} borderColor={tone.border} />
+          <LinkPills
+            links={links}
+            navigation={navigation}
+            theme={theme}
+            borderColor={tone.border}
+            before={canAnswer ? <AnswerButton jobId={job.id} tone={tone} fontSize={small} onPress={() => onOpen(job.id, true)} /> : null}
+          />
         </View>
       ) : null}
     </Pressable>

@@ -1,7 +1,7 @@
 import { openExternalUrl, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { memo, useMemo } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { workspaceRepoRpc, type Link } from "../shared/board";
 import { linkTarget, webLink, type LinkTarget } from "../shared/links";
@@ -104,15 +104,19 @@ export function LinkPills({
   navigation,
   theme,
   borderColor,
+  before,
 }: {
   links: readonly OpenableLink[];
   navigation: Navigation;
   theme: Theme;
   borderColor: string;
+  /** A button put first in the row, such as the reply button, wrapping with the links. */
+  before?: ReactNode;
 }) {
   const small = theme.fontSize?.sm ?? 12;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {before}
       {links.map((link, index) => (
         <Pressable
           key={index}

@@ -8,6 +8,7 @@ import {
   type Job,
   type JobState,
   type Link,
+  waitsOnUser,
 } from "../shared/board";
 import { linkTarget } from "../shared/links";
 
@@ -171,6 +172,48 @@ export function checkItem(
     board: { nextId: board.nextId, jobs: board.jobs.map((candidate) => (candidate === job ? { ...job, checks } : candidate)) },
     changed: true,
   };
+}
+
+/**
+ * The job the user replies to from the board, and the agent the reply goes to: the one that last
+ * added or changed the job, which is the one that asked. Only a job that waits on the user takes a
+ * reply. The messages are for the user, who sees them in the app.
+ */
+export function answerTarget(board: Board, id: number): { job: Job; agentId: string } {
+  const job = board.jobs.find((candidate) => candidate.id === id);
+  if (!job) throw new Error(`ジョブ ${id} はもうボードにありません。`);
+  if (!waitsOnUser(job.state)) throw new Error(`ジョブ ${id} は、もうあなたを待っていません。`);
+  if (!job.agent) throw new Error(`ジョブ ${id} には、担当のエージェントの記録がありません。`);
+  return { job, agentId: job.agent.id };
+}
+
+/**
+ * The message that carries the user's reply to the job's agent. It names the job and quotes its
+ * note, which holds the question or what to look at, so that the reply reads on its own in the chat.
+ */
+export function answerMessage(job: Pick<Job, "id" | "title" | "note">, text: string): string {
+  const lines = [`（ジョブボードから）ジョブ ${job.id}「${job.title}」への返事です。`];
+  if (job.note) lines.push(`> ${job.note.replace(/\s*\n\s*/g, " ")}`);
+  lines.push("", text.trim());
+  return lines.join("\n");
+}
+
+/**
+ * Moves a job the user replied to back to running, as its agent picks the reply up, and records the
+ * reply in its history. A job that is gone, or no longer waits on the user, stays as it is, and the
+ * same board comes back, so that nothing is saved.
+ */
+export function answerJob(board: Board, id: number, now: string): Board {
+  const job = board.jobs.find((candidate) => candidate.id === id);
+  if (!job || !waitsOnUser(job.state)) return board;
+  const answered: Job = {
+    ...job,
+    state: "running",
+    checkedByUser: false,
+    updatedAt: now,
+    history: withEntry(job.history, { state: "running", at: now, by: null, answered: true }),
+  };
+  return { nextId: board.nextId, jobs: board.jobs.map((candidate) => (candidate === job ? answered : candidate)) };
 }
 
 function latestFirst(a: Job, b: Job): number {
