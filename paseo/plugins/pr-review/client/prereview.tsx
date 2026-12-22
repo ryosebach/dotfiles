@@ -1,4 +1,4 @@
-import { AgentChat, Icon, Markdown } from "@getpaseo/plugin/client/ui";
+import { AgentChat, Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
@@ -17,7 +17,7 @@ import {
 import { stackRunLayers } from "../shared/stack-run";
 import { severityBadge, timeAgo } from "./labels";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
-import { cleanMarkdown } from "./markdown";
+import { AgentMarkdown } from "./markdown-body";
 import { Badge, Button, errorText, type Theme } from "./parts";
 import type { usePrereviewActions } from "./queries";
 
@@ -460,7 +460,7 @@ function ReviewView({
         </Text>
       ) : null}
       {/* An agent's text loads no images: an image's address would be a way out for an agent with no network. */}
-      {review.summary ? <Markdown>{cleanMarkdown(review.summary)}</Markdown> : null}
+      {review.summary ? <AgentMarkdown text={review.summary} /> : null}
       {review.suggestions.length === 0 ? (
         <Text style={muted}>コメントの案はありません。</Text>
       ) : (
@@ -536,7 +536,7 @@ function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggest
       </Pressable>
       {open ? (
         <View style={{ alignItems: "stretch" }}>
-          <Markdown>{cleanMarkdown(suggestion.body)}</Markdown>
+          <AgentMarkdown text={suggestion.body} />
         </View>
       ) : null}
     </View>
@@ -614,7 +614,7 @@ export function SuggestionCard({
         <Button theme={theme} icon="MessageSquarePlus" label="コメントにする" onPress={onAdopt} />
         <Button theme={theme} icon="X" label="閉じる" onPress={onDismiss} />
       </View>
-      <Markdown>{cleanMarkdown(suggestion.body)}</Markdown>
+      <AgentMarkdown text={suggestion.body} />
     </View>
   );
 }

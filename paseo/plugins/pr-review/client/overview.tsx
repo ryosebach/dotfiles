@@ -4,14 +4,14 @@ import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-na
 import type { Check, PrDetail, PrOverview, PrRef, Reviewer, Thread, TimelineItem } from "../shared/contracts";
 import { ACTIONS } from "./actions";
 import { FALLBACK_DAYS, summarizeActivity } from "./activity";
-import { PrCommentBox, QuoteButton, ThreadReply } from "./composer";
+import { PrCommentBox, QuoteButton, ResolveButton, ThreadReply } from "./composer";
 import { conversation, filterCounts, matches, type ConversationEntry, type ConversationFilter } from "./conversation";
 import { appendToDraft, prCommentDraft, replyDraft } from "./drafts";
 import { checkBadge, checkSummary, reviewerBadge, timeAgo, timelineAction } from "./labels";
 import { MarkdownBlocks, MarkdownBody, useMarkdownBlocks } from "./markdown-body";
 import { MergeDialog } from "./merge-dialog";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
-import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
+import { Avatar, Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { PrereviewPanel } from "./prereview";
 import { quoteOf } from "./quote";
 import { usePrOverview, usePrStack, type ReviewActions, type usePrereview, type usePrereviewActions } from "./queries";
@@ -662,24 +662,36 @@ const ThreadEntry = memo(function ThreadEntry({
         </Pressable>
       </View>
       {open
-        ? thread.comments.map((comment) => (
-            <View key={comment.id} style={{ gap: 2, paddingLeft: 20 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <Text style={muted}>
-                  <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{comment.author ?? "不明なユーザー"}</Text>
-                  {`  ·  ${timeAgo(comment.createdAt)}`}
-                </Text>
-                {/* A reply waiting in the user's pending review; it is edited and deleted in the diff. */}
-                {comment.pending ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: "送信前" }} /> : null}
-                <View style={{ flex: 1 }} />
-                <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
+        ? thread.comments.map((comment, index) => (
+            // Each comment beside its author's avatar, and under a line from the one before, as on GitHub.
+            <View
+              key={comment.id}
+              style={{
+                flexDirection: "row",
+                gap: 8,
+                paddingLeft: 20,
+                ...(index > 0 ? { paddingTop: 10, borderTopWidth: 1, borderColor: theme.colors.border } : {}),
+              }}
+            >
+              <Avatar theme={theme} login={comment.author} url={comment.avatarUrl} />
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", minHeight: 20 }}>
+                  <Text style={muted}>
+                    <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{comment.author ?? "不明なユーザー"}</Text>
+                    {`  ·  ${timeAgo(comment.createdAt)}`}
+                  </Text>
+                  {/* A reply waiting in the user's pending review; it is edited and deleted in the diff. */}
+                  {comment.pending ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: "送信前" }} /> : null}
+                  <View style={{ flex: 1 }} />
+                  <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
+                </View>
+                <ThreadBody theme={theme} body={comment.body} images={comment.images} />
               </View>
-              <ThreadBody theme={theme} body={comment.body} images={comment.images} />
             </View>
           ))
         : null}
       {open ? (
-        <View style={{ paddingLeft: 20 }}>
+        <View style={{ paddingLeft: 20, gap: 8 }}>
           <ThreadReply
             theme={theme}
             threadId={thread.id}
@@ -688,6 +700,7 @@ const ThreadEntry = memo(function ThreadEntry({
             focusRequest={quoteRequest}
             onFocusRequestDone={() => setQuoteRequest(0)}
           />
+          <ResolveButton theme={theme} thread={thread} actions={actions} />
         </View>
       ) : null}
     </Card>

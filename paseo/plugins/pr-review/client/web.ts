@@ -33,8 +33,8 @@ type Box = { getBoundingClientRect(): { top: number; bottom: number } };
 type Scroller = Box & {
   scrollTop: number;
   clientHeight: number;
-  addEventListener(type: string, listener: Listener, options?: { passive?: boolean }): void;
-  removeEventListener(type: string, listener: Listener): void;
+  addEventListener(type: string, listener: Listener, options?: { passive?: boolean; capture?: boolean }): void;
+  removeEventListener(type: string, listener: Listener, options?: { capture?: boolean }): void;
 };
 
 const isBox = (value: unknown): value is Box => typeof (value as Partial<Box> | null)?.getBoundingClientRect === "function";
@@ -153,12 +153,13 @@ export function scrollerAbove(node: unknown): unknown {
 }
 
 /** A link of the page, as far as watching it goes. */
-type PageLink = Box & { href: string; contains(other: unknown): boolean };
+type PageLink = Box & { href: string; contains(other: unknown): boolean; isConnected?: boolean };
 
 /**
  * Watches the links inside `root` whose address `match` takes. `onEnter` is called when the pointer
- * comes onto one, with where the link is on the page, and `onLeave` when it leaves it; `onScroll`
- * when `root` scrolls. Returns a cancel function. Does nothing outside the web.
+ * comes onto one, with where the link is on the page, and `onLeave` when it leaves it, or when it
+ * is gone from the page; `onScroll` when `root` or anything in it scrolls. Returns a cancel
+ * function. Does nothing outside the web.
  */
 export function watchLinks(
   root: unknown,
@@ -172,6 +173,11 @@ export function watchLinks(
     return found && typeof (found as PageLink).href === "string" && isBox(found) ? (found as PageLink) : null;
   };
   const over = (event?: { target?: unknown }) => {
+    // A link redrawn away under the pointer, as a screen shows another file, sends no mouseout.
+    if (current && current.isConnected === false) {
+      current = null;
+      handlers.onLeave();
+    }
     const link = linkOf(event?.target);
     if (!link || link === current || !handlers.match(link.href)) return;
     current = link;
@@ -189,11 +195,12 @@ export function watchLinks(
   };
   target.addEventListener("mouseover", over);
   target.addEventListener("mouseout", out);
-  target.addEventListener("scroll", scroll, { passive: true });
+  // Scrolling does not bubble; caught on its way down, it is heard from every list inside `root`.
+  target.addEventListener("scroll", scroll, { passive: true, capture: true });
   return () => {
     target.removeEventListener("mouseover", over);
     target.removeEventListener("mouseout", out);
-    target.removeEventListener("scroll", scroll);
+    target.removeEventListener("scroll", scroll, { capture: true });
   };
 }
 
@@ -281,4 +288,17 @@ type Field = { setSelectionRange(start: number, end: number): void };
 export function placeCaret(field: unknown, position: number): void {
   if (!pointerUi || typeof (field as Partial<Field> | null)?.setSelectionRange !== "function") return;
   setTimeout(() => (field as Field).setSelectionRange(position, position), 0);
+}
+
+/** An element of the page, as far as setting a CSS property on it goes. */
+type Styled = { style: { setProperty(name: string, value: string): void } };
+
+/**
+ * Makes a multi-line text field as tall as its text, between its least and its greatest height
+ * (CSS `field-sizing: content`, in Chromium 123 and later, which the desktop app has). A height set
+ * on the field still holds. A browser without it keeps the field at its least height.
+ */
+export function fitToText(field: unknown): void {
+  if (!pointerUi || typeof (field as Partial<Styled> | null)?.style?.setProperty !== "function") return;
+  (field as Styled).style.setProperty("field-sizing", "content");
 }

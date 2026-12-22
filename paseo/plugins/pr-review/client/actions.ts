@@ -47,6 +47,10 @@ export const ACTIONS = {
   fileFilter: { id: "file.filter", title: "PR：ファイルを絞り込む", combo: "/", scope: SCOPES.review },
   fileOnlyUnviewed: { id: "filter.unviewed", title: "PR：未チェックのファイルだけにする（切り替え）", combo: "U", scope: SCOPES.review },
   fileGitHub: { id: "file.github", title: "PR：ファイルを GitHub で開く", combo: "G", scope: SCOPES.review },
+  // The keys a browser such as Arc or Chrome copies the page's address with. The extra-shortcuts
+  // plugin goes back to the chat on them, in a workspace only; on this screen, which is no
+  // workspace, keys bound to an active scope are tried first anyway.
+  copyLink: { id: "link.copy", title: "PR：リンクをコピー", combo: "Cmd+Shift+C", scope: SCOPES.review },
   reviewRefresh: { id: "review.refresh", title: "PR：再取得", combo: "R", scope: SCOPES.review },
   // The arrows scroll the view on screen and never leave the file, beside J and K, which go to
   // the next file (and scroll the overview by a larger part).

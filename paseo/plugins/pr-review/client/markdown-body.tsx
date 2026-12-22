@@ -1,12 +1,12 @@
 import { useActionHandler, useActionScope, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Image, Modal as WindowModal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { imageBytesRpc } from "../shared/contracts";
 import { imageKeyOf, imageTypeOf, type ImageSources } from "../shared/images";
 import { ACTIONS, SCOPES } from "./actions";
-import { imageLabel, loadsOnOpen, markdownBlocks, type ImageRef, type MarkdownBlock } from "./markdown";
+import { cleanMarkdown, imageLabel, loadsOnOpen, markdownBlocks, type ImageRef, type MarkdownBlock } from "./markdown";
 import { MONOSPACE, diffColors } from "./palette";
 import { changeLinesOf } from "./suggestion";
 import { Button, openOnGitHub, type Theme } from "./parts";
@@ -47,8 +47,27 @@ function useCountedPreview(): void {
   }, []);
 }
 
+/**
+ * The repository (`owner/name`) a `#123` in a text refers to, which makes it a link to that issue
+ * or pull request: on a pull request's screen, the pull request's own. Elsewhere `#123` stays text.
+ */
+export const ReferenceRepo = createContext<string | null>(null);
+
 /** The blocks of a GitHub text, made once per text. */
-export const useMarkdownBlocks = (text: string) => useMemo(() => markdownBlocks(text), [text]);
+export const useMarkdownBlocks = (text: string) => {
+  const repo = useContext(ReferenceRepo);
+  return useMemo(() => markdownBlocks(text, repo), [text, repo]);
+};
+
+/**
+ * An agent's text, such as a pre-review's summary, with every image left a link: an image's address
+ * would be a way out for an agent with no network. A `#123` in it links as in GitHub's texts.
+ */
+export function AgentMarkdown({ text }: { text: string }) {
+  const repo = useContext(ReferenceRepo);
+  const markdown = useMemo(() => cleanMarkdown(text, repo), [text, repo]);
+  return <Markdown>{markdown}</Markdown>;
+}
 
 /**
  * A GitHub text, such as a description or a comment. Lines of nothing but images are drawn at the
@@ -98,6 +117,8 @@ export function MarkdownBlocks({
           <Markdown key={index}>{block.text}</Markdown>
         ) : block.kind === "suggestion" ? (
           <SuggestedChange key={index} theme={theme} base={suggestionBase} lines={block.lines} />
+        ) : block.kind === "table" ? (
+          <ImageTable key={index} theme={theme} table={block} images={images} />
         ) : (
           <View key={index} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             {block.images.map((image, at) => (
@@ -106,6 +127,68 @@ export function MarkdownBlocks({
           </View>
         ),
       )}
+    </View>
+  );
+}
+
+const FLEX_ALIGN = { left: "flex-start", center: "center", right: "flex-end" } as const;
+
+/** A heading with no Markdown in it, drawn bold as GitHub draws a table's headings. */
+const PLAIN_HEADING = /^[^*_`~[\]<>!|\\&#]*$/;
+
+/**
+ * A table with images in it, drawn cell by cell, as Paseo's Markdown view would draw the images as
+ * links. The columns share the width, and an image is as wide as it is or as its column, whichever
+ * is less, like a comparison of screenshots side by side on GitHub. A plain heading is bold; any
+ * other text is Markdown.
+ */
+function ImageTable({ theme, table, images }: { theme: Theme; table: Extract<MarkdownBlock, { kind: "table" }>; images?: ImageSources }) {
+  const border = theme.colors.border;
+  return (
+    <View style={{ borderWidth: 1, borderColor: border, borderRadius: 6, overflow: "hidden" }}>
+      {[table.header, ...table.rows].map((cells, row) => (
+        <View
+          key={row}
+          style={{ flexDirection: "row", borderTopWidth: row === 0 ? 0 : 1, borderColor: border, backgroundColor: row === 0 ? theme.colors.surface2 : undefined }}
+        >
+          {cells.map((parts, column) => {
+            const align = table.align[column];
+            return (
+              <View
+                key={column}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: 8,
+                  gap: 6,
+                  borderLeftWidth: column === 0 ? 0 : 1,
+                  borderColor: border,
+                  alignItems: align ? FLEX_ALIGN[align] : "stretch",
+                }}
+              >
+                {parts.map((part, at) =>
+                  part.kind === "images" ? (
+                    <View
+                      key={at}
+                      style={{ alignSelf: "stretch", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, justifyContent: align ? FLEX_ALIGN[align] : "flex-start" }}
+                    >
+                      {part.images.map((image, place) => (
+                        <LineImage key={place} theme={theme} image={image} source={sourceOf(image.src, images)} />
+                      ))}
+                    </View>
+                  ) : row === 0 && PLAIN_HEADING.test(part.text) ? (
+                    <Text key={at} style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600", textAlign: align ?? "left" }}>
+                      {part.text}
+                    </Text>
+                  ) : (
+                    <Markdown key={at}>{part.text}</Markdown>
+                  ),
+                )}
+              </View>
+            );
+          })}
+        </View>
+      ))}
     </View>
   );
 }

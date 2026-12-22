@@ -23,6 +23,7 @@ import {
   prereviewStartRpc,
   prereviewStatusRpc,
   replyRpc,
+  resolveThreadRpc,
   setViewedRpc,
   submitReviewRpc,
   type MergeMethod,
@@ -30,6 +31,7 @@ import {
   type PrRef,
   type PrereviewEffort,
   type ReviewEvent,
+  type Thread,
 } from "../shared/contracts";
 import { errorText } from "./parts";
 
@@ -192,6 +194,7 @@ export function useReviewActions(ref: PrRef, headSha: string) {
   const editCommentCall = useRpc(editCommentRpc);
   const deleteCommentCall = useRpc(deleteCommentRpc);
   const replyCall = useRpc(replyRpc);
+  const resolveCall = useRpc(resolveThreadRpc);
   const commentCall = useRpc(postCommentRpc);
   const submitCall = useRpc(submitReviewRpc);
   const mergeCall = useRpc(mergePrRpc);
@@ -241,6 +244,34 @@ export function useReviewActions(ref: PrRef, headSha: string) {
       void client.invalidateQueries({ queryKey: listKey });
     },
     onError: fail,
+  });
+
+  // Resolving a thread, or unresolving it, which everyone sees at once. The overview counts the
+  // unresolved threads, so it is read again too.
+  const resolve = useMutation({
+    mutationFn: (input: { threadId: string; resolved: boolean }) => resolveCall({ ...ref, ...input }),
+    // The thread shows its new state at once, with the button to undo it; a failure loads the
+    // threads again. Whoever may resolve a thread may unresolve it, until GitHub says otherwise.
+    onMutate: ({ threadId, resolved }) => {
+      client.setQueryData<{ threads: Thread[]; truncated: boolean }>(threadsKey(ref), (data) =>
+        data
+          ? {
+              ...data,
+              threads: data.threads.map((thread) =>
+                thread.id === threadId ? { ...thread, resolved, canResolve: thread.canResolve || !resolved, canUnresolve: thread.canUnresolve || resolved } : thread,
+              ),
+            }
+          : data,
+      );
+    },
+    onSuccess: () => {
+      void refreshThreads();
+      void client.invalidateQueries({ queryKey: overviewKey(ref) });
+    },
+    onError: (error) => {
+      fail(error);
+      void refreshThreads();
+    },
   });
 
   // A comment on the conversation, which GitHub publishes at once.
@@ -293,7 +324,7 @@ export function useReviewActions(ref: PrRef, headSha: string) {
     },
   });
 
-  return { viewed, addComment, reply, comment, editComment, deleteComment, submit, merge };
+  return { viewed, addComment, reply, resolve, comment, editComment, deleteComment, submit, merge };
 }
 
 export type ReviewActions = ReturnType<typeof useReviewActions>;

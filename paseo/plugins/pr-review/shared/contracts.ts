@@ -181,6 +181,8 @@ export const threadCommentSchema = z.object({
    */
   images: z.record(z.string(), z.string()).default({}),
   author: z.string().nullable(),
+  /** GitHub's address of the author's avatar, on avatars.githubusercontent.com. */
+  avatarUrl: z.string().nullable().default(null),
   createdAt: z.string(),
   /** In the user's review that has not been submitted yet. Only the user can see it. */
   pending: z.boolean(),
@@ -200,6 +202,9 @@ export const threadSchema = z.object({
   startSide: z.string().nullable(),
   outdated: z.boolean(),
   resolved: z.boolean(),
+  /** Whether GitHub lets the user mark the thread resolved, or unresolved again. */
+  canResolve: z.boolean().default(false),
+  canUnresolve: z.boolean().default(false),
   comments: z.array(threadCommentSchema),
 });
 export type Thread = z.infer<typeof threadSchema>;
@@ -250,6 +255,17 @@ export const replyRpc = defineRpc({
     mode: z.enum(["review", "now"]),
   }),
   output: z.object({ pending: z.boolean() }),
+});
+
+/**
+ * Marks a review thread resolved, or unresolved again, as GitHub's "Resolve conversation" does.
+ * Everyone sees it at once. It is about the conversation, not the lines of a commit, so it carries
+ * no head commit. Gives the thread's state after.
+ */
+export const resolveThreadRpc = defineRpc({
+  name: "pr.thread.resolve",
+  input: prRefSchema.extend({ threadId: z.string().min(1), resolved: z.boolean() }),
+  output: z.object({ resolved: z.boolean() }),
 });
 
 /** A comment on the pull request's conversation, published at once. */

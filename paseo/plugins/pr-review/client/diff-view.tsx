@@ -6,13 +6,13 @@ import { JUMP_STEP_MS, afterJumpMove, jumpMove, startJump, type JumpLook } from 
 import { commentTarget, parsePatch, type DiffRow, type HunkRow } from "./diff";
 import { EXPAND_STEP, expandGap, splitLines, withExpansions, type Expansion } from "./expand";
 import { grammarFor, highlightRows, type Token } from "./highlight";
-import { Composer, QuoteButton, ThreadReply } from "./composer";
+import { Composer, QuoteButton, ResolveButton, ThreadReply } from "./composer";
 import { appendToDraft, draftLines, draftRevision, dropDraft, editDraft, newCommentDraft, replyDraft } from "./drafts";
 import { SuggestionCard, markHandled, type PlacedSuggestion } from "./prereview";
 import { ViewedToggle } from "./file-list";
 import { fileStatus, timeAgo } from "./labels";
 import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
-import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
+import { Avatar, Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { MarkdownBody } from "./markdown-body";
 import { useFilePatch, useFileText, type ReviewActions } from "./queries";
 import { quoteOf } from "./quote";
@@ -1184,53 +1184,60 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
           {label ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>{label}</Text> : null}
         </View>
       ) : null}
-      {thread.comments.map((comment) => (
-        <View key={comment.id} style={{ gap: 4 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "700" }}>{comment.author ?? "不明"}</Text>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>{timeAgo(comment.createdAt)}</Text>
-            {comment.pending ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: "送信前" }} /> : null}
-            <View style={{ flex: 1 }} />
-            <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
-          </View>
-          {state.editingId === comment.id ? (
-            <Composer
-              theme={theme}
-              indent={0}
-              draftKey={editDraft(comment.id)}
-              initial={comment.body}
-              submitLabel="保存"
-              busy={state.actions.editComment.isPending}
-              onClose={() => state.setEditingId(null)}
-              onSubmit={(text) =>
-                state.actions.editComment.mutateAsync({ commentId: comment.id, body: text }).then(() => {
-                  dropDraft(editDraft(comment.id));
-                  state.setEditingId(null);
-                })
-              }
-            />
-          ) : (
-            <MarkdownBody theme={theme} text={comment.body} images={comment.images} suggestionBase={suggestionBase} />
-          )}
-          {comment.pending && comment.mine && state.editingId !== comment.id ? (
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <Button theme={theme} icon="Pencil" label="編集" onPress={() => state.setEditingId(comment.id)} />
-              {confirmingDelete === comment.id ? (
-                <>
-                  <Button
-                    theme={theme}
-                    icon="Trash2"
-                    label={state.actions.deleteComment.isPending ? "削除中" : "削除する"}
-                    disabled={state.actions.deleteComment.isPending}
-                    onPress={() => state.actions.deleteComment.mutate(comment.id, { onSettled: () => setConfirmingDelete(null) })}
-                  />
-                  <Button theme={theme} icon="X" label="やめる" onPress={() => setConfirmingDelete(null)} />
-                </>
-              ) : (
-                <Button theme={theme} icon="Trash2" label="削除" onPress={() => setConfirmingDelete(comment.id)} />
-              )}
+      {thread.comments.map((comment, index) => (
+        // Each comment beside its author's avatar, and under a line from the one before, as on GitHub.
+        <View
+          key={comment.id}
+          style={{ flexDirection: "row", gap: 8, ...(index > 0 ? { paddingTop: 10, borderTopWidth: 1, borderColor: theme.colors.border } : {}) }}
+        >
+          <Avatar theme={theme} login={comment.author} url={comment.avatarUrl} />
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", minHeight: 20 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "700" }}>{comment.author ?? "不明"}</Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>{timeAgo(comment.createdAt)}</Text>
+              {comment.pending ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: "送信前" }} /> : null}
+              <View style={{ flex: 1 }} />
+              <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
             </View>
-          ) : null}
+            {state.editingId === comment.id ? (
+              <Composer
+                theme={theme}
+                indent={0}
+                draftKey={editDraft(comment.id)}
+                initial={comment.body}
+                submitLabel="保存"
+                busy={state.actions.editComment.isPending}
+                onClose={() => state.setEditingId(null)}
+                onSubmit={(text) =>
+                  state.actions.editComment.mutateAsync({ commentId: comment.id, body: text }).then(() => {
+                    dropDraft(editDraft(comment.id));
+                    state.setEditingId(null);
+                  })
+                }
+              />
+            ) : (
+              <MarkdownBody theme={theme} text={comment.body} images={comment.images} suggestionBase={suggestionBase} />
+            )}
+            {comment.pending && comment.mine && state.editingId !== comment.id ? (
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <Button theme={theme} icon="Pencil" label="編集" onPress={() => state.setEditingId(comment.id)} />
+                {confirmingDelete === comment.id ? (
+                  <>
+                    <Button
+                      theme={theme}
+                      icon="Trash2"
+                      label={state.actions.deleteComment.isPending ? "削除中" : "削除する"}
+                      disabled={state.actions.deleteComment.isPending}
+                      onPress={() => state.actions.deleteComment.mutate(comment.id, { onSettled: () => setConfirmingDelete(null) })}
+                    />
+                    <Button theme={theme} icon="X" label="やめる" onPress={() => setConfirmingDelete(null)} />
+                  </>
+                ) : (
+                  <Button theme={theme} icon="Trash2" label="削除" onPress={() => setConfirmingDelete(comment.id)} />
+                )}
+              </View>
+            ) : null}
+          </View>
         </View>
       ))}
       <ThreadReply
@@ -1242,6 +1249,7 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
         focusRequest={quoteRequest}
         onFocusRequestDone={() => setQuoteRequest(0)}
       />
+      <ResolveButton theme={theme} thread={thread} actions={state.actions} />
     </View>
   );
 }

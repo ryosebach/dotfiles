@@ -4,9 +4,9 @@
  * the tests serve (github.mjs), and fails any other call. Every call is logged, so the tests can
  * check that none failed unseen: the plugin swallows some failures, such as a missing overview.
  *
- * Replies to review threads and comments on the conversation (server/review.ts) are answered only
- * for a pull request served with `writable: true`, so a write about any other pull request, such as
- * one a pre-review made, still fails. Each write is logged with its variables.
+ * Replies to review threads, resolving them, and comments on the conversation (server/review.ts)
+ * are answered only for a pull request served with `writable: true`, so a write about any other pull
+ * request, such as one a pre-review made, still fails. Each write is logged with its variables.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
@@ -51,6 +51,8 @@ function variables(rest) {
 
 /** The queries the plugin runs, told apart by what they select. Anything else, mutations included, fails. */
 const QUERIES = [
+  // Before "pr-id": it asks for the pull request's id too.
+  ["thread-state", /isResolved viewerCanResolve viewerCanUnresolve pullRequest \{ id \}/],
   ["write", /reviews\(states: PENDING/],
   ["pr-id", /pullRequest\(number: \$number\) \{ id \}/],
   ["detail", /viewerViewedState/],
@@ -114,17 +116,36 @@ function writeContext(pr, thread) {
   return { data: { ...data, node: { pullRequest: { id: nodeIdOf(owner) } } } };
 }
 
-/** The writes of replies and of comments on the conversation, told apart by their mutation. */
+/**
+ * A thread's state, what the user may do with it, and its pull request, beside the pull request it is
+ * to be on. A thread is resolved when its pull request is served with it in `resolvedThreads`; the
+ * user may resolve or unresolve it unless the pull request is served with `cannotResolve: true`.
+ */
+function threadState(pr, thread) {
+  const data = { repository: { pullRequest: { id: nodeIdOf(pr) } } };
+  const owner = Object.values(servedPulls()).find((other) => (other.threads ?? []).includes(thread));
+  if (!owner) return { data: { ...data, node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${thread}'` }] };
+  const resolved = (owner.resolvedThreads ?? []).includes(thread);
+  const may = owner.cannotResolve !== true;
+  return {
+    data: { ...data, node: { isResolved: resolved, viewerCanResolve: may && !resolved, viewerCanUnresolve: may && resolved, pullRequest: { id: nodeIdOf(owner) } } },
+  };
+}
+
+/** The writes of replies, of resolving threads and of comments on the conversation, told apart by their mutation. */
 const MUTATIONS = [
   ["start-review", /addPullRequestReview\(input: \{ pullRequestId: \$id, commitOID: \$sha \}\)/],
   ["reply", /addPullRequestReviewThreadReply\(/],
+  ["resolve", /\bresolveReviewThread\(/],
+  ["unresolve", /\bunresolveReviewThread\(/],
   ["delete-review", /deletePullRequestReview\(/],
   ["comment", /addComment\(input: \{ subjectId: \$id/],
 ];
 
 /**
  * A write, on the pull request it is about. A reply fails when the pull request is served with
- * `replyFails: true`; otherwise it is pending when it went into a review.
+ * `replyFails: true`; otherwise it is pending when it went into a review. Resolving a thread, or
+ * unresolving it, leaves it as it was when the pull request is served with `resolveFails: true`.
  */
 function write(query, values) {
   const kind = MUTATIONS.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this mutation");
@@ -134,7 +155,9 @@ function write(query, values) {
       ? pulls.find((candidate) => nodeIdOf(candidate) === values.id)
       : kind === "reply"
         ? pulls.find((candidate) => (candidate.threads ?? []).includes(values.threadId))
-        : pulls.find((candidate) => candidate.pendingReview?.id === values.id || startedReviewIdOf(candidate) === values.id);
+        : kind === "resolve" || kind === "unresolve"
+          ? pulls.find((candidate) => (candidate.threads ?? []).includes(values.thread))
+          : pulls.find((candidate) => candidate.pendingReview?.id === values.id || startedReviewIdOf(candidate) === values.id);
   if (!pr?.writable) unexpected(`${kind} on a pull request that is not served as writable`);
   const { query: _query, ...logged } = values;
   log({ kind, pr: `${pr.owner}/${pr.repo}#${pr.number}`, variables: logged });
@@ -142,6 +165,10 @@ function write(query, values) {
   if (kind === "start-review") data = { data: { addPullRequestReview: { pullRequestReview: { id: startedReviewIdOf(pr) } } } };
   else if (kind === "delete-review") data = { data: { deletePullRequestReview: { clientMutationId: null } } };
   else if (kind === "comment") data = { data: { addComment: { commentEdge: { node: { url: `${pr.url}#issuecomment-1` } } } } };
+  else if (kind === "resolve" || kind === "unresolve") {
+    const field = `${kind}ReviewThread`;
+    data = { data: { [field]: { thread: { isResolved: pr.resolveFails ? kind === "unresolve" : kind === "resolve" } } } };
+  }
   else if (pr.replyFails) data = { data: { addPullRequestReviewThreadReply: null }, errors: [{ message: "Something went wrong while executing your query." }] };
   else data = { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${pr.number}`, state: values.reviewId ? "PENDING" : "SUBMITTED" } } } };
   process.stdout.write(JSON.stringify(data));
@@ -154,6 +181,7 @@ function graphql() {
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
   const pr = pullRequest(owner, repo, number);
   if (kind === "write") return reply(kind, pr, writeContext(pr, values.thread));
+  if (kind === "thread-state") return reply(kind, pr, threadState(pr, values.thread));
   if (kind === "pr-id") return reply(kind, pr, { data: { repository: { pullRequest: { id: nodeIdOf(pr) } } } });
   if (kind === "head") return reply(kind, pr, { data: { repository: { pullRequest: { headRefOid: pr.headSha } } } });
   if (kind === "state") return reply(kind, pr, { data: { repository: { pullRequest: { state: pr.state ?? "OPEN" } } } });

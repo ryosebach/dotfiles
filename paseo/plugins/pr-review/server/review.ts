@@ -10,8 +10,8 @@ query($owner: String!, $repo: String!, $number: Int!) {
       reviewThreads(first: 100) {
         totalCount
         nodes {
-          id path line diffSide startLine startDiffSide isOutdated isResolved
-          comments(first: 50) { nodes { id body bodyHTML createdAt state viewerDidAuthor author { login } } }
+          id path line diffSide startLine startDiffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
+          comments(first: 50) { nodes { id body bodyHTML createdAt state viewerDidAuthor author { login avatarUrl(size: 64) } } }
         }
       }
     }
@@ -51,6 +51,23 @@ query($id: ID!) {
       pullRequest { number repository { name owner { login } } }
     }
   }
+}`;
+
+/** A thread's state, what GitHub lets the user do with it, and its pull request, beside the one it is to be on. */
+const THREAD_STATE_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!, $thread: ID!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id } }
+  node(id: $thread) { ... on PullRequestReviewThread { isResolved viewerCanResolve viewerCanUnresolve pullRequest { id } } }
+}`;
+
+const RESOLVE_THREAD = `
+mutation($thread: ID!) {
+  resolveReviewThread(input: { threadId: $thread }) { thread { isResolved } }
+}`;
+
+const UNRESOLVE_THREAD = `
+mutation($thread: ID!) {
+  unresolveReviewThread(input: { threadId: $thread }) { thread { isResolved } }
 }`;
 
 /** The pull request's node id, for a comment on its conversation. */
@@ -128,6 +145,9 @@ export const OTHER_THREAD_MESSAGE = "このスレッドは、開いている PR 
 export const PENDING_REVIEW_EXISTS_MESSAGE =
   "送信前のレビューがあるので、返信だけを先に送ることはできません。返信をレビューに入れて、レビューと一緒に送信してください。";
 const REPLY_REFUSED_MESSAGE = "GitHub が返信を受け付けませんでした。";
+export const CANNOT_RESOLVE_MESSAGE = "このスレッドを解決済みにする権限がありません。";
+export const CANNOT_UNRESOLVE_MESSAGE = "このスレッドを未解決に戻す権限がありません。";
+const RESOLVE_REFUSED_MESSAGE = "GitHub がスレッドの状態を変えませんでした。";
 
 type RawThreads = {
   repository: {
@@ -143,6 +163,8 @@ type RawThreads = {
           startDiffSide: string | null;
           isOutdated: boolean;
           isResolved: boolean;
+          viewerCanResolve?: boolean;
+          viewerCanUnresolve?: boolean;
           comments: {
             nodes: ({
               id: string;
@@ -151,7 +173,7 @@ type RawThreads = {
               createdAt: string;
               state: string;
               viewerDidAuthor: boolean;
-              author: { login: string } | null;
+              author: { login: string; avatarUrl?: string | null } | null;
             } | null)[] | null;
           };
         } | null)[] | null;
@@ -256,6 +278,8 @@ export async function prThreads(ref: PrRef): Promise<{ threads: Thread[]; trunca
       startSide: thread.startDiffSide,
       outdated: thread.isOutdated,
       resolved: thread.isResolved,
+      canResolve: thread.viewerCanResolve === true,
+      canUnresolve: thread.viewerCanUnresolve === true,
       comments: (thread.comments.nodes ?? [])
         .filter((comment): comment is NonNullable<typeof comment> => comment !== null)
         .map((comment) => ({
@@ -263,6 +287,7 @@ export async function prThreads(ref: PrRef): Promise<{ threads: Thread[]; trunca
           body: comment.body,
           images: imageSourcesOf(comment.body, comment.bodyHTML ?? ""),
           author: comment.author?.login ?? null,
+          avatarUrl: comment.author?.avatarUrl ?? null,
           createdAt: comment.createdAt,
           pending: comment.state === "PENDING",
           mine: comment.viewerDidAuthor,
@@ -338,6 +363,41 @@ export function replyToThread(ref: PrRef, headSha: string, threadId: string, bod
       if (startedHere) await graphql(DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
       throw error;
     }
+  });
+}
+
+type RawThreadState = {
+  repository: { pullRequest: { id: string } | null } | null;
+  node?: { isResolved?: boolean; viewerCanResolve?: boolean; viewerCanUnresolve?: boolean; pullRequest?: { id: string } | null } | null;
+};
+
+type RawResolved = {
+  resolveReviewThread?: { thread: { isResolved: boolean } | null } | null;
+  unresolveReviewThread?: { thread: { isResolved: boolean } | null } | null;
+};
+
+/**
+ * Marks a review thread resolved, or unresolved again, as GitHub's "Resolve conversation" and
+ * "Unresolve conversation" do. Only a thread of the pull request the user is looking at, and only as
+ * far as GitHub lets the user; a thread already so is left as it is. Everyone sees the change at
+ * once. It is about the conversation, not the lines of a commit, so it is not tied to the head
+ * commit the user saw. Says the thread's state after.
+ */
+export function setThreadResolved(ref: PrRef, threadId: string, resolved: boolean): Promise<{ resolved: boolean }> {
+  return serialized(ref, async () => {
+    const data = await graphql<RawThreadState>(THREAD_STATE_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number, thread: threadId });
+    const pr = data.repository?.pullRequest;
+    if (!pr) throw new Error(`${key(ref)} が見つかりません。`);
+    const thread = data.node;
+    if (!thread || thread.pullRequest?.id !== pr.id) throw new Error(OTHER_THREAD_MESSAGE);
+    if (thread.isResolved === resolved) return { resolved };
+    if (resolved ? thread.viewerCanResolve !== true : thread.viewerCanUnresolve !== true) {
+      throw new Error(resolved ? CANNOT_RESOLVE_MESSAGE : CANNOT_UNRESOLVE_MESSAGE);
+    }
+    const result = await graphql<RawResolved>(resolved ? RESOLVE_THREAD : UNRESOLVE_THREAD, { thread: threadId });
+    const after = (resolved ? result.resolveReviewThread : result.unresolveReviewThread)?.thread?.isResolved;
+    if (after !== resolved) throw new Error(RESOLVE_REFUSED_MESSAGE);
+    return { resolved: after };
   });
 }
 
