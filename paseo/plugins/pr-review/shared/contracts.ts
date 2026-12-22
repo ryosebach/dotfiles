@@ -238,6 +238,27 @@ export const addCommentRpc = defineRpc({
   output: z.object({}),
 });
 
+/**
+ * A reply to a review thread. `review` adds it to the user's pending review; `now` publishes it at
+ * once, and is refused while the user has a pending review.
+ */
+export const replyRpc = defineRpc({
+  name: "pr.comment.reply",
+  input: writeSchema.extend({
+    threadId: z.string().min(1),
+    body: commentBodySchema,
+    mode: z.enum(["review", "now"]),
+  }),
+  output: z.object({ pending: z.boolean() }),
+});
+
+/** A comment on the pull request's conversation, published at once. */
+export const postCommentRpc = defineRpc({
+  name: "pr.comment.post",
+  input: prRefSchema.extend({ body: commentBodySchema }),
+  output: z.object({ url: z.string().nullable() }),
+});
+
 export const editCommentRpc = defineRpc({
   name: "pr.comment.edit",
   input: prRefSchema.extend({ commentId: z.string().min(1), body: commentBodySchema }),

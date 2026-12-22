@@ -19,14 +19,27 @@ query($owner: String!, $repo: String!, $number: Int!) {
 }`;
 
 /** What every write needs: the node id, the head commit, and the user's pending review if any. */
+const WRITE_CONTEXT_FIELDS = `id headRefOid
+      reviews(states: PENDING, first: 5) { nodes { id viewerDidAuthor comments { totalCount } } }`;
+
 const WRITE_CONTEXT_QUERY = `
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id headRefOid
-      reviews(states: PENDING, first: 5) { nodes { id viewerDidAuthor comments { totalCount } } }
+      ${WRITE_CONTEXT_FIELDS}
     }
   }
+}`;
+
+/** The same, with the pull request of the thread a reply goes to. */
+const REPLY_CONTEXT_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!, $thread: ID!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      ${WRITE_CONTEXT_FIELDS}
+    }
+  }
+  node(id: $thread) { ... on PullRequestReviewThread { pullRequest { id } } }
 }`;
 
 /** A comment's state and owner, checked before it is edited or deleted. */
@@ -38,6 +51,18 @@ query($id: ID!) {
       pullRequest { number repository { name owner { login } } }
     }
   }
+}`;
+
+/** The pull request's node id, for a comment on its conversation. */
+const PR_ID_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id } }
+}`;
+
+/** A comment on the conversation. GitHub has no pending state for these: it is published at once. */
+const ADD_PR_COMMENT = `
+mutation($id: ID!, $body: String!) {
+  addComment(input: { subjectId: $id, body: $body }) { commentEdge { node { url } } }
 }`;
 
 const MARK_VIEWED = `mutation($id: ID!, $path: String!) { markFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId } }`;
@@ -61,6 +86,22 @@ mutation($reviewId: ID!, $path: String!, $line: Int!, $side: DiffSide!, $startLi
 
 const DELETE_REVIEW = `mutation($id: ID!) { deletePullRequestReview(input: { pullRequestReviewId: $id }) { clientMutationId } }`;
 
+/** A reply that goes into the user's pending review. The review id is required, so it is never published by mistake. */
+const REPLY_IN_REVIEW = `
+mutation($threadId: ID!, $reviewId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, pullRequestReviewId: $reviewId, body: $body }) {
+    comment { id state }
+  }
+}`;
+
+/** A reply without a review, which GitHub publishes at once, as its "Add single comment" does. */
+const REPLY_NOW = `
+mutation($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
+    comment { id state }
+  }
+}`;
+
 const EDIT_COMMENT = `
 mutation($id: ID!, $body: String!) {
   updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) { clientMutationId }
@@ -83,6 +124,10 @@ export const LINE_OUTSIDE_DIFF_MESSAGE = "この行にはコメントできま�
 export const COUNT_MISMATCH_MESSAGE =
   "送信前のコメントの数が、画面と GitHub で合いません。GitHub の画面で足したコメントがあるかもしれないので、再取得してから送信してください。";
 export const NOT_PENDING_MESSAGE = "変更できるのは、自分の送信前のコメントだけです。";
+export const OTHER_THREAD_MESSAGE = "このスレッドは、開いている PR のものではありません。";
+export const PENDING_REVIEW_EXISTS_MESSAGE =
+  "送信前のレビューがあるので、返信だけを先に送ることはできません。返信をレビューに入れて、レビューと一緒に送信してください。";
+const REPLY_REFUSED_MESSAGE = "GitHub が返信を受け付けませんでした。";
 
 type RawThreads = {
   repository: {
@@ -123,7 +168,11 @@ type RawWriteContext = {
       reviews: { nodes: ({ id: string; viewerDidAuthor: boolean; comments: { totalCount: number } } | null)[] | null };
     } | null;
   } | null;
+  /** Only in the context of a reply: the thread it goes to. */
+  node?: { pullRequest?: { id: string } } | null;
 };
+
+type RawReply = { addPullRequestReviewThreadReply: { comment: { id: string; state: string } | null } | null };
 
 type RawComment = {
   node: {
@@ -159,13 +208,29 @@ mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
   mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method }) { pullRequest { merged } }
 }`;
 
-export async function writeContext(ref: PrRef, headSha: string) {
-  const data = await graphql<RawWriteContext>(WRITE_CONTEXT_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
+/** With `threadId`, a thread that is not on this pull request is refused, so a reply goes nowhere else. */
+export async function writeContext(ref: PrRef, headSha: string, threadId?: string) {
+  const data = await graphql<RawWriteContext>(threadId === undefined ? WRITE_CONTEXT_QUERY : REPLY_CONTEXT_QUERY, {
+    owner: ref.owner,
+    repo: ref.repo,
+    number: ref.number,
+    thread: threadId,
+  });
   const pr = data.repository?.pullRequest;
   if (!pr) throw new Error(`${key(ref)} が見つかりません。`);
   if (pr.headRefOid !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
+  if (threadId !== undefined && data.node?.pullRequest?.id !== pr.id) throw new Error(OTHER_THREAD_MESSAGE);
   const pending = (pr.reviews.nodes ?? []).find((review) => review?.viewerDidAuthor);
   return { id: pr.id, pendingReviewId: pending?.id ?? null, pendingComments: pending?.comments.totalCount ?? 0 };
+}
+
+/** Starts the user's pending review, pinned to the head commit the user looked at, so line numbers mean what the user saw. */
+async function startReview(pullRequestId: string, headSha: string): Promise<string> {
+  const started = await graphql<{ addPullRequestReview: { pullRequestReview: { id: string } } }>(START_REVIEW, {
+    id: pullRequestId,
+    sha: headSha,
+  });
+  return started.addPullRequestReview.pullRequestReview.id;
 }
 
 /** Refuses a comment that is not the user's own, not pending, or on another pull request. */
@@ -223,16 +288,8 @@ export function addComment(
   }
   return serialized(ref, async () => {
     const context = await writeContext(ref, headSha);
-    let reviewId = context.pendingReviewId;
-    const startedHere = reviewId === null;
-    if (!reviewId) {
-      // Pinned to the head commit the user looked at, so the line numbers mean what the user saw.
-      const started = await graphql<{ addPullRequestReview: { pullRequestReview: { id: string } } }>(START_REVIEW, {
-        id: context.id,
-        sha: headSha,
-      });
-      reviewId = started.addPullRequestReview.pullRequestReview.id;
-    }
+    const startedHere = context.pendingReviewId === null;
+    const reviewId = context.pendingReviewId ?? (await startReview(context.id, headSha));
     const added = await graphql<{ addPullRequestReviewThread: { thread: { id: string } | null } }>(ADD_THREAD, {
       reviewId,
       path: comment.path,
@@ -248,6 +305,58 @@ export function addComment(
       if (startedHere) await graphql(DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
       throw new Error(LINE_OUTSIDE_DIFF_MESSAGE);
     }
+  });
+}
+
+/**
+ * Replies to a review thread. `review` adds the reply to the user's pending review, started if there
+ * is none, and only the user sees it until the review is submitted. `now` publishes it on its own,
+ * and only when there is no pending review: GitHub keeps one pending review per user, and the reply
+ * must not end up in it, or out of it, unseen. Says whether the reply is pending.
+ */
+export function replyToThread(ref: PrRef, headSha: string, threadId: string, body: string, mode: "review" | "now"): Promise<{ pending: boolean }> {
+  return serialized(ref, async () => {
+    const context = await writeContext(ref, headSha, threadId);
+    if (mode === "now") {
+      if (context.pendingReviewId) throw new Error(PENDING_REVIEW_EXISTS_MESSAGE);
+      const data = await graphql<RawReply>(REPLY_NOW, { threadId, body });
+      const comment = data.addPullRequestReviewThreadReply?.comment;
+      if (!comment) throw new Error(REPLY_REFUSED_MESSAGE);
+      // The review GitHub made for the reply shows in the list's review state.
+      forgetList();
+      return { pending: comment.state === "PENDING" };
+    }
+    const startedHere = context.pendingReviewId === null;
+    const reviewId = context.pendingReviewId ?? (await startReview(context.id, headSha));
+    try {
+      const data = await graphql<RawReply>(REPLY_IN_REVIEW, { threadId, reviewId, body });
+      const comment = data.addPullRequestReviewThreadReply?.comment;
+      if (!comment) throw new Error(REPLY_REFUSED_MESSAGE);
+      return { pending: comment.state === "PENDING" };
+    } catch (error) {
+      // Leave no empty pending review behind when this reply was the reason to start it.
+      if (startedHere) await graphql(DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+/**
+ * Comments on the pull request's conversation, as a reply to a comment there quotes it. Everyone
+ * sees it at once. It has nothing to do with the pending review or the lines of a commit, so it is
+ * not tied to the head commit the user saw.
+ */
+export function postComment(ref: PrRef, body: string): Promise<{ url: string | null }> {
+  return serialized(ref, async () => {
+    const data = await graphql<{ repository: { pullRequest: { id: string } | null } | null }>(PR_ID_QUERY, {
+      owner: ref.owner,
+      repo: ref.repo,
+      number: ref.number,
+    });
+    const id = data.repository?.pullRequest?.id;
+    if (!id) throw new Error(`${key(ref)} が見つかりません。`);
+    const posted = await graphql<{ addComment: { commentEdge: { node: { url: string } | null } | null } | null }>(ADD_PR_COMMENT, { id, body });
+    return { url: posted.addComment?.commentEdge?.node?.url ?? null };
   });
 }
 

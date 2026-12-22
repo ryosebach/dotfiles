@@ -1,21 +1,24 @@
-import { FlatList, Icon, Loading, TextInput } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View, type TextInput as NativeTextInput, type ViewStyle, type ViewToken } from "react-native";
+import { Pressable, Text, View, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
 import { JUMP_STEP_MS, afterJumpMove, jumpMove, startJump, type JumpLook } from "../shared/jump";
 import { commentTarget, parsePatch, type DiffRow, type HunkRow } from "./diff";
 import { EXPAND_STEP, expandGap, splitLines, withExpansions, type Expansion } from "./expand";
 import { grammarFor, highlightRows, type Token } from "./highlight";
-import { appendToDraft, draftLines, draftRevision, dropDraft, editDraft, newCommentDraft, readDraft, writeDraft } from "./drafts";
+import { Composer, QuoteButton, ThreadReply } from "./composer";
+import { appendToDraft, draftLines, draftRevision, dropDraft, editDraft, newCommentDraft, replyDraft } from "./drafts";
 import { SuggestionCard, markHandled, type PlacedSuggestion } from "./prereview";
 import { ViewedToggle } from "./file-list";
 import { fileStatus, timeAgo } from "./labels";
 import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
-import { Badge, Button, FIELD_RESET, Message, errorText, isAltEnter, isPlainEscape, openOnGitHub, useFieldFocus, type Theme } from "./parts";
+import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { MarkdownBody } from "./markdown-body";
 import { useFilePatch, useFileText, type ReviewActions } from "./queries";
+import { quoteOf } from "./quote";
 import { isSingleLine, parseRangeKey, rangeBetween, rangeKey, rowsOfRange, type CommentRange } from "./selection";
-import { lineKey, placeThreads } from "./threads";
+import { lineKey, pendingCount, placeThreads } from "./threads";
+import { suggestedLinesOf } from "./suggestion";
 import { clearTextSelection, onNextPointerRelease, onUserMove, placeInView, pointerUi, scrollViewBy } from "./web";
 import { useKeyScroll, type ScrollControl } from "./scroll";
 
@@ -29,6 +32,10 @@ type ThreadState = {
   actions: ReviewActions;
   editingId: string | null;
   setEditingId: (id: string | null) => void;
+  /** The diff's rows, for what a suggested change in a comment would replace. */
+  rows: readonly DiffRow[];
+  /** The user has comments waiting in a pending review, so a reply can only go there. */
+  pendingReview: boolean;
 };
 
 type Drag = { anchor: number; current: number };
@@ -143,7 +150,8 @@ function useFileComments(prRef: PrRef, file: PrFile, rows: DiffRow[], threads: T
     return marked;
   }, [rows, drag, composers]);
 
-  const threadState: ThreadState = { actions, editingId, setEditingId };
+  const pendingReview = useMemo(() => pendingCount(threads) > 0, [threads]);
+  const threadState: ThreadState = { actions, editingId, setEditingId, rows, pendingReview };
   return { placed, composersByEnd, highlighted, dragging: drag !== null, editingId, threadState, openComposer, startDrag, dragOver };
 }
 
@@ -275,6 +283,7 @@ function RowItem({
               onAsk={ask ? (text) => ask.send(questionAbout(file.path, range, expansion.display, text)) : undefined}
               askLabel={ask?.startsWith ? `エージェントに聞く（${ask.startsWith} を起動）` : "エージェントに聞く"}
               asking={ask?.busy ?? false}
+              suggestion={suggestedLinesOf(expansion.display, range)}
               onClose={() => comments.openComposer(composerKey, false)}
               onSubmit={(text) =>
                 actions.addComment
@@ -1039,6 +1048,8 @@ const DiffLine = memo(function DiffLine({
         : "transparent";
   const markerColor = row.kind === "add" ? colors.addMarker : row.kind === "del" ? colors.deleteMarker : theme.colors.foregroundMuted;
   const showPlus = pointerUi && hovered && !dragging && onPlusDown !== undefined;
+  // The "+" stays within the line's height, so the next line does not cover its lower edge.
+  const plusSize = Math.min(20, lineHeight);
   return (
     <View
       {...pointer}
@@ -1049,7 +1060,11 @@ const DiffLine = memo(function DiffLine({
         borderLeftColor: highlighted ? selection.edge : "transparent",
       }}
     >
-      <View style={{ position: "relative" }}>
+      {/*
+        Above the marker and the code: the "+" reaches over the marker, and react-native-web's Text
+        is positioned, so a later Text would cover that part of it and take its presses.
+      */}
+      <View style={{ position: "relative", zIndex: 1 }}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="この行にコメントする"
@@ -1073,10 +1088,10 @@ const DiffLine = memo(function DiffLine({
               NO_SELECT,
               {
                 position: "absolute",
-                right: -11,
-                top: Math.max(0, Math.round((lineHeight - 20) / 2)),
-                width: 20,
-                height: 20,
+                right: -(plusSize / 2 + 1),
+                top: Math.round((lineHeight - plusSize) / 2),
+                width: plusSize,
+                height: plusSize,
                 borderRadius: 6,
                 alignItems: "center",
                 justifyContent: "center",
@@ -1138,8 +1153,16 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
   const small = theme.fontSize?.sm ?? 12;
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const range = threadRange(thread);
+  // What a suggested change in a comment of the thread would replace: the new file's lines it is on.
+  const suggestionBase = useMemo(() => (range ? suggestedLinesOf(state.rows, range) : null), [state.rows, thread.line, thread.startLine, thread.side, thread.startSide]);
   // Inline threads sit under their last line, so only a range or a thread elsewhere needs a label.
   const label = range && (indent === 0 || !isSingleLine(range)) ? rangeLabel(range) : null;
+  // "引用して返信" puts the quote in the reply field, which then takes the focus.
+  const [quoteRequest, setQuoteRequest] = useState(0);
+  const quote = (body: string) => {
+    appendToDraft(replyDraft(thread.id), quoteOf(body));
+    setQuoteRequest((value) => value + 1);
+  };
   return (
     <View
       style={{
@@ -1167,6 +1190,8 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
             <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "700" }}>{comment.author ?? "不明"}</Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>{timeAgo(comment.createdAt)}</Text>
             {comment.pending ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: "送信前" }} /> : null}
+            <View style={{ flex: 1 }} />
+            <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
           </View>
           {state.editingId === comment.id ? (
             <Composer
@@ -1185,7 +1210,7 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
               }
             />
           ) : (
-            <MarkdownBody theme={theme} text={comment.body} images={comment.images} />
+            <MarkdownBody theme={theme} text={comment.body} images={comment.images} suggestionBase={suggestionBase} />
           )}
           {comment.pending && comment.mine && state.editingId !== comment.id ? (
             <View style={{ flexDirection: "row", gap: 8 }}>
@@ -1208,149 +1233,15 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
           ) : null}
         </View>
       ))}
-    </View>
-  );
-}
-
-/**
- * A comment box. Its text lives in the draft store until it is saved or cancelled. With a keyboard,
- * Enter saves and Shift+Enter starts a new line. Esc closes the box and keeps the text, which comes
- * back when the line is opened again; the キャンセル button throws it away. Keys that end a Japanese
- * input conversion (Enter, Esc) only end the conversion.
- */
-function Composer({
-  theme,
-  indent,
-  title,
-  draftKey,
-  initial = "",
-  submitLabel,
-  busy,
-  onSubmit,
-  onAsk,
-  askLabel = "エージェントに聞く",
-  asking = false,
-  onClose,
-}: {
-  theme: Theme;
-  indent: number;
-  title?: string;
-  draftKey: string;
-  initial?: string;
-  submitLabel: string;
-  busy: boolean;
-  /** Saves the text. A rejection leaves the box open with the cursor back in it. */
-  onSubmit: (text: string) => Promise<unknown>;
-  /** Sends the text to the pre-review agent instead of GitHub. Missing where there is no agent to ask. */
-  onAsk?: (text: string) => Promise<unknown>;
-  askLabel?: string;
-  asking?: boolean;
-  onClose: () => void;
-}) {
-  const [text, setText] = useState(() => readDraft(draftKey) ?? initial);
-  const inputRef = useRef<NativeTextInput>(null);
-  const focus = useFieldFocus(theme);
-  const change = (value: string) => {
-    setText(value);
-    writeDraft(draftKey, value);
-  };
-  const cancel = () => {
-    dropDraft(draftKey);
-    onClose();
-  };
-  // Alt+Enter asks the agent. The field still reports the same Enter as a submit right after, and
-  // that one must not add a GitHub comment as well.
-  const askedByKey = useRef(false);
-  const submit = () => {
-    if (askedByKey.current) {
-      askedByKey.current = false;
-      return;
-    }
-    if (busy || text.trim() === "") return;
-    // Enter blurs the field before saving; after a failure the next keys belong in the field again.
-    onSubmit(text).catch(() => inputRef.current?.focus());
-  };
-  const ask = () => {
-    if (!onAsk || asking || text.trim() === "") return;
-    // A question is not a comment: once it is sent, the box closes and its text goes.
-    onAsk(text).then(
-      () => {
-        dropDraft(draftKey);
-        onClose();
-      },
-      () => inputRef.current?.focus(),
-    );
-  };
-  return (
-    <View style={{ marginLeft: indent, marginRight: indent > 0 ? 8 : 0, marginVertical: 6, gap: 8 }}>
-      {title ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>{title}</Text> : null}
-      <TextInput
-        ref={inputRef}
-        {...focus.focusProps}
-        value={text}
-        onChangeText={change}
-        multiline
-        autoFocus
-        // On the web a multi-line field submits on Enter and keeps Shift+Enter for new lines. It
-        // ignores the Enter that confirms a Japanese input conversion.
-        blurOnSubmit={pointerUi}
-        onSubmitEditing={pointerUi ? submit : undefined}
-        onKeyPress={(event) => {
-          if (isPlainEscape(event)) onClose();
-          else if (onAsk && isAltEnter(event)) {
-            askedByKey.current = true;
-            event.preventDefault();
-            ask();
-            // Without a submit after it, the flag must not hold back the next plain Enter.
-            setTimeout(() => {
-              askedByKey.current = false;
-            }, 0);
-          }
-        }}
-        placeholder={
-          pointerUi
-            ? onAsk
-              ? "コメント（Enter で追加、⌥Enter でエージェントに聞く、Shift+Enter で改行、Esc で閉じる）"
-              : "コメント（Enter で追加、Shift+Enter で改行、Esc で閉じる）"
-            : "コメント（送信するまで自分にしか見えません）"
-        }
-        placeholderTextColor={theme.colors.foregroundMuted}
-        accessibilityLabel="コメント"
-        style={{
-          ...FIELD_RESET,
-          minHeight: 80,
-          padding: 8,
-          borderWidth: 1,
-          borderColor: focus.borderColor,
-          borderRadius: 8,
-          color: theme.colors.foreground,
-          backgroundColor: theme.colors.surface0,
-          fontSize: theme.fontSize?.base ?? 14,
-          textAlignVertical: "top",
-        }}
+      <ThreadReply
+        theme={theme}
+        threadId={thread.id}
+        actions={state.actions}
+        pendingReview={state.pendingReview}
+        suggestion={suggestionBase}
+        focusRequest={quoteRequest}
+        onFocusRequestDone={() => setQuoteRequest(0)}
       />
-      <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-        <Button theme={theme} icon="X" label="キャンセル" onPress={cancel} />
-        {onAsk ? (
-          <Button
-            theme={theme}
-            icon="Sparkles"
-            label={asking ? "送信中" : askLabel}
-            disabled={asking || text.trim() === ""}
-            hint={pointerUi ? "⌥Enter" : undefined}
-            onPress={ask}
-          />
-        ) : null}
-        <Button
-          theme={theme}
-          icon="MessageSquarePlus"
-          label={busy ? "保存中" : submitLabel}
-          active
-          disabled={busy || text.trim() === ""}
-          hint={pointerUi ? "Enter" : undefined}
-          onPress={submit}
-        />
-      </View>
     </View>
   );
 }

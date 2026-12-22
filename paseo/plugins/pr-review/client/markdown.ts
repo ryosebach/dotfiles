@@ -16,8 +16,11 @@
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
-/** A line of the text: in a code block, kept as it is, or outside one, with its HTML comments dropped. */
-type Line = { code: boolean; line: string };
+/**
+ * A line of the text: in a code block, kept as it is, or outside one, with its HTML comments
+ * dropped. A code block's opening line carries its info string (`opens`), its closing line `closes`.
+ */
+type Line = { code: boolean; line: string; opens?: string; closes?: boolean };
 
 /** The lines of a text, telling code blocks apart and dropping HTML comments, which may span lines. */
 function linesOf(text: string): Line[] {
@@ -26,9 +29,10 @@ function linesOf(text: string): Line[] {
   let inComment = false;
   for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
     if (fence) {
-      out.push({ code: true, line });
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.size) fence = null;
+      const closes = close !== null && close[1][0] === fence.char && close[1].length >= fence.size;
+      out.push({ code: true, line, ...(closes ? { closes } : {}) });
+      if (closes) fence = null;
       continue;
     }
     let rest = line;
@@ -42,7 +46,7 @@ function linesOf(text: string): Line[] {
     const open = FENCE.exec(rest);
     if (open) {
       fence = { char: open[1][0], size: open[1].length };
-      out.push({ code: true, line: rest });
+      out.push({ code: true, line: rest, opens: rest.slice(rest.indexOf(open[1]) + open[1].length).trim() });
       continue;
     }
     const { kept, openComment } = dropComments(rest);
@@ -70,8 +74,11 @@ export function cleanMarkdown(text: string): string {
 /** An image on a line of its own: where it comes from, what it is, where it leads, and the size its tag asks for. */
 export type ImageRef = { alt: string; src: string; href: string | null; width: number | null; height: number | null };
 
-/** Markdown to draw as it is, or a line of images to draw at their own size. */
-export type MarkdownBlock = { kind: "markdown"; text: string } | { kind: "images"; images: ImageRef[] };
+/**
+ * Markdown to draw as it is, a line of images to draw at their own size, or GitHub's suggested
+ * change (a `suggestion` code block): the lines it would put in place of the lines commented on.
+ */
+export type MarkdownBlock = { kind: "markdown"; text: string } | { kind: "images"; images: ImageRef[] } | { kind: "suggestion"; lines: string[] };
 
 /**
  * The text as `cleanMarkdown` makes it, in blocks: a line that holds nothing but images (Markdown
@@ -87,14 +94,30 @@ export function markdownBlocks(text: string): MarkdownBlock[] {
     if (markdown) blocks.push({ kind: "markdown", text: markdown });
     lines = [];
   };
-  for (const { code, line } of linesOf(text)) {
+  // The lines of a suggested change being read, until its fence closes.
+  let suggestion: string[] | null = null;
+  for (const { code, line, opens, closes } of linesOf(text)) {
+    if (suggestion) {
+      if (closes) {
+        flush();
+        blocks.push({ kind: "suggestion", lines: suggestion });
+        suggestion = null;
+      } else suggestion.push(line);
+      continue;
+    }
+    if (opens === "suggestion") {
+      suggestion = [];
+      continue;
+    }
     const images = code ? null : imageLineOf(line);
     if (images) {
       flush();
       blocks.push({ kind: "images", images });
     } else lines.push(code ? line : cleanLine(line));
   }
+  // A fence left open runs to the end of the text, as GitHub reads it.
   flush();
+  if (suggestion) blocks.push({ kind: "suggestion", lines: suggestion });
   return blocks;
 }
 

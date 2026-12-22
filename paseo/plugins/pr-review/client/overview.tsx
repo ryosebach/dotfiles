@@ -4,13 +4,16 @@ import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-na
 import type { Check, PrDetail, PrOverview, PrRef, Reviewer, Thread, TimelineItem } from "../shared/contracts";
 import { ACTIONS } from "./actions";
 import { FALLBACK_DAYS, summarizeActivity } from "./activity";
+import { PrCommentBox, QuoteButton, ThreadReply } from "./composer";
 import { conversation, filterCounts, matches, type ConversationEntry, type ConversationFilter } from "./conversation";
+import { appendToDraft, prCommentDraft, replyDraft } from "./drafts";
 import { checkBadge, checkSummary, reviewerBadge, timeAgo, timelineAction } from "./labels";
 import { MarkdownBlocks, MarkdownBody, useMarkdownBlocks } from "./markdown-body";
 import { MergeDialog } from "./merge-dialog";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
-import { Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
+import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { PrereviewPanel } from "./prereview";
+import { quoteOf } from "./quote";
 import { usePrOverview, usePrStack, type ReviewActions, type usePrereview, type usePrereviewActions } from "./queries";
 import { decisionText, readiness, type Readiness } from "./readiness";
 import { stepTo, type ScrollControl } from "./scroll";
@@ -29,6 +32,7 @@ type Item =
   | { type: "meta"; key: string }
   | { type: "body"; key: string }
   | { type: "conversation"; key: string }
+  | { type: "comment"; key: string }
   | { type: "entry"; key: string; entry: ConversationEntry }
   | { type: "older"; key: string };
 
@@ -88,6 +92,9 @@ export function OverviewPane({
   const stackQuery = usePrStack(prRef);
   const toast = useToast();
   const [filter, setFilter] = useState<ConversationFilter>("all");
+  const commentDraft = prCommentDraft(prRef);
+  // Set by "引用して返信", until the comment box has taken the focus.
+  const [focusRequest, setFocusRequest] = useState(0);
 
   const [merging, setMerging] = useState(false);
   const listRef = useRef<NativeFlatList<Item>>(null);
@@ -102,6 +109,8 @@ export function OverviewPane({
       { type: "meta", key: "meta" },
       { type: "body", key: "body" },
       { type: "conversation", key: "conversation" },
+      // The box for a comment on the pull request. GitHub has it under the newest comment; here the newest are on top.
+      { type: "comment", key: "comment" },
       ...entries.filter((entry) => matches(entry, filter)).map((entry): Item => ({ type: "entry", key: entry.key, entry })),
       // Older comments come last, as the newest are on top.
       ...(older > 0 && filter === "all" ? [{ type: "older", key: "older" } as const] : []),
@@ -139,6 +148,13 @@ export function OverviewPane({
   // A failed refetch keeps the data it had; only a first load that failed shows the error.
   if (!data || !ready) return <Message theme={theme} text={`概要を取得できませんでした。${errorText(overview.error)}`} />;
 
+  // "引用して返信": the quote goes into the comment box, which takes the focus, as on GitHub.
+  const quoteReply = (body: string) => {
+    appendToDraft(commentDraft, quoteOf(body));
+    setFocusRequest((value) => value + 1);
+    const index = items.findIndex((item) => item.type === "comment");
+    if (index >= 0) listRef.current?.scrollToIndex({ index, viewPosition: 0, animated: true });
+  };
   const showUnresolved = () => {
     setFilter("unresolved");
     const index = items.findIndex((item) => item.type === "conversation");
@@ -224,11 +240,27 @@ export function OverviewPane({
                   onFilter={setFilter}
                 />
               ) : null}
+              {item.type === "comment" ? (
+                <PrCommentBox
+                  theme={theme}
+                  draftKey={commentDraft}
+                  actions={actions}
+                  focusRequest={focusRequest}
+                  onFocusRequestDone={() => setFocusRequest(0)}
+                />
+              ) : null}
               {item.type === "entry" ? (
                 item.entry.kind === "item" ? (
-                  <TimelineEntry theme={theme} item={item.entry.item} />
+                  <TimelineEntry theme={theme} item={item.entry.item} onQuote={quoteReply} />
                 ) : (
-                  <ThreadEntry theme={theme} thread={item.entry.thread} at={item.entry.at} onOpenFile={onOpenFile} />
+                  <ThreadEntry
+                    theme={theme}
+                    thread={item.entry.thread}
+                    at={item.entry.at}
+                    onOpenFile={onOpenFile}
+                    actions={actions}
+                    pendingReview={pending > 0}
+                  />
                 )
               ) : null}
               {item.type === "older" ? <OlderNote theme={theme} pr={pr} count={older} /> : null}
@@ -579,21 +611,31 @@ function OlderNote({ theme, pr, count }: { theme: Theme; pr: PrDetail; count: nu
   );
 }
 
-/** A line comment thread. Resolved threads start folded, as on GitHub. */
+/** A line comment thread, with a box to reply to it. Resolved threads start folded, as on GitHub. */
 const ThreadEntry = memo(function ThreadEntry({
   theme,
   thread,
   at,
   onOpenFile,
+  actions,
+  pendingReview,
 }: {
   theme: Theme;
   thread: Thread;
   at: string;
   onOpenFile: (path: string) => void;
+  actions: ReviewActions;
+  pendingReview: boolean;
 }) {
   const [open, setOpen] = useState(!thread.resolved);
   const small = theme.fontSize?.sm ?? 12;
   const muted = { color: theme.colors.foregroundMuted, fontSize: small };
+  // "引用して返信" puts the quote in the reply field, which then takes the focus.
+  const [quoteRequest, setQuoteRequest] = useState(0);
+  const quote = (body: string) => {
+    appendToDraft(replyDraft(thread.id), quoteOf(body));
+    setQuoteRequest((value) => value + 1);
+  };
   const place = thread.line === null ? thread.path : `${thread.path}:${thread.startLine !== null && thread.startLine !== thread.line ? `${thread.startLine}-` : ""}${thread.line}`;
   return (
     <Card theme={theme}>
@@ -622,14 +664,32 @@ const ThreadEntry = memo(function ThreadEntry({
       {open
         ? thread.comments.map((comment) => (
             <View key={comment.id} style={{ gap: 2, paddingLeft: 20 }}>
-              <Text style={muted}>
-                <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{comment.author ?? "不明なユーザー"}</Text>
-                {`  ·  ${timeAgo(comment.createdAt)}`}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <Text style={muted}>
+                  <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{comment.author ?? "不明なユーザー"}</Text>
+                  {`  ·  ${timeAgo(comment.createdAt)}`}
+                </Text>
+                {/* A reply waiting in the user's pending review; it is edited and deleted in the diff. */}
+                {comment.pending ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: "送信前" }} /> : null}
+                <View style={{ flex: 1 }} />
+                <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
+              </View>
               <ThreadBody theme={theme} body={comment.body} images={comment.images} />
             </View>
           ))
         : null}
+      {open ? (
+        <View style={{ paddingLeft: 20 }}>
+          <ThreadReply
+            theme={theme}
+            threadId={thread.id}
+            actions={actions}
+            pendingReview={pendingReview}
+            focusRequest={quoteRequest}
+            onFocusRequestDone={() => setQuoteRequest(0)}
+          />
+        </View>
+      ) : null}
     </Card>
   );
 });
@@ -639,10 +699,20 @@ function ThreadBody({ theme, body, images }: { theme: Theme; body: string; image
 }
 
 /**
- * A comment or a review. Comments of bots and comments hidden on GitHub start folded. An approval
- * or a change request with no text of its own takes one quiet line.
+ * A comment or a review. "引用して返信" quotes it in the comment box, as GitHub's "Quote reply" does.
+ * Comments of bots and comments hidden on GitHub start folded. An approval or a change request with
+ * no text of its own takes one quiet line, with nothing to quote.
  */
-const TimelineEntry = memo(function TimelineEntry({ theme, item }: { theme: Theme; item: TimelineItem }) {
+const TimelineEntry = memo(function TimelineEntry({
+  theme,
+  item,
+  onQuote,
+}: {
+  theme: Theme;
+  item: TimelineItem;
+  /** Puts a quote of the text in the comment box. */
+  onQuote: (body: string) => void;
+}) {
   const blocks = useMarkdownBlocks(item.body);
   const foldable = item.bot || item.hidden;
   const [open, setOpen] = useState(!foldable);
@@ -684,6 +754,7 @@ const TimelineEntry = memo(function TimelineEntry({ theme, item }: { theme: Them
             {item.hidden ? "  ·  GitHub で非表示" : ""}
           </Text>
         </Pressable>
+        {blocks.length > 0 ? <QuoteButton theme={theme} onPress={() => onQuote(item.body)} /> : null}
         <OpenLink theme={theme} url={item.url} />
       </View>
       {open ? <MarkdownBlocks theme={theme} blocks={blocks} images={item.images} empty={<Text style={muted}>（本文なし）</Text>} /> : null}

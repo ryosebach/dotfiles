@@ -3,6 +3,10 @@
  * pre-review makes (server/github.ts, server/overview.ts and server/stack.ts) from the pull requests
  * the tests serve (github.mjs), and fails any other call. Every call is logged, so the tests can
  * check that none failed unseen: the plugin swallows some failures, such as a missing overview.
+ *
+ * Replies to review threads and comments on the conversation (server/review.ts) are answered only
+ * for a pull request served with `writable: true`, so a write about any other pull request, such as
+ * one a pre-review made, still fails. Each write is logged with its variables.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
@@ -45,8 +49,10 @@ function variables(rest) {
   return values;
 }
 
-/** The queries the pre-review runs, told apart by what they select. Anything else, mutations included, fails. */
+/** The queries the plugin runs, told apart by what they select. Anything else, mutations included, fails. */
 const QUERIES = [
+  ["write", /reviews\(states: PENDING/],
+  ["pr-id", /pullRequest\(number: \$number\) \{ id \}/],
   ["detail", /viewerViewedState/],
   ["overview", /timelineItems/],
   ["head", /pullRequest\(number: \$number\) \{ headRefOid \}/],
@@ -93,10 +99,62 @@ function stackOf(pr, query) {
   };
 }
 
+/** The node ids of a served pull request and of the pending review a reply starts on it. */
+const nodeIdOf = (pr) => `PR_${pr.owner}_${pr.repo}_${pr.number}`;
+const startedReviewIdOf = (pr) => `PRR_started_${pr.number}`;
+
+/** The pending review of the user, and in the context of a reply, the thread it goes to. */
+function writeContext(pr, thread) {
+  const pending = pr.pendingReview ? [{ id: pr.pendingReview.id, viewerDidAuthor: true, comments: { totalCount: pr.pendingReview.comments ?? 0 } }] : [];
+  const data = { repository: { pullRequest: { id: nodeIdOf(pr), headRefOid: pr.headSha, reviews: { nodes: pending } } } };
+  if (thread === undefined) return { data };
+  const owner = Object.values(servedPulls()).find((other) => (other.threads ?? []).includes(thread));
+  // As GitHub answers an id it cannot find: an error, and no node.
+  if (!owner) return { data: { ...data, node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${thread}'` }] };
+  return { data: { ...data, node: { pullRequest: { id: nodeIdOf(owner) } } } };
+}
+
+/** The writes of replies and of comments on the conversation, told apart by their mutation. */
+const MUTATIONS = [
+  ["start-review", /addPullRequestReview\(input: \{ pullRequestId: \$id, commitOID: \$sha \}\)/],
+  ["reply", /addPullRequestReviewThreadReply\(/],
+  ["delete-review", /deletePullRequestReview\(/],
+  ["comment", /addComment\(input: \{ subjectId: \$id/],
+];
+
+/**
+ * A write, on the pull request it is about. A reply fails when the pull request is served with
+ * `replyFails: true`; otherwise it is pending when it went into a review.
+ */
+function write(query, values) {
+  const kind = MUTATIONS.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this mutation");
+  const pulls = Object.values(servedPulls());
+  const pr =
+    kind === "start-review" || kind === "comment"
+      ? pulls.find((candidate) => nodeIdOf(candidate) === values.id)
+      : kind === "reply"
+        ? pulls.find((candidate) => (candidate.threads ?? []).includes(values.threadId))
+        : pulls.find((candidate) => candidate.pendingReview?.id === values.id || startedReviewIdOf(candidate) === values.id);
+  if (!pr?.writable) unexpected(`${kind} on a pull request that is not served as writable`);
+  const { query: _query, ...logged } = values;
+  log({ kind, pr: `${pr.owner}/${pr.repo}#${pr.number}`, variables: logged });
+  let data;
+  if (kind === "start-review") data = { data: { addPullRequestReview: { pullRequestReview: { id: startedReviewIdOf(pr) } } } };
+  else if (kind === "delete-review") data = { data: { deletePullRequestReview: { clientMutationId: null } } };
+  else if (kind === "comment") data = { data: { addComment: { commentEdge: { node: { url: `${pr.url}#issuecomment-1` } } } } };
+  else if (pr.replyFails) data = { data: { addPullRequestReviewThreadReply: null }, errors: [{ message: "Something went wrong while executing your query." }] };
+  else data = { data: { addPullRequestReviewThreadReply: { comment: { id: `PRRC_${pr.number}`, state: values.reviewId ? "PENDING" : "SUBMITTED" } } } };
+  process.stdout.write(JSON.stringify(data));
+}
+
 function graphql() {
-  const { query = "", owner, repo, number } = variables(args.slice(2));
+  const values = variables(args.slice(2));
+  const { query = "", owner, repo, number } = values;
+  if (/^\s*mutation\b/.test(query)) return write(query, values);
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
   const pr = pullRequest(owner, repo, number);
+  if (kind === "write") return reply(kind, pr, writeContext(pr, values.thread));
+  if (kind === "pr-id") return reply(kind, pr, { data: { repository: { pullRequest: { id: nodeIdOf(pr) } } } });
   if (kind === "head") return reply(kind, pr, { data: { repository: { pullRequest: { headRefOid: pr.headSha } } } });
   if (kind === "state") return reply(kind, pr, { data: { repository: { pullRequest: { state: pr.state ?? "OPEN" } } } });
   if (kind === "stack") return reply(kind, pr, { data: { repository: { pullRequest: stackOf(pr, query) } } });

@@ -5,7 +5,7 @@ import { imageBytes } from "./server/images";
 import { prOverview } from "./server/overview";
 import { prStack } from "./server/stack";
 import { archivePrereview, askPrereview, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview, startStackPrereview } from "./server/prereview";
-import { addComment, deleteComment, editComment, mergePr, prThreads, setViewed, submitReview } from "./server/review";
+import { addComment, deleteComment, editComment, mergePr, postComment, prThreads, replyToThread, setViewed, submitReview } from "./server/review";
 import {
   addCommentRpc,
   deleteCommentRpc,
@@ -16,6 +16,7 @@ import {
   linkPreviewRpc,
   listPrsRpc,
   mergePrRpc,
+  postCommentRpc,
   prDetailRpc,
   prOverviewRpc,
   prStackRpc,
@@ -26,14 +27,16 @@ import {
   prereviewStackStartRpc,
   prereviewStartRpc,
   prereviewStatusRpc,
+  replyRpc,
   setViewedRpc,
   submitReviewRpc,
 } from "./shared/contracts";
 
 /**
  * Talks to GitHub through the `gh` CLI of the daemon machine, with the account it is logged in to.
- * Line comments go to the user's pending review, which only the user sees until it is submitted;
- * only `pr.review.submit` and `pr.merge` change what others see, and only when the user asks.
+ * Line comments and replies go to the user's pending review, which only the user sees until it is
+ * submitted; only `pr.review.submit`, `pr.merge`, a reply sent `now` and `pr.comment.post` change
+ * what others see, and only when the user asks.
  */
 export default function contribute(server: PluginServerContext) {
   registerPrereview(server);
@@ -72,6 +75,8 @@ export default function contribute(server: PluginServerContext) {
     await addComment(ref, headSha, { path, line, side, startLine, startSide, body });
     return {};
   });
+  server.handle(replyRpc, ({ headSha, threadId, body, mode, ...ref }) => replyToThread(ref, headSha, threadId, body, mode));
+  server.handle(postCommentRpc, ({ body, ...ref }) => postComment(ref, body));
   server.handle(editCommentRpc, async ({ commentId, body, ...ref }) => {
     await editComment(ref, commentId, body);
     return {};

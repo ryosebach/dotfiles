@@ -273,3 +273,12 @@ export function revokeObjectUrl(url: string): void {
   const page = globalThis as unknown as ObjectUrls;
   if (pointerUi && typeof page.URL?.revokeObjectURL === "function") page.URL.revokeObjectURL(url);
 }
+
+/** A text field of the page, as far as placing its caret goes. */
+type Field = { setSelectionRange(start: number, end: number): void };
+
+/** Puts the caret of a text field at `position`, once the field shows its new text. */
+export function placeCaret(field: unknown, position: number): void {
+  if (!pointerUi || typeof (field as Partial<Field> | null)?.setSelectionRange !== "function") return;
+  setTimeout(() => (field as Field).setSelectionRange(position, position), 0);
+}

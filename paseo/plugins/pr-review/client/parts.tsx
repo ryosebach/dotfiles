@@ -106,6 +106,7 @@ function KeyHint({ theme, text }: { theme: Theme; text: string }) {
 export function useFieldFocus(theme: Theme) {
   const [focused, setFocused] = useState(false);
   return {
+    focused,
     borderColor: focused ? focusRingColor(theme.colors) : theme.colors.border,
     focusProps: { onFocus: () => setFocused(true), onBlur: () => setFocused(false) },
   };
@@ -123,6 +124,18 @@ export function isPlainEscape(event: NativeSyntheticEvent<TextInputKeyPressEvent
 export function isAltEnter(event: NativeSyntheticEvent<TextInputKeyPressEventData>): boolean {
   const key = event.nativeEvent as TextInputKeyPressEventData & { altKey?: boolean; isComposing?: boolean; keyCode?: number };
   return key.key === "Enter" && key.altKey === true && !key.isComposing && key.keyCode !== 229;
+}
+
+/** Cmd+G (Ctrl+G off a Mac) in a text field, GitHub's key for a suggested change. */
+export function isSuggestKey(event: NativeSyntheticEvent<TextInputKeyPressEventData>): boolean {
+  const key = event.nativeEvent as TextInputKeyPressEventData & { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; isComposing?: boolean };
+  return key.key.toLowerCase() === "g" && key.metaKey !== key.ctrlKey && !key.altKey && !key.shiftKey && !key.isComposing;
+}
+
+/** Cmd+Enter (Ctrl+Enter off a Mac) in a text field, the key that publishes, as in the submit dialog. */
+export function isCmdEnter(event: NativeSyntheticEvent<TextInputKeyPressEventData>): boolean {
+  const key = event.nativeEvent as TextInputKeyPressEventData & { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; isComposing?: boolean; keyCode?: number };
+  return key.key === "Enter" && key.metaKey !== key.ctrlKey && !key.altKey && !key.shiftKey && !key.isComposing && key.keyCode !== 229;
 }
 
 /** Opens a GitHub page in the browser. A link that cannot open does nothing. */
