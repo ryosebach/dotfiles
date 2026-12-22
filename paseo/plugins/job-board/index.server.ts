@@ -1,9 +1,10 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { sendAnswer } from "./server/answer";
 import { applyChanges, boardText, checkItem, tickJobs } from "./server/reducer";
 import { workspaceRepo } from "./server/repo";
 import { readBoard, updateBoard } from "./server/store";
-import { JOB_STATES, LIMITS, checkItemRpc, tickJobsRpc, workspaceRepoRpc } from "./shared/board";
+import { JOB_STATES, LIMITS, answerJobRpc, checkItemRpc, tickJobsRpc, workspaceRepoRpc } from "./shared/board";
 
 const TOOL_NAME = "job_board";
 
@@ -105,6 +106,8 @@ export default function contribute(server: PluginServerContext) {
     const { changed } = await updateBoard(paseo, workspaceId, (board) => checkItem(board, input));
     return { changed };
   });
+
+  server.handle(answerJobRpc, ({ workspaceId, id, text }, { paseo }) => sendAnswer(paseo, workspaceId, id, text));
 
   server.handle(workspaceRepoRpc, async ({ workspaceId }, { paseo }) => ({ repo: await workspaceRepo(paseo, workspaceId) }));
 

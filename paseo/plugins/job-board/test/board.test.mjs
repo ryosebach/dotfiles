@@ -91,3 +91,12 @@ test("a link to anything else is refused", () => {
     assert.equal(linkTarget(url), null, url);
   }
 });
+
+test("a history entry records a reply from the user, and a bad mark on it is left out", () => {
+  const job = { ...savedBefore.jobs[0], history: [{ state: "running", at: "x", by: null, answered: true }, { state: "running", at: "y", by: null, answered: "yes" }] };
+  const [read] = parseBoard({ nextId: 2, jobs: [job] }).jobs;
+  assert.deepEqual(read.history[0], { state: "running", at: "x", by: null, answered: true });
+  assert.equal(read.history.length, 2, "the entry with a bad mark stays");
+  assert.equal(read.history[1].answered, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(read.history[1])), { state: "running", at: "y", by: null });
+});
