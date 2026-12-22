@@ -1,11 +1,21 @@
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PanResponder, Pressable, Text, View, useWindowDimensions, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
 import { draftRevision, dropDraft, readDraft, replyDraft, writeDraft } from "./drafts";
+import { focusRingColor } from "./palette";
 import { Button, FIELD_RESET, isAltEnter, isCmdEnter, isPlainEscape, isSuggestKey, useFieldFocus, type Theme } from "./parts";
+import type { Thread } from "../shared/contracts";
 import type { ReviewActions } from "./queries";
 import { insertBlock, suggestionBlock } from "./suggestion";
-import { onNextPointerRelease, placeCaret, pointerUi } from "./web";
+import { fitToText, onNextPointerRelease, placeCaret, pointerUi } from "./web";
+
+/** The least height of an open box, about three lines, and of a folded one, one line. */
+const OPEN_MIN = 80;
+const FOLDED_MIN = 36;
+/** A box grows with its text up to this height, about eighteen lines, and to half the window at most. */
+const GROW_MAX = 400;
+/** The grip makes a box any height from OPEN_MIN up to this part of the window. */
+const DRAG_MAX_SHARE = 0.85;
 
 /**
  * A comment box. Its text lives in the draft store until it is saved or cancelled. With a keyboard,
@@ -86,6 +96,15 @@ export function Composer({
   const open = !foldable || focus.focused || text !== "" || pressing;
   const blank = text.trim() === "";
   const publishes = submitKey === "⌘Enter";
+  // The box grows with its text up to a height, and keeps the height the user drags its grip to,
+  // while it is open.
+  const { height: windowHeight } = useWindowDimensions();
+  const [dragged, setDragged] = useState<number | null>(null);
+  const laidOut = useRef(OPEN_MIN);
+  useEffect(() => fitToText(inputRef.current), []);
+  const growMax = Math.max(OPEN_MIN, Math.min(GROW_MAX, Math.round(windowHeight / 2)));
+  const resize = (next: number) => setDragged(Math.round(Math.max(OPEN_MIN, Math.min(windowHeight * DRAG_MAX_SHARE, next))));
+  const sized = open && dragged !== null ? { height: dragged } : { minHeight: open ? OPEN_MIN : FOLDED_MIN, maxHeight: growMax };
   useEffect(() => {
     if (!focusRequest) return;
     inputRef.current?.focus();
@@ -145,68 +164,84 @@ export function Composer({
   return (
     <View style={{ marginLeft: indent, marginRight: indent > 0 ? 8 : 0, marginVertical: 6, gap: 8 }}>
       {title ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>{title}</Text> : null}
-      <TextInput
-        ref={inputRef}
-        {...focus.focusProps}
-        value={text}
-        onChangeText={change}
-        multiline
-        autoFocus={!foldable}
-        // On the web a multi-line field submits on Enter and keeps Shift+Enter for new lines. It
-        // ignores the Enter that confirms a Japanese input conversion.
-        blurOnSubmit={pointerUi && !publishes}
-        onSubmitEditing={pointerUi && !publishes ? submit : undefined}
-        onSelectionChange={(event) => {
-          caret.current = event.nativeEvent.selection.start;
-        }}
-        onKeyPress={(event) => {
-          if (isPlainEscape(event)) {
-            if (foldable) inputRef.current?.blur();
-            else onClose();
-          } else if (suggestion && isSuggestKey(event)) {
-            event.preventDefault();
-            suggest();
-          } else if (publishes && isCmdEnter(event)) {
-            event.preventDefault();
-            submit();
-          } else if (onAsk && isAltEnter(event)) {
-            askedByKey.current = true;
-            event.preventDefault();
-            ask();
-            // Without a submit after it, the flag must not hold back the next plain Enter.
-            setTimeout(() => {
-              askedByKey.current = false;
-            }, 0);
+      <View>
+        <TextInput
+          ref={inputRef}
+          {...focus.focusProps}
+          value={text}
+          onChangeText={change}
+          onLayout={(event) => {
+            laidOut.current = event.nativeEvent.layout.height;
+          }}
+          multiline
+          autoFocus={!foldable}
+          // On the web a multi-line field submits on Enter and keeps Shift+Enter for new lines. It
+          // ignores the Enter that confirms a Japanese input conversion.
+          blurOnSubmit={pointerUi && !publishes}
+          onSubmitEditing={pointerUi && !publishes ? submit : undefined}
+          onSelectionChange={(event) => {
+            caret.current = event.nativeEvent.selection.start;
+          }}
+          onKeyPress={(event) => {
+            if (isPlainEscape(event)) {
+              if (foldable) inputRef.current?.blur();
+              else onClose();
+            } else if (suggestion && isSuggestKey(event)) {
+              event.preventDefault();
+              suggest();
+            } else if (publishes && isCmdEnter(event)) {
+              event.preventDefault();
+              submit();
+            } else if (onAsk && isAltEnter(event)) {
+              askedByKey.current = true;
+              event.preventDefault();
+              ask();
+              // Without a submit after it, the flag must not hold back the next plain Enter.
+              setTimeout(() => {
+                askedByKey.current = false;
+              }, 0);
+            }
+          }}
+          placeholder={
+            !open
+              ? `${noun}を書く`
+              : publishes
+                ? pointerUi
+                  ? `${noun}（⌘Enter で送信、すぐに公開されます。Enter で改行、Esc で閉じる）`
+                  : `${noun}（送信すると、すぐに公開されます）`
+                : pointerUi
+                  ? onAsk
+                    ? `${noun}（Enter で追加、⌥Enter でエージェントに聞く、Shift+Enter で改行、Esc で閉じる）`
+                    : `${noun}（Enter で追加、Shift+Enter で改行、Esc で閉じる）`
+                  : `${noun}（送信するまで自分にしか見えません）`
           }
-        }}
-        placeholder={
-          !open
-            ? `${noun}を書く`
-            : publishes
-              ? pointerUi
-                ? `${noun}（⌘Enter で送信、すぐに公開されます。Enter で改行、Esc で閉じる）`
-                : `${noun}（送信すると、すぐに公開されます）`
-              : pointerUi
-                ? onAsk
-                  ? `${noun}（Enter で追加、⌥Enter でエージェントに聞く、Shift+Enter で改行、Esc で閉じる）`
-                  : `${noun}（Enter で追加、Shift+Enter で改行、Esc で閉じる）`
-                : `${noun}（送信するまで自分にしか見えません）`
-        }
-        placeholderTextColor={theme.colors.foregroundMuted}
-        accessibilityLabel={noun}
-        style={{
-          ...FIELD_RESET,
-          minHeight: open ? 80 : 36,
-          padding: 8,
-          borderWidth: 1,
-          borderColor: focus.borderColor,
-          borderRadius: 8,
-          color: theme.colors.foreground,
-          backgroundColor: theme.colors.surface0,
-          fontSize: theme.fontSize?.base ?? 14,
-          textAlignVertical: "top",
-        }}
-      />
+          placeholderTextColor={theme.colors.foregroundMuted}
+          accessibilityLabel={noun}
+          style={{
+            ...FIELD_RESET,
+            ...sized,
+            alignSelf: "stretch",
+            padding: 8,
+            borderWidth: 1,
+            borderColor: focus.borderColor,
+            borderRadius: 8,
+            color: theme.colors.foreground,
+            backgroundColor: theme.colors.surface0,
+            fontSize: theme.fontSize?.base ?? 14,
+            textAlignVertical: "top",
+          }}
+        />
+        {open ? (
+          <HeightGrip
+            theme={theme}
+            height={() => dragged ?? laidOut.current}
+            onHeight={resize}
+            // Pressing the grip takes the focus from the field; the caret goes back once the drag is over.
+            onEnd={() => inputRef.current?.focus()}
+            onPointerDown={foldable && pointerUi ? holdOpen : undefined}
+          />
+        ) : null}
+      </View>
       {open ? (
         <View
           {...(foldable && pointerUi ? { onPointerDown: holdOpen } : {})}
@@ -243,6 +278,71 @@ export function Composer({
           />
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/** CSS for the web: the cursor for resizing up and down, and no text selection while dragging. React Native's types lack both. */
+const GRIP_WEB = { cursor: "ns-resize", userSelect: "none" } as unknown as ViewStyle;
+
+/**
+ * The grip at the bottom right of a comment box, where a browser draws one on a text area. Dragging
+ * it up or down sets the box's height, which the box then keeps instead of following its text.
+ * Screen readers and keyboards change the height in steps. `height` is the box's height as the drag
+ * starts; `onEnd` comes once the user lets go.
+ */
+function HeightGrip({
+  theme,
+  height,
+  onHeight,
+  onEnd,
+  onPointerDown,
+}: {
+  theme: Theme;
+  height: () => number;
+  onHeight: (height: number) => void;
+  onEnd?: () => void;
+  onPointerDown?: () => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const latest = useRef({ height, onHeight, onEnd });
+  latest.current = { height, onHeight, onEnd };
+  const start = useRef(0);
+  const responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          start.current = latest.current.height();
+          setDragging(true);
+        },
+        onPanResponderMove: (_, gesture) => latest.current.onHeight(start.current + gesture.dy),
+        onPanResponderRelease: () => {
+          setDragging(false);
+          latest.current.onEnd?.();
+        },
+        onPanResponderTerminate: () => {
+          setDragging(false);
+          latest.current.onEnd?.();
+        },
+      }),
+    [],
+  );
+  return (
+    <View
+      {...responder.panHandlers}
+      {...(onPointerDown ? { onPointerDown } : {})}
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel="入力欄の高さ"
+      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+      onAccessibilityAction={(event) => onHeight(height() + (event.nativeEvent.actionName === "increment" ? 40 : -40))}
+      hitSlop={4}
+      style={[GRIP_WEB, { position: "absolute", right: 2, bottom: 2, width: 20, height: 14, alignItems: "center", justifyContent: "center" }]}
+    >
+      <Icon name="GripHorizontal" size={14} color={dragging ? focusRingColor(theme.colors) : theme.colors.foregroundMuted} />
     </View>
   );
 }
@@ -346,6 +446,27 @@ export function PrCommentBox({
         })
       }
     />
+  );
+}
+
+/**
+ * "解決済みにする" under a thread, as GitHub's "Resolve conversation", and "未解決に戻す" on a resolved
+ * one, as far as GitHub lets the user. Everyone sees the change at once, as on GitHub, so it waits
+ * for a press of its own and has no key.
+ */
+export function ResolveButton({ theme, thread, actions }: { theme: Theme; thread: Thread; actions: ReviewActions }) {
+  if (thread.resolved ? !thread.canUnresolve : !thread.canResolve) return null;
+  const busy = actions.resolve.isPending && actions.resolve.variables?.threadId === thread.id;
+  return (
+    <View style={{ flexDirection: "row" }}>
+      <Button
+        theme={theme}
+        icon={thread.resolved ? "RotateCcw" : "CircleCheck"}
+        label={busy ? "変更中" : thread.resolved ? "未解決に戻す" : "解決済みにする"}
+        disabled={busy}
+        onPress={() => actions.resolve.mutate({ threadId: thread.id, resolved: !thread.resolved })}
+      />
+    </View>
   );
 }
 

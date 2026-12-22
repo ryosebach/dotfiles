@@ -1,14 +1,15 @@
 import { useActionHandler, useActionScope, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { Loading, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Loading, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type TextInput as NativeTextInput } from "react-native";
 import { z } from "zod";
 import type { PrDetail, PrFile, PrRef, ReviewEvent, Stack, Thread } from "../shared/contracts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
-import { usePreviewOpen } from "./markdown-body";
+import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
+import { PrLinkCards } from "./link-preview";
 import { OverviewPane, type OverviewControl } from "./overview";
 import { rememberViewed } from "./last-viewed";
 import { usePaneLayout } from "./layout";
@@ -56,6 +57,8 @@ const PANE_SCREEN_MIN = 900;
 
 /** One pull request: its files on the left, the diff of the selected file on the right. */
 export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScreenProps) {
+  // The screen's box, where cards show for the links to pull requests and issues in its texts.
+  const root = useRef<View>(null);
   const parsed = paramsSchema.safeParse(params);
   if (!parsed.success) {
     return (
@@ -74,14 +77,24 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
     openScreen({ screenId: "pr", params: { owner: prRef.owner, repo: prRef.repo, number: String(number) } });
   };
   return (
-    <Review
-      key={`${prRef.owner}/${prRef.repo}#${prRef.number}`}
-      prRef={prRef}
-      theme={theme}
-      compact={layout.compact}
-      onBack={() => openScreen({ screenId: "prs" })}
-      onOpenPr={openPr}
-    />
+    // A `#123` in the texts on this screen links into this pull request's repository.
+    <ReferenceRepo.Provider value={`${prRef.owner}/${prRef.repo}`}>
+      <View ref={root} style={{ flex: 1 }}>
+        <Review
+          key={`${prRef.owner}/${prRef.repo}#${prRef.number}`}
+          prRef={prRef}
+          theme={theme}
+          compact={layout.compact}
+          onBack={() => openScreen({ screenId: "prs" })}
+          onOpenPr={openPr}
+        />
+        <PrLinkCards
+          theme={theme}
+          root={root}
+          onOpen={(ref) => openScreen({ screenId: "pr", params: { owner: ref.owner, repo: ref.repo, number: String(ref.number) } })}
+        />
+      </View>
+    </ReferenceRepo.Provider>
   );
 }
 
@@ -390,6 +403,15 @@ function LoadedReview({
   useActionHandler(ACTIONS.fileGitHub.id, () => (mode === "overview" ? openOnGitHub(pr.url) : file ? openOnGitHub(file.githubUrl) : undefined), {
     scope,
   });
+  // The pull request's address, whichever view is on screen, as a browser copies the page's.
+  const toast = useToast();
+  const copyLink = () => {
+    copyText(pr.url).then(
+      () => toast.show("PR のリンクをコピーしました", { variant: "success" }),
+      () => toast.error("PR のリンクをコピーできませんでした"),
+    );
+  };
+  useActionHandler(ACTIONS.copyLink.id, copyLink, { scope });
   useActionHandler(ACTIONS.reviewRefresh.id, onRefresh, { scope });
   useActionHandler(ACTIONS.reviewSubmit.id, () => (submitReady && pr.state === "OPEN" ? setSubmitting("COMMENT") : undefined), { scope });
   useActionHandler(ACTIONS.reviewSubmitApprove.id, () => (submitReady && pr.state === "OPEN" ? setSubmitting("APPROVE") : undefined), { scope });
@@ -507,6 +529,7 @@ function LoadedReview({
         onOpenInStack={openInStack}
         onBack={onBack}
         onRefresh={onRefresh}
+        onCopyLink={copyLink}
         onSubmit={() => setSubmitting("COMMENT")}
       />
       <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
@@ -580,6 +603,7 @@ function Header({
   onOpenInStack,
   onBack,
   onRefresh,
+  onCopyLink,
   onSubmit,
 }: {
   theme: Theme;
@@ -602,6 +626,7 @@ function Header({
   onOpenInStack: (number: number) => void;
   onBack: () => void;
   onRefresh: () => void;
+  onCopyLink: () => void;
   onSubmit: () => void;
 }) {
   const small = theme.fontSize?.sm ?? 12;
@@ -645,6 +670,7 @@ function Header({
           onPress={onRefresh}
         />
         <Button theme={theme} icon="ExternalLink" label="GitHub" onPress={() => openOnGitHub(pr.url)} />
+        <Button theme={theme} icon="Link" label="リンクをコピー" shortcut={ACTIONS.copyLink.id} onPress={onCopyLink} />
         {open ? (
           <Button
             theme={theme}

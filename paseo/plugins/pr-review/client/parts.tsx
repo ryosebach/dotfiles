@@ -1,7 +1,7 @@
 import { openExternalUrl, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Shortcut } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData } from "react-native";
+import { Image, Pressable, Text, View, type NativeSyntheticEvent, type TextInputKeyPressEventData } from "react-native";
 import type { BadgeSpec } from "./labels";
 import { badgeColors, buttonColors, focusRingColor } from "./palette";
 
@@ -26,6 +26,42 @@ export function Badge({ theme, spec }: { theme: Theme; spec: BadgeSpec }) {
     >
       <Icon name={spec.icon} size={size} color={colors.text} />
       <Text style={{ color: colors.text, fontSize: size, fontWeight: "600" }}>{spec.label}</Text>
+    </View>
+  );
+}
+
+/** Where GitHub keeps avatars: the screen loads an avatar from there alone. */
+const AVATAR_HOST = /^https:\/\/avatars\.githubusercontent\.com\//;
+
+/** A color of a name's own, the same each time, dark enough to carry white letters. */
+function nameColor(name: string): string {
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return `hsl(${Math.abs(hash) % 360}, 45%, 42%)`;
+}
+
+/**
+ * A user's avatar, as GitHub shows one beside each comment, loaded from GitHub's avatar host alone.
+ * Without one, or when it does not load, the first letter of the name in a circle of the name's
+ * own color.
+ */
+export function Avatar({ theme, login, url, size = 20 }: { theme: Theme; login: string | null; url?: string | null; size?: number }) {
+  const [failed, setFailed] = useState(false);
+  const round = { width: size, height: size, borderRadius: size / 2 };
+  if (url && AVATAR_HOST.test(url) && !failed) {
+    return (
+      <Image
+        source={{ uri: url }}
+        accessibilityLabel={login ?? undefined}
+        onError={() => setFailed(true)}
+        style={[round, { backgroundColor: theme.colors.surface2 }]}
+      />
+    );
+  }
+  const name = login ?? "?";
+  return (
+    <View accessibilityLabel={login ?? undefined} style={[round, { alignItems: "center", justifyContent: "center", backgroundColor: nameColor(name) }]}>
+      <Text style={{ color: "#ffffff", fontSize: Math.round(size * 0.55), lineHeight: size, fontWeight: "700" }}>{name.slice(0, 1).toUpperCase()}</Text>
     </View>
   );
 }
