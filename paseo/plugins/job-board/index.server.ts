@@ -1,8 +1,9 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { applyChanges, boardText, tickJobs } from "./server/reducer";
+import { applyChanges, boardText, checkItem, tickJobs } from "./server/reducer";
+import { workspaceRepo } from "./server/repo";
 import { readBoard, updateBoard } from "./server/store";
-import { JOB_STATES, LIMITS, tickJobsRpc } from "./shared/board";
+import { JOB_STATES, LIMITS, checkItemRpc, tickJobsRpc, workspaceRepoRpc } from "./shared/board";
 
 const TOOL_NAME = "job_board";
 
@@ -12,7 +13,7 @@ const jobBoardTool = defineAgentTool({
   description:
     "Read or change this workspace's job board, which the user follows in Paseo's side panel instead of scrolling the chat. " +
     "Each change updates the job with the given id (only the fields it carries) or, without an id, adds a job. " +
-    "Send an empty list to read the board without changing it. Returns the whole board, including jobs the user ticked as done.",
+    "Send an empty list to read the board without changing it. Returns the whole board, including what the user ticked.",
   input: z.object({
     changes: z
       .array(
@@ -35,6 +36,31 @@ const jobBoardTool = defineAgentTool({
             .max(LIMITS.note)
             .optional()
             .describe("One short line: the question for the user, what to look at, what is in progress, or the outcome."),
+          detail: z
+            .string()
+            .max(LIMITS.detail)
+            .optional()
+            .describe(
+              "Markdown shown when the user opens the job: context, decisions, what was done. Replaces the old text; an empty string removes it.",
+            ),
+          checks: z
+            .array(z.string().max(LIMITS.checkText))
+            .max(LIMITS.checks)
+            .optional()
+            .describe("What the user should verify, shown as a checklist. Replaces the list; items with unchanged text keep the user's ticks."),
+          links: z
+            .array(
+              z.object({
+                name: z.string().min(1).max(LIMITS.linkName).describe("A short label."),
+                url: z
+                  .string()
+                  .max(LIMITS.linkUrl)
+                  .describe("An http(s) URL, or agent:<id> or workspace:<id> to open another Paseo agent or a workspace."),
+              }),
+            )
+            .max(LIMITS.links)
+            .optional()
+            .describe("Links shown on the job, replacing the old ones."),
         }),
       )
       .max(LIMITS.changesPerCall),
@@ -43,10 +69,11 @@ const jobBoardTool = defineAgentTool({
     const workspaceId = agent.workspaceId;
     if (!workspaceId) return { text: "This agent has no workspace, so it has no job board.", isError: true };
     const now = new Date().toISOString();
+    const actor = { id: agent.id, title: agent.title };
     const board =
       changes.length === 0
         ? await readBoard(paseo, workspaceId)
-        : (await updateBoard(paseo, workspaceId, (current) => ({ board: applyChanges(current, changes, now) }))).board;
+        : (await updateBoard(paseo, workspaceId, (current) => ({ board: applyChanges(current, changes, now, actor) }))).board;
     return { text: boardText(board) };
   },
 });
@@ -59,7 +86,8 @@ const INSTRUCTIONS = [
   "Job board: this workspace has a job board in Paseo's side panel, kept with the job_board tool, so the user can follow every thread without scrolling the chat.",
   "Add a job when the user raises a request, problem or idea that takes more than the current reply; a quick question answered right away needs none.",
   "Before the final text of a reply, update the jobs you touched: running while in progress, needs-you when you cannot go on without the user's decision or answer (put the question in the note), to-check when it is finished and the user only needs to look at the result (say what to look at), parked when set aside, done when nothing is left for the user. Skip the call when nothing changed.",
-  "Each call returns the whole board, including jobs the user ticked as done. Refer to jobs by number, like job 3, and do not list board changes in your reply.",
+  "For a job the user will review or come back to, add detail (context, what was done), checks (what to verify) and links (PRs, docs, other agents).",
+  "Each call returns the whole board, including what the user ticked. Refer to jobs by number, like job 3, and do not list board changes in your reply.",
 ].join(" ");
 
 function toolBlocked(disabledTools: readonly string[]): boolean {
@@ -72,6 +100,13 @@ export default function contribute(server: PluginServerContext) {
     const { ticked } = await updateBoard(paseo, workspaceId, (board) => tickJobs(board, ids, now));
     return { ticked };
   });
+
+  server.handle(checkItemRpc, async ({ workspaceId, ...input }, { paseo }) => {
+    const { changed } = await updateBoard(paseo, workspaceId, (board) => checkItem(board, input));
+    return { changed };
+  });
+
+  server.handle(workspaceRepoRpc, async ({ workspaceId }, { paseo }) => ({ repo: await workspaceRepo(paseo, workspaceId) }));
 
   server.addHook("agent.open.before", async ({ request }) => {
     // Helpers, history views and agents outside a workspace have no board to keep.

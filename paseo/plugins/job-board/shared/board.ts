@@ -16,14 +16,75 @@ export const BOARD_KEY = "job-board.board";
 export const JOB_STATES = ["needs-you", "to-check", "running", "parked", "done"] as const;
 export type JobState = (typeof JOB_STATES)[number];
 
-/** Bounds that keep the board readable and the stored metadata small. */
+/**
+ * Bounds that keep the board readable and the stored metadata small. The board travels with the
+ * workspace to every app that shows it, so the whole of it has a bound too.
+ */
 export const LIMITS = {
   title: 80,
   note: 200,
   changesPerCall: 20,
   openJobs: 50,
   doneJobs: 30,
+  /** Markdown shown when the user opens a job. */
+  detail: 1000,
+  /** Items of a job's checklist, and the length of each. */
+  checks: 8,
+  checkText: 100,
+  /** Links of a job, and the length of each name and address. */
+  links: 5,
+  linkName: 40,
+  linkUrl: 500,
+  /** State changes kept per job, the latest ones. */
+  history: 5,
+  /** An agent's title, as recorded on the jobs it changed. */
+  agentTitle: 80,
+  /** The whole board as JSON, in UTF-8 bytes. */
+  boardBytes: 128 * 1024,
 } as const;
+
+/**
+ * An optional list on a stored job. An item that does not fit is dropped, and a value that is not a
+ * list leaves the field out, so a bad item never empties the board.
+ */
+function lenientList<Item extends z.ZodType>(item: Item) {
+  return z
+    .array(z.unknown())
+    .transform((values) =>
+      values.flatMap((value) => {
+        const parsed = item.safeParse(value);
+        return parsed.success ? [parsed.data as z.output<Item>] : [];
+      }),
+    )
+    .optional()
+    .catch(undefined);
+}
+
+export const checkSchema = z.object({
+  text: z.string(),
+  /** True when the user ticked the item in the job's detail view. */
+  done: z.boolean(),
+});
+export type Check = z.infer<typeof checkSchema>;
+
+export const linkSchema = z.object({
+  name: z.string(),
+  /** An http(s) address, `agent:<id>` or `workspace:<id>`; see `linkTarget`. */
+  url: z.string(),
+});
+export type Link = z.infer<typeof linkSchema>;
+
+/** An agent that changed the board, with its title at the time, for when the agent is gone. */
+export const agentSchema = z.object({ id: z.string().min(1), title: z.string().nullable() });
+export type AgentRecord = z.infer<typeof agentSchema>;
+
+export const historySchema = z.object({
+  state: z.enum(JOB_STATES),
+  at: z.string(),
+  /** The id of the agent that set the state, or null when the user ticked the job done. */
+  by: z.string().nullable(),
+});
+export type HistoryEntry = z.infer<typeof historySchema>;
 
 export const jobSchema = z.object({
   /** Taken from `nextId` when the job is added, and never changed afterwards. */
@@ -35,6 +96,16 @@ export const jobSchema = z.object({
   /** True when the user ticked the job done on the board, until an agent changes its state again. */
   checkedByUser: z.boolean(),
   updatedAt: z.string(),
+  // The fields below came later. Each is optional, and one that does not fit is left out.
+  /** Markdown from the agent, drawn in the job's detail view. */
+  detail: z.string().optional().catch(undefined),
+  /** What the user should verify, with the user's ticks. */
+  checks: lenientList(checkSchema),
+  links: lenientList(linkSchema),
+  /** The agent that last added or changed the job with the tool. */
+  agent: agentSchema.optional().catch(undefined),
+  /** The latest state changes, oldest first. */
+  history: lenientList(historySchema),
 });
 export type Job = z.infer<typeof jobSchema>;
 
@@ -61,4 +132,27 @@ export const tickJobsRpc = defineRpc({
     ids: z.array(z.number().int().positive()).min(1).max(LIMITS.openJobs),
   }),
   output: z.object({ ticked: z.number().int() }),
+});
+
+/**
+ * Ticks or unticks an item of a job's checklist for the user. `text` is the item as the user saw
+ * it, so that a list the agent changed in the meantime is not ticked at the wrong place.
+ */
+export const checkItemRpc = defineRpc({
+  name: "jobs.check",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    id: z.number().int().positive(),
+    index: z.number().int().min(0),
+    text: z.string(),
+    done: z.boolean(),
+  }),
+  output: z.object({ changed: z.boolean() }),
+});
+
+/** The GitHub repository (owner/name) of the workspace's checkout, which a bare `#123` refers to. */
+export const workspaceRepoRpc = defineRpc({
+  name: "workspace.repo",
+  input: z.object({ workspaceId: z.string().min(1) }),
+  output: z.object({ repo: z.string().nullable() }),
 });
