@@ -11,6 +11,7 @@ import type { JobState } from "../shared/board";
 export type PaletteColors = {
   readonly surface0: string;
   readonly surface1: string;
+  readonly surface2: string;
   readonly border: string;
   readonly foreground: string;
   readonly foregroundMuted: string;
@@ -111,5 +112,25 @@ export function stateTone(state: JobState, colors: PaletteColors): Tone {
     label: mix(base, colors.foreground, strength.labelTowardForeground) ?? base,
     background: withAlpha(base, strength.background) ?? colors.surface1,
     border: withAlpha(base, strength.border) ?? colors.border,
+  };
+}
+
+/** Colors of a job's card, and of the card under the pointer. */
+export type CardTone = { background: string; border: string; hoverBackground: string; hoverBorder: string };
+
+/**
+ * Colors of a job's card inside its state's section. The card is a plain surface, so that each job
+ * stands apart from the tinted section: one step up from the panel in a dark theme, where surfaces
+ * lighten as they rise, and white in a light one. Under the pointer it rises one more step, and its
+ * border takes the state's color.
+ */
+export function cardTone(state: JobState, colors: PaletteColors): CardTone {
+  const dark = isDarkBackground(colors.surface0);
+  const base = STATE_STYLES[state].color(colors, dark);
+  return {
+    background: dark ? colors.surface1 : colors.surface0,
+    border: colors.border,
+    hoverBackground: colors.surface2,
+    hoverBorder: withAlpha(base, 0.7) ?? colors.foregroundMuted,
   };
 }

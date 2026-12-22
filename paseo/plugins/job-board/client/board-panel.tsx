@@ -1,13 +1,14 @@
 import { useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { JOB_STATES, tickJobsRpc, type Job, type JobState } from "../shared/board";
 import { JobDetail } from "./job-detail";
 import { LinkPills, NoteText, openableLinks, useRepo, type Navigation } from "./links";
-import { STATE_STYLES, stateTone, type Tone } from "./palette";
+import { STATE_STYLES, cardTone, stateTone, type CardTone, type Tone } from "./palette";
 import { useBoard } from "./use-board";
+import { watchHover } from "./web";
 
 type Theme = PluginWorkspacePanelProps["theme"];
 type Tick = { run: (ids: number[]) => void; pending: readonly number[] };
@@ -120,9 +121,10 @@ const Section = memo(function Section({
 }) {
   const { label, icon } = STATE_STYLES[state];
   const tone = useMemo(() => stateTone(state, theme.colors), [state, theme]);
+  const card = useMemo(() => cardTone(state, theme.colors), [state, theme]);
   const small = theme.fontSize?.sm ?? 12;
   const header = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
       <Icon name={icon} size={16} color={tone.label} />
       <Text style={{ color: tone.label, fontWeight: "700", fontSize: small }}>{label}</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, flex: 1 }}>{jobs.length}</Text>
@@ -142,8 +144,8 @@ const Section = memo(function Section({
         borderColor: tone.border,
         borderRadius: 10,
         paddingVertical: 10,
-        paddingHorizontal: 12,
-        gap: 10,
+        paddingHorizontal: 8,
+        gap: 8,
       }}
     >
       {onToggle ? (
@@ -164,6 +166,7 @@ const Section = memo(function Section({
               key={job.id}
               job={job}
               tone={tone}
+              card={card}
               theme={theme}
               done={state === "done"}
               repo={repo}
@@ -202,12 +205,14 @@ function TickAllButton({ ids, tick, tone, fontSize }: { ids: number[]; tick: Tic
 }
 
 /**
- * A job's card. Pressing its text opens the detail view; the addresses in its note, its links and
- * its tick are buttons of their own, beside or under that text.
+ * A job's card: everything about the job sits inside it, its links and its tick too. Pressing the
+ * card anywhere but on those buttons, or on an address in its note, opens the detail view. The card
+ * lights up while the pointer is over any part of it.
  */
 const Row = memo(function Row({
   job,
   tone,
+  card,
   theme,
   done,
   repo,
@@ -218,6 +223,7 @@ const Row = memo(function Row({
 }: {
   job: Job;
   tone: Tone;
+  card: CardTone;
   theme: Theme;
   done: boolean;
   repo: string | null;
@@ -226,7 +232,19 @@ const Row = memo(function Row({
   onOpen: (id: number) => void;
   onTick?: () => void;
 }) {
+  const box = useRef<View>(null);
   const [hovered, setHovered] = useState(false);
+  // A Pressable's own hover ends as the pointer moves onto a button inside it, such as a link, so
+  // the card watches the pointer itself.
+  useEffect(
+    () =>
+      watchHover(
+        box.current,
+        () => setHovered(true),
+        () => setHovered(false),
+      ),
+    [],
+  );
   const links = useMemo(() => openableLinks(job.links, navigation), [job.links, navigation]);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
@@ -234,55 +252,49 @@ const Row = memo(function Row({
   const checks = job.checks ?? [];
   const ticked = checks.filter((check) => check.done).length;
   return (
-    <View style={{ gap: 6, opacity: pending ? 0.5 : 1 }}>
+    <Pressable
+      ref={box}
+      accessibilityRole="button"
+      accessibilityLabel={`ジョブ ${job.id}「${job.title}」の詳細を開く`}
+      onPress={() => onOpen(job.id)}
+      style={({ pressed }) => ({
+        gap: 8,
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: hovered ? card.hoverBorder : card.border,
+        backgroundColor: hovered || pressed ? card.hoverBackground : card.background,
+        opacity: pending ? 0.5 : 1,
+      })}
+    >
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`ジョブ ${job.id}「${job.title}」の詳細を開く`}
-          onPress={() => onOpen(job.id)}
-          onHoverIn={() => setHovered(true)}
-          onHoverOut={() => setHovered(false)}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            flexDirection: "row",
-            alignItems: "flex-start",
-            gap: 8,
-            marginVertical: -4,
-            marginHorizontal: -6,
-            paddingVertical: 4,
-            paddingHorizontal: 6,
-            borderRadius: 6,
-            backgroundColor: hovered ? tone.background : "transparent",
-          }}
-        >
-          <Text style={{ color: done ? muted : tone.label, fontWeight: "700", fontSize: base, minWidth: 28, fontVariant: ["tabular-nums"] }}>
-            #{job.id}
-          </Text>
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
-            {job.note !== "" ? <NoteText note={job.note} repo={repo} color={muted} linkColor={tone.label} fontSize={small} /> : null}
-            {done && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
-            {checks.length > 0 || job.detail ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 2 }}>
-                {checks.length > 0 ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-                    <Icon name="ListChecks" size={12} color={muted} />
-                    <Text style={{ color: muted, fontSize: small, fontVariant: ["tabular-nums"] }}>
-                      {ticked}/{checks.length}
-                    </Text>
-                  </View>
-                ) : null}
-                {job.detail ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-                    <Icon name="FileText" size={12} color={muted} />
-                    <Text style={{ color: muted, fontSize: small }}>説明</Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-          </View>
-        </Pressable>
+        <Text style={{ color: done ? muted : tone.label, fontWeight: "700", fontSize: base, minWidth: 28, fontVariant: ["tabular-nums"] }}>
+          #{job.id}
+        </Text>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
+          {job.note !== "" ? <NoteText note={job.note} repo={repo} color={muted} linkColor={tone.label} fontSize={small} /> : null}
+          {done && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
+          {checks.length > 0 || job.detail ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 2 }}>
+              {checks.length > 0 ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                  <Icon name="ListChecks" size={12} color={muted} />
+                  <Text style={{ color: muted, fontSize: small, fontVariant: ["tabular-nums"] }}>
+                    {ticked}/{checks.length}
+                  </Text>
+                </View>
+              ) : null}
+              {job.detail ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                  <Icon name="FileText" size={12} color={muted} />
+                  <Text style={{ color: muted, fontSize: small }}>説明</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
         {onTick ? (
           <Pressable
             accessibilityRole="button"
@@ -301,6 +313,6 @@ const Row = memo(function Row({
           <LinkPills links={links} navigation={navigation} theme={theme} borderColor={tone.border} />
         </View>
       ) : null}
-    </View>
+    </Pressable>
   );
 });
