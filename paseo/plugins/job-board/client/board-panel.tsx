@@ -4,6 +4,8 @@ import { useMutation } from "@tanstack/react-query";
 import { memo, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { JOB_STATES, tickJobsRpc, type Job, type JobState } from "../shared/board";
+import { JobDetail } from "./job-detail";
+import { LinkPills, NoteText, openableLinks, useRepo, type Navigation } from "./links";
 import { STATE_STYLES, stateTone, type Tone } from "./palette";
 import { useBoard } from "./use-board";
 
@@ -27,15 +29,22 @@ function useTick(workspaceId: string): Tick {
   return { run: (ids) => mutation.mutate(ids), pending: mutation.isPending ? (mutation.variables ?? []) : [] };
 }
 
+const tickable = (state: JobState) => state === "needs-you" || state === "to-check";
+
+/** True when some text on the board may hold a `#123`, which needs the workspace's repository. */
+const mentionsReference = (jobs: readonly Job[]) => jobs.some((job) => /#\d/.test(job.note) || /#\d/.test(job.detail ?? ""));
+
 /**
  * Explorer panel that draws the board from the workspace metadata, one section per state in
- * JOB_STATES order, with the done section folded at first. Ticking jobs done is the only write made
- * from here, and it goes through the daemon.
+ * JOB_STATES order, with the done section folded at first. Pressing a job opens its detail view.
+ * The writes made from here, ticking jobs done and ticking checks, go through the daemon.
  */
-export function BoardPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
   const board = useBoard(workspaceId);
   const tick = useTick(workspaceId);
   const [showDone, setShowDone] = useState(false);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const repo = useRepo(workspaceId, useMemo(() => mentionsReference(board.jobs), [board]));
   const groups = useMemo(
     () =>
       JOB_STATES.map((state) => ({ state, jobs: sortJobs(state, board.jobs.filter((job) => job.state === state)) })).filter(
@@ -43,6 +52,7 @@ export function BoardPanel({ theme, layout, workspaceId }: PluginWorkspacePanelP
       ),
     [board],
   );
+  const openJob = openId === null ? undefined : board.jobs.find((job) => job.id === openId);
   const padding = layout.compact ? 12 : 14;
 
   if (groups.length === 0) {
@@ -55,19 +65,35 @@ export function BoardPanel({ theme, layout, workspaceId }: PluginWorkspacePanelP
     );
   }
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding, gap: 10 }}>
-      {groups.map(({ state, jobs }) => (
-        <Section
-          key={state}
-          state={state}
-          jobs={jobs}
+    <>
+      <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding, gap: 10 }}>
+        {groups.map(({ state, jobs }) => (
+          <Section
+            key={state}
+            state={state}
+            jobs={jobs}
+            theme={theme}
+            tick={tick}
+            repo={repo}
+            navigation={navigation}
+            onOpen={setOpenId}
+            open={state !== "done" || showDone}
+            onToggle={state === "done" ? () => setShowDone((value) => !value) : undefined}
+          />
+        ))}
+      </ScrollView>
+      {openJob ? (
+        <JobDetail
+          job={openJob}
+          onClose={() => setOpenId(null)}
+          workspaceId={workspaceId}
+          repo={repo}
           theme={theme}
-          tick={tick}
-          open={state !== "done" || showDone}
-          onToggle={state === "done" ? () => setShowDone((value) => !value) : undefined}
+          navigation={navigation}
+          onTick={tickable(openJob.state) ? () => tick.run([openJob.id]) : undefined}
         />
-      ))}
-    </ScrollView>
+      ) : null}
+    </>
   );
 }
 
@@ -76,6 +102,9 @@ const Section = memo(function Section({
   jobs,
   theme,
   tick,
+  repo,
+  navigation,
+  onOpen,
   open,
   onToggle,
 }: {
@@ -83,13 +112,15 @@ const Section = memo(function Section({
   jobs: Job[];
   theme: Theme;
   tick: Tick;
+  repo: string | null;
+  navigation: Navigation;
+  onOpen: (id: number) => void;
   open: boolean;
   onToggle?: () => void;
 }) {
   const { label, icon } = STATE_STYLES[state];
   const tone = useMemo(() => stateTone(state, theme.colors), [state, theme]);
   const small = theme.fontSize?.sm ?? 12;
-  const tickable = state === "needs-you" || state === "to-check";
   const header = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <Icon name={icon} size={16} color={tone.label} />
@@ -135,8 +166,11 @@ const Section = memo(function Section({
               tone={tone}
               theme={theme}
               done={state === "done"}
+              repo={repo}
+              navigation={navigation}
               pending={tick.pending.includes(job.id)}
-              onTick={tickable ? () => tick.run([job.id]) : undefined}
+              onOpen={onOpen}
+              onTick={tickable(state) ? () => tick.run([job.id]) : undefined}
             />
           ))
         : null}
@@ -167,45 +201,105 @@ function TickAllButton({ ids, tick, tone, fontSize }: { ids: number[]; tick: Tic
   );
 }
 
+/**
+ * A job's card. Pressing its text opens the detail view; the addresses in its note, its links and
+ * its tick are buttons of their own, beside or under that text.
+ */
 const Row = memo(function Row({
   job,
   tone,
   theme,
   done,
+  repo,
+  navigation,
   pending,
+  onOpen,
   onTick,
 }: {
   job: Job;
   tone: Tone;
   theme: Theme;
   done: boolean;
+  repo: string | null;
+  navigation: Navigation;
   pending: boolean;
+  onOpen: (id: number) => void;
   onTick?: () => void;
 }) {
+  const [hovered, setHovered] = useState(false);
+  const links = useMemo(() => openableLinks(job.links, navigation), [job.links, navigation]);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   const muted = theme.colors.foregroundMuted;
+  const checks = job.checks ?? [];
+  const ticked = checks.filter((check) => check.done).length;
   return (
-    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, opacity: pending ? 0.5 : 1 }}>
-      <Text style={{ color: done ? muted : tone.label, fontWeight: "700", fontSize: base, minWidth: 28, fontVariant: ["tabular-nums"] }}>
-        #{job.id}
-      </Text>
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
-        {job.note !== "" ? <Text style={{ color: muted, fontSize: small, lineHeight: small + 6 }}>{job.note}</Text> : null}
-        {done && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
-      </View>
-      {onTick ? (
+    <View style={{ gap: 6, opacity: pending ? 0.5 : 1 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`ジョブ ${job.id} を完了にする`}
-          disabled={pending}
-          onPress={onTick}
-          hitSlop={8}
-          style={{ paddingTop: 1 }}
+          accessibilityLabel={`ジョブ ${job.id}「${job.title}」の詳細を開く`}
+          onPress={() => onOpen(job.id)}
+          onHoverIn={() => setHovered(true)}
+          onHoverOut={() => setHovered(false)}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 8,
+            marginVertical: -4,
+            marginHorizontal: -6,
+            paddingVertical: 4,
+            paddingHorizontal: 6,
+            borderRadius: 6,
+            backgroundColor: hovered ? tone.background : "transparent",
+          }}
         >
-          <Icon name="CircleCheck" size={18} color={muted} />
+          <Text style={{ color: done ? muted : tone.label, fontWeight: "700", fontSize: base, minWidth: 28, fontVariant: ["tabular-nums"] }}>
+            #{job.id}
+          </Text>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
+            {job.note !== "" ? <NoteText note={job.note} repo={repo} color={muted} linkColor={tone.label} fontSize={small} /> : null}
+            {done && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
+            {checks.length > 0 || job.detail ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 2 }}>
+                {checks.length > 0 ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                    <Icon name="ListChecks" size={12} color={muted} />
+                    <Text style={{ color: muted, fontSize: small, fontVariant: ["tabular-nums"] }}>
+                      {ticked}/{checks.length}
+                    </Text>
+                  </View>
+                ) : null}
+                {job.detail ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                    <Icon name="FileText" size={12} color={muted} />
+                    <Text style={{ color: muted, fontSize: small }}>説明</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
         </Pressable>
+        {onTick ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`ジョブ ${job.id} を完了にする`}
+            disabled={pending}
+            onPress={onTick}
+            hitSlop={8}
+            style={{ paddingTop: 1 }}
+          >
+            <Icon name="CircleCheck" size={18} color={muted} />
+          </Pressable>
+        ) : null}
+      </View>
+      {links.length > 0 ? (
+        <View style={{ paddingLeft: 36 }}>
+          <LinkPills links={links} navigation={navigation} theme={theme} borderColor={tone.border} />
+        </View>
       ) : null}
     </View>
   );
