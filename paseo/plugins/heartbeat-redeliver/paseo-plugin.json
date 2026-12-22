@@ -1,0 +1,9 @@
+{
+  "id": "heartbeat-redeliver",
+  "name": "ハートビートの届け直し（heartbeat-redeliver）",
+  "description": "When an agent's turn ends, delivers again the heartbeats that Paseo dropped because the agent was busy when they fired (getpaseo/paseo#7531)",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.22.1"
+  }
+}
