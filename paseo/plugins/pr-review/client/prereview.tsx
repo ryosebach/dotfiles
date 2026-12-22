@@ -3,23 +3,22 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { Pressable, Text, View } from "react-native";
 import {
   PREREVIEW_IDLE_DAYS,
-  PREREVIEW_MODELS,
-  effortFits,
   effortLabel,
-  prereviewEfforts,
   type PrDetail,
   type PrereviewEffort,
+  type PrereviewModel,
   type PrereviewStatus,
   type Stack,
   type StoredReview,
   type Suggestion,
 } from "../shared/contracts";
+import { FALLBACK_PREREVIEW_MODELS, effortFits, modelLabel, modelOf } from "../shared/models";
 import { stackRunLayers } from "../shared/stack-run";
 import { severityBadge, timeAgo } from "./labels";
 import { MONOSPACE, badgeColors, buttonColors, withAlpha } from "./palette";
 import { AgentMarkdown } from "./markdown-body";
 import { Badge, Button, errorText, type Theme } from "./parts";
-import type { usePrereviewActions } from "./queries";
+import { usePrereviewModels, type usePrereviewActions } from "./queries";
 
 /**
  * Suggestions the user has dismissed or turned into a comment, while the app runs. Each one is
@@ -54,16 +53,21 @@ export function useHandledSuggestions(): (key: string) => boolean {
   return useMemo(() => (key: string) => handled.has(key), [version]);
 }
 
+/** The models offered last, Paseo's of the day; a question from the diff reads them too. */
+let knownModels: readonly PrereviewModel[] = FALLBACK_PREREVIEW_MODELS;
 /** The model picked last, so the next pre-review starts with it. */
-let lastModel: string = PREREVIEW_MODELS[0].provider;
+let lastModel: string = FALLBACK_PREREVIEW_MODELS[0].provider;
 /** The effort picked last, with the model picked last on the same screen; null for the provider's default. */
 let lastEffort: PrereviewEffort | null = null;
 
+/** The model picked last while it is still offered, else the default: Opus, the first offered. */
+const offeredModel = (models: readonly PrereviewModel[], provider: string) => (modelOf(models, provider) ? provider : models[0].provider);
+
 /** The model a question from the diff starts an agent with, when the pull request has none. */
-export const preferredModel = () => lastModel;
-/** The effort picked last, when the model picked last takes it, so a pair the daemon refuses is never sent. */
-export const preferredEffort = () => (effortFits(lastModel, lastEffort) ? lastEffort : null);
-export const preferredModelLabel = () => runLabel(lastModel, preferredEffort());
+export const preferredModel = () => offeredModel(knownModels, lastModel);
+/** The effort picked last, when the model takes it, so a pair the daemon refuses is never sent. */
+export const preferredEffort = () => (effortFits(modelOf(knownModels, preferredModel()), lastEffort) ? lastEffort : null);
+export const preferredModelLabel = () => runLabel(preferredModel(), preferredEffort());
 
 type Actions = ReturnType<typeof usePrereviewActions>;
 
@@ -72,9 +76,21 @@ const SEVERITY_ORDER = ["must", "should", "question", "nit"];
 /** A review in the history: an agent that went on to a new commit hands back one per commit. */
 const reviewKey = (review: StoredReview) => `${review.agentId}@${review.headSha}`;
 
-const modelLabel = (provider: string | null) => PREREVIEW_MODELS.find((option) => option.provider === provider)?.label ?? provider ?? "";
+/** The model's name: Paseo's while it is offered, else one made of its id, for one no longer offered. */
+const shownModel = (provider: string | null) => modelOf(knownModels, provider)?.label ?? modelLabel(provider);
+/** Paseo's state of an agent, in words. */
+const AGENT_STATES: Readonly<Record<string, string>> = {
+  initializing: "起動中",
+  running: "実行中",
+  idle: "待機中",
+  closed: "休止中",
+  error: "エラー",
+  archived: "片付け済み",
+};
+const agentState = (status: string | null) => (status ? (AGENT_STATES[status] ?? status) : "不明");
+
 /** The model, and the effort when one was chosen. */
-const runLabel = (provider: string | null, effort: string | null) => `${modelLabel(provider)}${effort ? `・${effortLabel(effort)}` : ""}`;
+const runLabel = (provider: string | null, effort: string | null) => `${shownModel(provider)}${effort ? `・${effortLabel(effort)}` : ""}`;
 
 function when(iso: string): string {
   const date = new Date(iso);
@@ -117,8 +133,15 @@ export function PrereviewPanel({
   /** The stack the pull request is in, whose layers next to it one agent can review together. */
   stack?: { stack: Stack; position: number | null } | null;
 }) {
-  const [model, setModel] = useState(lastModel);
-  const [effort, setEffort] = useState(preferredEffort);
+  // Paseo's models of the day. A model picked before and no longer offered gives way to the default.
+  const offered = usePrereviewModels();
+  useEffect(() => {
+    knownModels = offered;
+  }, [offered]);
+  const [pickedModel, setModel] = useState(lastModel);
+  const model = offeredModel(offered, pickedModel);
+  const [chosenEffort, setEffort] = useState<PrereviewEffort | null>(lastEffort);
+  const effort = effortFits(modelOf(offered, model), chosenEffort) ? chosenEffort : null;
   const setChatOpen = (update: boolean | ((open: boolean) => boolean)) => onChatOpen(typeof update === "function" ? update(chatOpen) : update);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
@@ -163,12 +186,14 @@ export function PrereviewPanel({
   // The pre-review, or the review handed back last, looks at an older commit than the pull request's.
   const reviewedHead = run?.headSha ?? reviews[0]?.headSha ?? null;
   const behind = status.cloned && reviewedHead !== null && reviewedHead !== pr.headSha && pr.state === "OPEN";
-  // The run's own agent is there and waiting, so a re-review goes on in its session.
-  const goesOn = run !== null && run.agentStatus === "idle";
+  // The run's own agent is there and waiting, so a re-review goes on in its session. One Paseo put to
+  // rest after an hour without use (closed) opens again from its session when it is sent the review.
+  const resting = run !== null && run.agentStatus === "closed";
+  const goesOn = run !== null && (run.agentStatus === "idle" || resting);
   const models = (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
       <Text style={muted}>モデル</Text>
-      {PREREVIEW_MODELS.map((option) => (
+      {offered.map((option) => (
         <Chip
           key={option.provider}
           theme={theme}
@@ -177,7 +202,7 @@ export function PrereviewPanel({
           onPress={() => {
             // An effort the new model does not take goes back to the default. The pair is kept
             // together, as another open pull request may have picked the last one.
-            const next = effortFits(option.provider, effort) ? effort : null;
+            const next = effortFits(option, effort) ? effort : null;
             lastModel = option.provider;
             lastEffort = next;
             setModel(option.provider);
@@ -194,7 +219,7 @@ export function PrereviewPanel({
     <View style={{ gap: 4 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
         <Text style={muted}>思考</Text>
-        {[null, ...prereviewEfforts(model)].map((option) => (
+        {[null, ...(modelOf(offered, model)?.efforts ?? [])].map((option) => (
           <Chip
             key={option ?? "default"}
             theme={theme}
@@ -211,7 +236,8 @@ export function PrereviewPanel({
       {effort === null ? <Text style={muted}>設定どおりは、Claude Code の設定（effortLevel）に従います。</Text> : null}
     </View>
   );
-  const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "closed";
+  // A resting agent can be talked to as well: a message opens it again. Only an archived one is gone.
+  const chatAvailable = typeof AgentChat === "function" && run !== null && run.agentId !== null && run.agentStatus !== "archived";
   // The group of layers of the stack this one is in, reviewed by one agent; only when the user asks.
   const plan = stack && stack.position !== null && pr.state === "OPEN" ? stackRunLayers(stack.stack, stack.position) : null;
   // The pre-review this pull request is in covers several layers of its stack.
@@ -314,7 +340,7 @@ export function PrereviewPanel({
                   onPress={() =>
                     actions.ask.mutate({
                       headSha: pr.headSha,
-                      provider: run.provider ?? lastModel,
+                      provider: run.provider ?? model,
                       text: "この PR 全体をレビューして、まとめと案を pr_review_submit で渡してください。",
                     })
                   }
@@ -324,7 +350,7 @@ export function PrereviewPanel({
           ) : null}
           {!working && !run.result && run.kind !== "ask" ? (
             <Text style={{ ...muted, color: theme.colors.statusWarning }}>
-              {`エージェントは${stackRun ? "この PR の" : ""}案を渡さずに止まりました（状態：${run.agentStatus ?? "不明"}）。やり取りを見て続きを頼むか、片付けてやり直してください。`}
+              {`エージェントは${stackRun ? "この PR の" : ""}案を渡さずに止まりました（状態：${agentState(run.agentStatus)}）。やり取りを見て続きを頼むか、片付けてやり直してください。`}
             </Text>
           ) : null}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -346,6 +372,9 @@ export function PrereviewPanel({
               onPress={archive}
             />
           </View>
+          {resting ? (
+            <Text style={muted}>1 時間使われなかったので、Paseo がエージェントを休ませています。話しかけると、それまでのやり取りの続きから再開します。</Text>
+          ) : null}
           {!working ? (
             <Text style={muted}>
               {stackRun

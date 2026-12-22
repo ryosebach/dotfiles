@@ -4,7 +4,7 @@ import { filePatch, fileText, linkPreview, listPrs, prDetail } from "./server/gi
 import { imageBytes } from "./server/images";
 import { prOverview } from "./server/overview";
 import { prStack } from "./server/stack";
-import { archivePrereview, askPrereview, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview, startStackPrereview } from "./server/prereview";
+import { archivePrereview, askPrereview, prereviewModels, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview, startStackPrereview } from "./server/prereview";
 import { addComment, deleteComment, editComment, mergePr, postComment, prThreads, replyToThread, setThreadResolved, setViewed, submitReview } from "./server/review";
 import {
   addCommentRpc,
@@ -23,6 +23,7 @@ import {
   prThreadsRpc,
   prereviewArchiveRpc,
   prereviewAskRpc,
+  prereviewModelsRpc,
   prereviewRereviewRpc,
   prereviewStackStartRpc,
   prereviewStartRpc,
@@ -54,6 +55,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(linkPreviewRpc, (ref) => linkPreview(ref));
   server.handle(imageBytesRpc, ({ url }) => imageBytes(url));
   server.handle(prStackRpc, (ref) => prStack(ref));
+  server.handle(prereviewModelsRpc, async (_input, { paseo }) => ({ models: await prereviewModels(paseo) }));
   server.handle(prereviewStatusRpc, (ref, { paseo }) => {
     sweepSoon(paseo);
     return prereviewStatus(paseo, ref);

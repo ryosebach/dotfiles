@@ -7,6 +7,7 @@ import { forgetClones } from "../server/clones.ts";
 import { rereviewPrereview } from "../server/prereview.ts";
 import { saveReview } from "../server/store.ts";
 import { servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
+import { fakeProviders } from "./helpers/paseo.mjs";
 import { git, OWNER, pullRequest, REPO } from "./helpers/git.mjs";
 import { tempDir } from "./helpers/setup.mjs";
 
@@ -21,9 +22,10 @@ await saveReview(
 
 /**
  * A clone with an earlier pre-review: its worktree with the lock file, at the old head unless
- * `atHead`, and its run in a fake Paseo.
+ * `atHead`, and its run in a fake Paseo. An agent "closed" is archived unless `resting`: put to
+ * rest by Paseo an hour after its last use, as Paseo does, and opened again by a message.
  */
-function setup({ agentStatus = "idle", usedTokens = 100_000, atHead = false, failSend = false } = {}) {
+function setup({ agentStatus = "idle", resting = false, usedTokens = 100_000, atHead = false, failSend = false } = {}) {
   forgetClones();
   const repo = pullRequest();
   servePullRequest(repo.github);
@@ -49,10 +51,11 @@ function setup({ agentStatus = "idle", usedTokens = 100_000, atHead = false, fai
     },
   });
   const agents = new Map([
-    ["old-agent", { status: agentStatus, archivedAt: agentStatus === "closed" ? "2026-12-17T03:00:00.000Z" : null, lastUsage: { contextWindowUsedTokens: usedTokens }, metadata: {} }],
+    ["old-agent", { status: agentStatus, archivedAt: agentStatus === "closed" && !resting ? "2026-12-17T03:00:00.000Z" : null, lastUsage: { contextWindowUsedTokens: usedTokens }, metadata: {} }],
   ]);
   let newTree = null;
   const paseo = {
+    providers: fakeProviders(),
     projects: { list: async () => ({ projects: [{ projectId: "p1", projectKind: "git", projectRootPath: clone }] }) },
     workspaces: {
       list: async () => ({ entries: [...workspaces.values()], pageInfo: { hasMore: false } }),
@@ -168,10 +171,21 @@ test("however large the session, it goes on: there is no limit for now", async (
   assert.deepEqual(unexpectedGhCalls(), []);
 });
 
+test("an agent Paseo put to rest after an hour goes on in its session, which the follow-up opens again", async () => {
+  const { repo, oldTree, paseo, workspaces, steps } = setup({ agentStatus: "closed", resting: true });
+  const result = await rereviewPrereview(paseo, repo.ref, repo.head, "claude/claude-haiku-5-5");
+  assert.deepEqual(result, { workspaceId: "wks_old", agentId: "old-agent", continued: true });
+  assert.deepEqual(steps(), ["workspace.setMetadata", "agent.setMetadata", "agent.send"]);
+  assert.equal(git(oldTree, "rev-parse", "HEAD").trim(), repo.head);
+  assert.equal(existsSync(join(oldTree, SETTINGS)), true, "the locks stay on for the agent to open with");
+  assert.equal(workspaces.get("wks_old").metadata["pr-review.pr"].headSha, repo.head);
+  assert.deepEqual(unexpectedGhCalls(), []);
+});
+
 test("an agent that is gone starts over: stop, unlock, archive, create, lock, agent, with the earlier review", async () => {
   const { repo, oldTree, log, paseo, steps } = setup({ agentStatus: "closed" });
   const { clone, ref, old, head } = repo;
-  const result = await rereviewPrereview(paseo, ref, head, "claude/claude-opus-5-5");
+  const result = await rereviewPrereview(paseo, ref, head, "claude/claude-opus-5-6");
   assert.equal(result.continued, false);
   assert.deepEqual(steps(), ["agent.archive", "workspace.archive", "workspace.create", "agent.create"]);
   assert.equal(log[0].settingsPresent, true, "the old agent stops while its locks are on");
@@ -180,13 +194,30 @@ test("an agent that is gone starts over: stop, unlock, archive, create, lock, ag
   assert.equal(git(clone, "branch", "--list", "pr-review-prereview-1").trim(), "", "the old run's branch is gone");
   const created = log[3];
   assert.equal(created.settingsPresent, true, "the new agent starts locked");
-  assert.equal(created.provider, "claude/claude-opus-5-5");
+  assert.equal(created.provider, "claude/claude-opus-5-6");
   assert.equal(created.mode, "default");
   assert.match(created.prompt, new RegExp(`An earlier pre-review saw commit ${old.slice(0, 7)}`));
   assert.match(created.prompt, /run summary/);
   assert.doesNotMatch(created.prompt, /older summary/);
   assert.ok(created.prompt.split("\n").includes(CHANGED), created.prompt);
   assert.match(created.prompt, /Greets people by name\./);
+  assert.deepEqual(unexpectedGhCalls(), []);
+});
+
+test("the run's agent goes on with its own model, one Paseo calls legacy by now", async () => {
+  // The screen sends the run's own model for an agent that goes on; Opus 5.5 is no longer offered.
+  const { repo, paseo, steps } = setup();
+  const result = await rereviewPrereview(paseo, repo.ref, repo.head, "claude/claude-opus-5-5");
+  assert.deepEqual(result, { workspaceId: "wks_old", agentId: "old-agent", continued: true });
+  assert.deepEqual(steps(), ["workspace.setMetadata", "agent.setMetadata", "agent.send"]);
+  assert.deepEqual(unexpectedGhCalls(), []);
+});
+
+test("an agent that is gone starts over only on a model offered now, refused before the earlier pre-review goes", async () => {
+  const { repo, oldTree, paseo, steps } = setup({ agentStatus: "closed" });
+  await assert.rejects(rereviewPrereview(paseo, repo.ref, repo.head, "claude/claude-opus-5-5"), { message: "Opus 5.5 は、今は事前レビューに使えません。モデルを選び直してください。" });
+  assert.deepEqual(steps(), []);
+  assert.equal(existsSync(join(oldTree, SETTINGS)), true, "the earlier pre-review is as it was");
   assert.deepEqual(unexpectedGhCalls(), []);
 });
 

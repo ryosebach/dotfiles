@@ -21,6 +21,7 @@ import {
   prereviewRereviewRpc,
   prereviewStackStartRpc,
   prereviewStartRpc,
+  prereviewModelsRpc,
   prereviewStatusRpc,
   replyRpc,
   resolveThreadRpc,
@@ -30,9 +31,11 @@ import {
   type PrDetail,
   type PrRef,
   type PrereviewEffort,
+  type PrereviewModel,
   type ReviewEvent,
   type Thread,
 } from "../shared/contracts";
+import { FALLBACK_PREREVIEW_MODELS } from "../shared/models";
 import { errorText } from "./parts";
 
 /** The list follows new review requests on its own; the daemon asks GitHub at most once a minute. */
@@ -342,7 +345,9 @@ export function usePrereview(ref: PrRef) {
     refetchInterval: (query) => {
       const run = query.state.data?.run;
       if (run?.agentStatus === "running" || run?.agentStatus === "initializing") return 5_000;
-      return run?.agentStatus === "idle" ? 15_000 : false;
+      // A resting agent (closed) is watched too: a message from the chat opens it again, and its next
+      // review should show. Reading its state does not wake it.
+      return run?.agentStatus === "idle" || run?.agentStatus === "closed" ? 15_000 : false;
     },
   });
 }
@@ -412,4 +417,14 @@ export function usePrereviewActions(ref: PrRef) {
     },
   });
   return { start, startStack, archive, ask, rereview };
+}
+
+/**
+ * The models a pre-review can run on now, the default first, as the daemon reads them from Paseo.
+ * While they load, or when the daemon cannot say, the newest models the plugin knows of.
+ */
+export function usePrereviewModels(): readonly PrereviewModel[] {
+  const list = useRpc(prereviewModelsRpc);
+  const query = useQuery({ queryKey: ["prereview-models"], queryFn: () => list({}), staleTime: 5 * 60_000, retry: false });
+  return query.data && query.data.models.length > 0 ? query.data.models : FALLBACK_PREREVIEW_MODELS;
 }

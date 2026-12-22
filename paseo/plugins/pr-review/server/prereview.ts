@@ -7,10 +7,8 @@ import { z } from "zod";
 import {
   HEAD_MOVED_MESSAGE,
   PREREVIEW_IDLE_DAYS,
-  PREREVIEW_MODELS,
   PRE_REVIEW,
   SEVERITIES,
-  effortFits,
   effortLabel,
   prIdentitySchema,
   prereviewResultSchema,
@@ -19,6 +17,7 @@ import {
   type PrDetail,
   type PrIdentity,
   type PrRef,
+  type PrereviewModel,
   type PrereviewResult,
   type PrereviewStatus,
   type StackLayer,
@@ -26,6 +25,7 @@ import {
   type Suggestion,
 } from "../shared/contracts";
 import { commentTarget, parsePatch, type DiffRow } from "../shared/diff";
+import { FALLBACK_PREREVIEW_MODELS, effortFits, modelLabel, modelOf, pickPrereviewModels } from "../shared/models";
 import { stackRunLayers } from "../shared/stack-run";
 import { findClone, type Clone } from "./clones";
 import { filePatch, prDetail, prHead } from "./github";
@@ -875,7 +875,9 @@ export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<Prerevi
   try {
     const agent = paseo.agents.ref(found.run.agentId);
     await agent.refresh();
-    agentStatus = agent.archivedAt ? "closed" : (agent.status ?? null);
+    // "closed" is an agent Paseo put to rest an hour after its last use, which a message opens
+    // again; an archived one is gone for good.
+    agentStatus = agent.archivedAt ? "archived" : (agent.status ?? null);
   } catch {
     agentStatus = null;
   }
@@ -918,14 +920,55 @@ export function startPrereview(
   return oneAtATime(ref, () => start(paseo, ref, headSha, provider, question, { effort }));
 }
 
+/** How long Paseo's list of models is kept, and waited for. */
+const MODELS_KEPT_MS = 5 * 60_000;
+const MODELS_WAIT_MS = 10_000;
+const keptModels = new WeakMap<Paseo, { at: number; models: PrereviewModel[] }>();
+
 /**
- * Refuses an effort the model does not take. The client offers only those, so this catches a stale
- * screen or a hand-made request, before anything is touched.
+ * The models a pre-review can run on now (shared/models.ts), read from Paseo's list of Claude's
+ * models and kept for a few minutes. When Paseo cannot say, the newest models the plugin knows of.
  */
-function checkEffort(provider: string, effort: string | null): void {
-  if (effortFits(provider, effort)) return;
-  const model = PREREVIEW_MODELS.find((option) => option.provider === provider)?.label ?? provider;
-  throw new Error(`${model} では、思考の「${effortLabel(effort ?? "")}」を選べません。`);
+export async function prereviewModels(paseo: Paseo): Promise<PrereviewModel[]> {
+  const kept = keptModels.get(paseo);
+  if (kept && Date.now() - kept.at < MODELS_KEPT_MS) return kept.models;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const listed = await Promise.race([
+      // A Paseo without the call throws at once; that, too, ends in the plugin's own list.
+      Promise.resolve().then(() => paseo.providers.listModels("claude")),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Paseo did not list the models in time")), MODELS_WAIT_MS);
+      }),
+    ]);
+    const models = pickPrereviewModels(listed.models ?? []);
+    if (models.length === 0) throw new Error(listed.error ?? "Paseo listed no models to use");
+    keptModels.set(paseo, { at: Date.now(), models });
+    return models;
+  } catch (error) {
+    console.error("[pr-review] Paseo's models could not be read; the plugin's own list is used", error);
+    return [...FALLBACK_PREREVIEW_MODELS];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Refuses a model a pre-review does not run on now, and an effort the model does not take. The
+ * client offers only those, so this catches a stale screen or a hand-made request, before anything
+ * is touched.
+ */
+async function checkModel(paseo: Paseo, provider: string, effort: string | null): Promise<void> {
+  const problem = await modelProblem(paseo, provider, effort);
+  if (problem) throw new Error(problem);
+}
+
+/** Why an agent cannot start on the model with the effort, or null when it can. */
+async function modelProblem(paseo: Paseo, provider: string, effort: string | null): Promise<string | null> {
+  const model = modelOf(await prereviewModels(paseo), provider);
+  if (!model) return `${modelLabel(provider)} は、今は事前レビューに使えません。モデルを選び直してください。`;
+  if (!effortFits(model, effort)) return `${model.label} では、思考の「${effortLabel(effort ?? "")}」を選べません。`;
+  return null;
 }
 
 type Checked = { clone: Clone; detail: PrDetail };
@@ -980,7 +1023,7 @@ async function start(
 ): Promise<{ workspaceId: string; agentId: string }> {
   // A thinking option for the agent; none leaves the provider's default, as before it could be chosen.
   const effort = options.effort ?? null;
-  checkEffort(provider, effort);
+  await checkModel(paseo, provider, effort);
   const { clone, detail } = options.checked ?? (await preflight(paseo, ref, headSha));
   const previous = question ? null : (options.previous ?? null);
   if (await findRun(paseo, ref, clone.projectId)) throw new Error("この PR の事前レビューがすでにあります。やり直すときは、先に片付けてください。");
@@ -1092,7 +1135,7 @@ async function startStack(
   effort: string | null,
 ): Promise<{ workspaceId: string; agentId: string; numbers: number[] }> {
   // Before the stack is read or any layer checked; start() checks it again.
-  checkEffort(provider, effort);
+  await checkModel(paseo, provider, effort);
   const { stack, position } = await prStack(ref);
   if (!stack || position === null) throw new Error("この PR は Stack に入っていません。");
   const plan = stackRunLayers(stack, position);
@@ -1293,8 +1336,9 @@ export function rereviewPrereview(
   effort: string | null = null,
 ): Promise<{ workspaceId: string; agentId: string; continued: boolean }> {
   return oneAtATime(ref, async () => {
-    // Before the earlier pre-review can be archived; the agent that goes on keeps its own effort.
-    checkEffort(provider, effort);
+    // An agent that goes on keeps its own model and effort, one Paseo may call legacy by now. Only a
+    // new agent needs a model offered now, and that is settled before the earlier pre-review goes.
+    const problem = await modelProblem(paseo, provider, effort);
     const checked = await preflight(paseo, ref, headSha);
     const found = await findRun(paseo, ref, checked.clone.projectId);
     // A stack pre-review does not go on to new commits: its checkout and pins are for all its layers,
@@ -1305,8 +1349,9 @@ export function rereviewPrereview(
     if (found) {
       const continued = await goOn(paseo, ref, found, headSha, checked, previous);
       if (continued) return continued;
-      await archive(paseo, ref);
     }
+    if (problem) throw new Error(problem);
+    if (found) await archive(paseo, ref);
     return { ...(await start(paseo, ref, headSha, provider, null, { previous, checked, effort })), continued: false };
   });
 }
@@ -1340,7 +1385,9 @@ async function goOn(
   if (agent.status === "running" || agent.status === "initializing") {
     throw new Error("エージェントが動いている間は、レビューし直せません。終わってから押してください。");
   }
-  if (agent.status !== "idle") return null;
+  // Paseo closes an agent an hour after its last use and keeps its session: the follow-up opens it
+  // again from there, and the plugin's open hook locks it down again as it opens.
+  if (agent.status !== "idle" && agent.status !== "closed") return null;
 
   // The agent cannot change files, so a change in the worktree is a surprise worth stopping for.
   const changes = await git(directory, ["status", "--porcelain", "--untracked-files=no"]);
