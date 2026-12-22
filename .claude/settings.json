@@ -84,18 +84,12 @@
     "gopls-daemon@local": true,
     "notion@claude-plugins-official": true,
     "figma@claude-plugins-official": true,
-    "warp@claude-code-warp": true,
     "codex@openai-codex": true,
     "crit@crit": true,
-    "canary-ai-agent-skills@canary-ai-agent-skills": true
+    "canary-ai-agent-skills@canary-ai-agent-skills": true,
+    "warp@claude-code-warp": true
   },
   "extraKnownMarketplaces": {
-    "claude-code-warp": {
-      "source": {
-        "source": "github",
-        "repo": "warpdotdev/claude-code-warp"
-      }
-    },
     "openai-codex": {
       "source": {
         "source": "github",
@@ -112,6 +106,12 @@
       "source": {
         "source": "github",
         "repo": "SSK-TBD/ai-agent-skills"
+      }
+    },
+    "claude-code-warp": {
+      "source": {
+        "source": "github",
+        "repo": "warpdotdev/claude-code-warp"
       }
     }
   },
@@ -149,7 +149,6 @@
       "autoCompactWindow": 1000000
     }
   },
-  "advisorModel": "fable",
   "autoUpdatesChannel": "latest",
   "tui": "fullscreen",
   "skipWorkflowUsageWarning": true,
