@@ -5,6 +5,7 @@ import { memo, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { workspaceRepoRpc, type Link } from "../shared/board";
 import { linkTarget, webLink, type LinkTarget } from "../shared/links";
+import { prReviewDoor, pullRequestOf, type PullRequestRef } from "./pr-review";
 import { noteParts } from "./safe-text";
 
 type Theme = PluginWorkspacePanelProps["theme"];
@@ -17,8 +18,34 @@ export function openWeb(url: string): void {
   if (address) void openExternalUrl(address).catch(() => undefined);
 }
 
-/** A link of a job, with where it leads, when this app can open it. */
-export type OpenableLink = { name: string; target: LinkTarget };
+/**
+ * Opens a pull request in the PR Review plugin, through the door it opens for the other plugins
+ * here, or on GitHub when it opens none or refuses the pull request. `onLeave` runs once the pull
+ * request opens in Paseo, as a view over the page may need to close; on GitHub, the view stays.
+ */
+export function openPullRequest(ref: PullRequestRef, url: string, onLeave?: () => void): void {
+  const door = prReviewDoor();
+  if (door) {
+    try {
+      door.openPullRequest(ref);
+      onLeave?.();
+      return;
+    } catch {
+      // A door that refuses leaves GitHub.
+    }
+  }
+  openWeb(url);
+}
+
+/** Opens a web address: a pull request in the PR Review plugin when it can, anything else in the browser. */
+export function openAddress(url: string, onLeave?: () => void): void {
+  const pull = pullRequestOf(url);
+  if (pull) openPullRequest(pull, url, onLeave);
+  else openWeb(url);
+}
+
+/** A link of a job, with where it leads, when this app can open it; `pull` for a pull request on GitHub. */
+export type OpenableLink = { name: string; target: LinkTarget; pull: PullRequestRef | null };
 
 /**
  * The links of a job that this app can open: web pages always, agents and workspaces only where
@@ -28,21 +55,34 @@ export function openableLinks(links: readonly Link[] | undefined, navigation: Na
   return (links ?? []).flatMap((link) => {
     const target = linkTarget(link.url);
     if (!target || (target.kind !== "web" && !navigation)) return [];
-    return [{ name: link.name, target }];
+    return [{ name: link.name, target, pull: target.kind === "web" ? pullRequestOf(target.url) : null }];
   });
 }
 
-export function openLink(target: LinkTarget, navigation: Navigation): void {
-  if (target.kind === "web") openWeb(target.url);
-  else if (target.kind === "agent") navigation?.openAgent({ agentId: target.id });
+/**
+ * Opens a link: a pull request in the PR Review plugin, another page in the browser, an agent or a
+ * workspace in Paseo. `onLeave` runs before Paseo shows something else, as a view over the page may
+ * need to close.
+ */
+export function openLink(link: OpenableLink, navigation: Navigation, onLeave?: () => void): void {
+  const { target } = link;
+  if (target.kind === "web") {
+    if (link.pull) openPullRequest(link.pull, target.url, onLeave);
+    else openWeb(target.url);
+    return;
+  }
+  onLeave?.();
+  if (target.kind === "agent") navigation?.openAgent({ agentId: target.id });
   else navigation?.openWorkspace({ workspaceId: target.id });
 }
 
-const LINK_ICONS: Record<LinkTarget["kind"], string> = { web: "ExternalLink", agent: "Bot", workspace: "FolderGit2" };
+const linkIcon = (link: OpenableLink) =>
+  link.pull ? "GitPullRequest" : link.target.kind === "web" ? "ExternalLink" : link.target.kind === "agent" ? "Bot" : "FolderGit2";
 
 /** What a link's target says beside its name: the web site, or what in Paseo it opens. */
-export function targetLabel(target: LinkTarget): string {
-  if (target.kind === "web") return target.host;
+export function targetLabel(link: OpenableLink): string {
+  const { target } = link;
+  if (target.kind === "web") return link.pull && prReviewDoor() ? "PR レビュー" : target.host;
   return target.kind === "agent" ? "エージェント" : "ワークスペース";
 }
 
@@ -85,7 +125,7 @@ export const NoteText = memo(function NoteText({
           <Text
             key={index}
             accessibilityRole="link"
-            onPress={() => openWeb(part.url ?? "")}
+            onPress={() => openAddress(part.url ?? "")}
             style={{ color: linkColor, textDecorationLine: "underline" }}
           >
             {part.text}
@@ -121,8 +161,8 @@ export function LinkPills({
         <Pressable
           key={index}
           accessibilityRole="link"
-          accessibilityLabel={`${link.name}（${targetLabel(link.target)}）を開く`}
-          onPress={() => openLink(link.target, navigation)}
+          accessibilityLabel={`${link.name}（${targetLabel(link)}）を開く`}
+          onPress={() => openLink(link, navigation)}
           hitSlop={4}
           style={{
             flexDirection: "row",
@@ -137,7 +177,7 @@ export function LinkPills({
             backgroundColor: theme.colors.surface0,
           }}
         >
-          <Icon name={LINK_ICONS[link.target.kind]} size={12} color={theme.colors.foregroundMuted} />
+          <Icon name={linkIcon(link)} size={12} color={theme.colors.foregroundMuted} />
           <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: small }}>
             {link.name}
           </Text>
@@ -147,18 +187,33 @@ export function LinkPills({
   );
 }
 
-/** A job's links as rows of the detail view, each with where it leads beside its name. */
-export function LinkRows({ links, navigation, theme }: { links: readonly OpenableLink[]; navigation: Navigation; theme: Theme }) {
+/**
+ * A job's links as rows of the detail view, each with where it leads beside its name. A pull request
+ * that opens in the PR Review plugin keeps a button to its page on GitHub. `onLeave` closes the view
+ * before Paseo shows something else.
+ */
+export function LinkRows({
+  links,
+  navigation,
+  theme,
+  onLeave,
+}: {
+  links: readonly OpenableLink[];
+  navigation: Navigation;
+  theme: Theme;
+  onLeave?: () => void;
+}) {
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
+  const inPaseo = prReviewDoor() !== null;
   return (
     <View style={{ gap: 4 }}>
       {links.map((link, index) => (
         <Pressable
           key={index}
           accessibilityRole="link"
-          accessibilityLabel={`${link.name}（${targetLabel(link.target)}）を開く`}
-          onPress={() => openLink(link.target, navigation)}
+          accessibilityLabel={`${link.name}（${targetLabel(link)}）を開く`}
+          onPress={() => openLink(link, navigation, onLeave)}
           style={{
             flexDirection: "row",
             alignItems: "center",
@@ -170,15 +225,44 @@ export function LinkRows({ links, navigation, theme }: { links: readonly Openabl
             borderColor: theme.colors.border,
           }}
         >
-          <Icon name={LINK_ICONS[link.target.kind]} size={16} color={theme.colors.foregroundMuted} />
+          <Icon name={linkIcon(link)} size={16} color={theme.colors.foregroundMuted} />
           <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: base }}>
             {link.name}
           </Text>
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, textAlign: "right", color: theme.colors.foregroundMuted, fontSize: small }}>
-            {targetLabel(link.target)}
+            {targetLabel(link)}
           </Text>
+          {link.pull && inPaseo && link.target.kind === "web" ? (
+            <GitHubButton url={link.target.url} name={link.name} theme={theme} />
+          ) : null}
         </Pressable>
       ))}
     </View>
+  );
+}
+
+/** Opens a pull request's page on GitHub, beside the row that opens it in the PR Review plugin. */
+function GitHubButton({ url, name, theme }: { url: string; name: string; theme: Theme }) {
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`${name}を GitHub で開く`}
+      onPress={() => openWeb(url)}
+      hitSlop={4}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+      }}
+    >
+      <Icon name="ExternalLink" size={12} color={theme.colors.foregroundMuted} />
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>GitHub</Text>
+    </Pressable>
   );
 }

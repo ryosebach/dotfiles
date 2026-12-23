@@ -1,7 +1,7 @@
 import { useAgent, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, ProviderIcon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Platform,
   Pressable,
@@ -25,6 +25,10 @@ import { AGENT_STATUS_LABELS, shortTime } from "./format";
 import { LinkRows, NoteText, openableLinks, type Navigation } from "./links";
 import { STATE_STYLES, stateTone } from "./palette";
 import { cleanDetail } from "./safe-text";
+import { widenDialog } from "./web";
+
+/** The detail view's width on a wide window, where Paseo would keep it at 520 pixels. */
+const WIDE_DIALOG = 880;
 
 type Theme = PluginWorkspacePanelProps["theme"];
 
@@ -37,6 +41,7 @@ export function JobDetail({
   job,
   onClose,
   focusAnswer,
+  compact,
   workspaceId,
   repo,
   theme,
@@ -47,6 +52,8 @@ export function JobDetail({
   onClose: () => void;
   /** Puts the cursor in the reply field, as the card's reply button asks. */
   focusAnswer: boolean;
+  /** True on a narrow window, where the view is a sheet; on a wide one, the view is widened. */
+  compact: boolean;
   workspaceId: string;
   repo: string | null;
   theme: Theme;
@@ -61,6 +68,16 @@ export function JobDetail({
   const muted = theme.colors.foregroundMuted;
   const detail = useMemo(() => (job.detail ? cleanDetail(job.detail, repo) : ""), [job.detail, repo]);
   const links = useMemo(() => openableLinks(job.links, navigation), [job.links, navigation]);
+  // Any view inside the dialog finds it; the first row is at hand. Paseo may draw the content a
+  // moment after the view opens, so the dialog is widened when the row is drawn, not on mount.
+  const restoreWidth = useRef<() => void>(() => {});
+  const first = useCallback(
+    (node: View | null) => {
+      restoreWidth.current();
+      restoreWidth.current = node && !compact ? widenDialog(node, WIDE_DIALOG) : () => {};
+    },
+    [compact],
+  );
   return (
     <Modal
       title={`#${job.id} ${job.title}`}
@@ -71,7 +88,7 @@ export function JobDetail({
       }}
     >
       <Modal.Content>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <View ref={first} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <View
             style={{
               flexDirection: "row",
@@ -104,7 +121,7 @@ export function JobDetail({
         ) : null}
         {links.length > 0 ? (
           <Section title="リンク" icon="Link" theme={theme}>
-            <LinkRows links={links} navigation={navigation} theme={theme} />
+            <LinkRows links={links} navigation={navigation} theme={theme} onLeave={onClose} />
           </Section>
         ) : null}
         {waitsOnUser(job.state) && job.agent ? (
