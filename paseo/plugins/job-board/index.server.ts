@@ -1,6 +1,7 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { sendAnswer } from "./server/answer";
+import { childJobsNote } from "./server/children";
 import { applyChanges, boardText, checkItem, tickJobs } from "./server/reducer";
 import { workspaceRepo } from "./server/repo";
 import { readBoard, updateBoard } from "./server/store";
@@ -75,7 +76,8 @@ const jobBoardTool = defineAgentTool({
       changes.length === 0
         ? await readBoard(paseo, workspaceId)
         : (await updateBoard(paseo, workspaceId, (current) => ({ board: applyChanges(current, changes, now, actor) }))).board;
-    return { text: boardText(board) };
+    const children = await childJobsNote(paseo, workspaceId);
+    return { text: children ? `${boardText(board)}\n${children}` : boardText(board) };
   },
 });
 
