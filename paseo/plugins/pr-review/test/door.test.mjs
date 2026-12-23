@@ -1,0 +1,66 @@
+// The door the other plugins of this setup open a pull request's screen through (client/door.ts):
+// where it is put, what it opens, what it refuses, and that a cleanup takes away only its own door.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DOOR, DOORS, openDoor } from "../client/door.ts";
+
+/** A door on `realm`, opening screens into `opened`. */
+function setup(realm = {}) {
+  const opened = [];
+  const close = openDoor(realm, (input) => opened.push(input));
+  return { realm, opened, close, door: () => realm[DOORS]?.[DOOR] };
+}
+
+test("the door is where the job board looks, and opens the pull request's screen", () => {
+  const { realm, opened, door } = setup();
+  assert.equal(typeof realm.__paseoPluginDoors["pr-review"].openPullRequest, "function");
+  door().openPullRequest({ owner: "example", repo: "app.js", number: 34 });
+  assert.deepEqual(opened, [{ screenId: "pr", params: { owner: "example", repo: "app.js", number: "34" } }]);
+});
+
+test("the doors of other plugins stay, and a holder that is no object gives way to one", () => {
+  const other = { open() {} };
+  const { realm } = setup({ __paseoPluginDoors: { "job-board": other } });
+  assert.equal(realm.__paseoPluginDoors["job-board"], other);
+  assert.equal(typeof realm.__paseoPluginDoors["pr-review"].openPullRequest, "function");
+  for (const odd of ["not doors", null, 1]) {
+    const { realm: replaced } = setup({ __paseoPluginDoors: odd });
+    assert.equal(typeof replaced.__paseoPluginDoors["pr-review"].openPullRequest, "function", String(odd));
+  }
+});
+
+test("what is not a pull request is refused, and nothing opens", () => {
+  const { opened, door } = setup();
+  for (const target of [
+    { owner: "example", repo: "app", number: "34" },
+    { owner: "example", repo: "app", number: 0 },
+    { owner: "example", repo: "app", number: -3 },
+    { owner: "example", repo: "app", number: 1.5 },
+    { owner: "example", repo: "app", number: Number.MAX_SAFE_INTEGER + 2 },
+    { owner: "exa mple", repo: "app", number: 1 },
+    { owner: "example", repo: "a/b", number: 1 },
+    { owner: "..", repo: "app", number: 1 },
+    { owner: "example", repo: ".", number: 1 },
+    { owner: "", repo: "app", number: 1 },
+    { owner: "x".repeat(101), repo: "app", number: 1 },
+    { owner: "example", number: 1 },
+    { owner: 1, repo: "app", number: 1 },
+    null,
+    undefined,
+  ]) {
+    assert.throws(() => door().openPullRequest(target), /not a pull request/, JSON.stringify(target));
+  }
+  assert.deepEqual(opened, []);
+});
+
+test("a cleanup takes away its own door, and leaves one that took its place", () => {
+  const realm = {};
+  const first = setup(realm);
+  // The plugin loaded again before the first cleanup ran.
+  const second = setup(realm);
+  first.close();
+  realm.__paseoPluginDoors["pr-review"].openPullRequest({ owner: "example", repo: "app", number: 1 });
+  assert.deepEqual([first.opened.length, second.opened.length], [0, 1], "the newer door stays, and is the one that opens");
+  second.close();
+  assert.equal(realm.__paseoPluginDoors["pr-review"], undefined);
+});

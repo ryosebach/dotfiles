@@ -17,7 +17,7 @@ import { git, stackOfPullRequests } from "./helpers/git.mjs";
 import { fakePaseo } from "./helpers/paseo.mjs";
 import { root } from "./helpers/setup.mjs";
 
-const OPUS = "claude/claude-opus-5-5";
+const OPUS = "claude/claude-opus-5-6";
 const HAIKU = "claude/claude-haiku-5-5";
 const TOOLS = ["pr_review_files", "pr_review_diff", "pr_review_submit"];
 
@@ -398,7 +398,7 @@ test("a run whose worktree does not get its name is refused, and leaves nothing 
 test("a stack start passes the chosen effort, and refuses one the model does not take before anything", async () => {
   const fake = paseoFor(B);
   const calls = ghCalls().length;
-  await assert.rejects(startStackPrereview(fake.paseo, B.ref(5), B.head(5), OPUS, [5, 6, 7], "off"), /Opus 5\.5 では、思考の「Off」を選べません。/);
+  await assert.rejects(startStackPrereview(fake.paseo, B.ref(5), B.head(5), OPUS, [5, 6, 7], "off"), /Opus 5\.6 では、思考の「Off」を選べません。/);
   assert.equal(ghCalls().length, calls, "the stack was not even read");
   assert.deepEqual(fake.log, []);
   const started = await startStackPrereview(fake.paseo, B.ref(5), B.head(5), HAIKU, [5, 6, 7], "off");

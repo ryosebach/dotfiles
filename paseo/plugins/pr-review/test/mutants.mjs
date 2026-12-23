@@ -58,9 +58,9 @@ const MUTANTS = [
   },
   { name: "the effort is not passed on", file: PRE, from: "    checked: top,\n    effort,\n", to: "    checked: top,\n" },
   {
-    name: "the effort is checked only after the stack is read",
+    name: "the model and effort are checked only after the stack is read",
     file: PRE,
-    from: "  checkEffort(provider, effort);\n  const { stack, position } = await prStack(ref);",
+    from: "  await checkModel(paseo, provider, effort);\n  const { stack, position } = await prStack(ref);",
     to: "  const { stack, position } = await prStack(ref);",
   },
   {

@@ -20,11 +20,32 @@ import { servedPullRequest } from "./github.mjs";
 import { git } from "./git.mjs";
 import { tempDir } from "./setup.mjs";
 
+/**
+ * Claude's models as Paseo listed them on 2026-12-22, as far as a pre-review reads them: the newest
+ * of each family, older ones marked legacy, 1M variants, Fable, and the model of the user's settings.
+ */
+export const LISTED_MODELS = [
+  { id: "claude-opus-5-6", label: "Opus 5.6", isDefault: true, thinkingOptions: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })) },
+  { id: "claude-opus-5-5", label: "Opus 5.5", legacy: true, thinkingOptions: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })) },
+  { id: "claude-fable-5-2", label: "Fable 5.2", thinkingOptions: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })) },
+  { id: "claude-opus-4-8[1m]", label: "Opus 4.8 1M", legacy: true, thinkingOptions: [{ id: "high", label: "High" }] },
+  { id: "claude-sonnet-5-6", label: "Sonnet 5.6", thinkingOptions: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })) },
+  { id: "claude-sonnet-5-5", label: "Sonnet 5.5", legacy: true, thinkingOptions: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })) },
+  { id: "claude-haiku-5-5", label: "Haiku 5.5", thinkingOptions: ["off", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })) },
+  { id: "claude-haiku-4-5", label: "Haiku 4.5", legacy: true },
+  { id: "opus", label: "opus", description: "From Claude settings.json model", thinkingOptions: [{ id: "high", label: "High" }] },
+];
+
+/** Paseo's providers, as far as a pre-review asks them: Claude's models. */
+export const fakeProviders = (models = LISTED_MODELS) => ({
+  listModels: async (provider) => (provider === "claude" ? { models, fetchedAt: "2026-12-22T00:00:00.000Z" } : { models: [], error: "no such provider", fetchedAt: "2026-12-22T00:00:00.000Z" }),
+});
+
 const fail = (message) => {
   throw new Error(message);
 };
 
-export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArchiveMs = 0 } = {}) {
+export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArchiveMs = 0, models = LISTED_MODELS } = {}) {
   const projectId = `project-${repo}`;
   const workspaces = new Map();
   const agents = new Map();
@@ -131,6 +152,7 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
   }
 
   const paseo = {
+    providers: fakeProviders(models),
     projects: { list: async () => ({ projects: [{ projectId, projectKind: "git", projectRootPath: clone }] }) },
     workspaces: {
       async list({ includeBackground, filter } = {}) {

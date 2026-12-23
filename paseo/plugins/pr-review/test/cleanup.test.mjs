@@ -49,7 +49,7 @@ const lastCleanup = async () => (await readCleanups()).at(-1);
 const S = stackOfPullRequests({
   repo: "sweep-single",
   baseFiles: { "README.md": "# sweep\n" },
-  layers: [11, 12, 13, 14, 15, 16, 17, 18].map((number) => ({ number, files: small(`file${number}`) })),
+  layers: [11, 12, 13, 14, 15, 16, 17, 18, 19].map((number) => ({ number, files: small(`file${number}`) })),
 });
 serveStack(S);
 // Two-layer stacks, reviewed by one agent each.
@@ -69,6 +69,21 @@ test("a pre-review is hidden from Paseo's lists, and its pane still finds it", a
   assert.equal(status.run?.workspaceId, started.workspaceId);
   assert.equal(status.run?.agentId, started.agentId);
   await archivePrereview(fake.paseo, S.ref(11));
+});
+
+test("an agent Paseo put to rest shows as resting, an archived one as archived, and reading either wakes neither", async () => {
+  const fake = paseoFor(S);
+  const started = await startPrereview(fake.paseo, S.ref(19), S.head(19), HAIKU);
+  // An hour after its last use, Paseo closes the agent and keeps its session.
+  const agent = fake.agents.get(started.agentId);
+  agent.status = "closed";
+  const resting = prereviewStatusSchema.parse(await prereviewStatus(fake.paseo, S.ref(19)));
+  assert.equal(resting.run?.agentStatus, "closed");
+  assert.equal(agent.status, "closed", "the status read leaves the agent as it is");
+  agent.archivedAt = new Date().toISOString();
+  const archived = prereviewStatusSchema.parse(await prereviewStatus(fake.paseo, S.ref(19)));
+  assert.equal(archived.run?.agentStatus, "archived");
+  await archivePrereview(fake.paseo, S.ref(19));
 });
 
 test("a review that arrives is told of, its text by number and count only, and opens the pull request's screen", async () => {

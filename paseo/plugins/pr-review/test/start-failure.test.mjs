@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { forgetClones } from "../server/clones.ts";
 import { startPrereview } from "../server/prereview.ts";
 import { servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
+import { fakeProviders } from "./helpers/paseo.mjs";
 import { git, pullRequest } from "./helpers/git.mjs";
 import { tempDir } from "./helpers/setup.mjs";
 
@@ -23,6 +24,7 @@ function fakePaseo(repo, scenario, log) {
   let worktree = null;
   const settingsFile = () => join(worktree, ".claude", "settings.local.json");
   const paseo = {
+    providers: fakeProviders(),
     projects: { list: async () => ({ projects: [{ projectId: "p1", projectKind: "git", projectRootPath: repo.clone }] }) },
     workspaces: {
       list: async () => ({ entries: [], pageInfo: { hasMore: false } }),

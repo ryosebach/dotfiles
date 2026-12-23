@@ -505,14 +505,14 @@ export const prereviewResultSchema = z.object({
 });
 export type PrereviewResult = z.infer<typeof prereviewResultSchema>;
 
-/** The models the user can run a pre-review with. The first is the default. */
-export const PREREVIEW_MODELS = [
-  { provider: "claude/claude-opus-5-5", label: "Opus 5.5" },
-  { provider: "claude/claude-sonnet-5-5", label: "Sonnet 5.5" },
-  { provider: "claude/claude-haiku-5-5", label: "Haiku 5.5" },
-] as const;
+/**
+ * A Claude model as Paseo names it for a pre-review: the provider and the model's id, such as
+ * `claude/claude-opus-5-6`. Which models a pre-review runs on is Paseo's list of the day
+ * (shared/models.ts); the daemon checks a request against it.
+ */
+export const PREREVIEW_PROVIDER = /^claude\/claude-[a-z]+-\d+(?:-\d+)*$/;
 
-const prereviewProviderSchema = z.enum(PREREVIEW_MODELS.map((model) => model.provider) as [string, ...string[]]);
+const prereviewProviderSchema = z.string().regex(PREREVIEW_PROVIDER);
 
 /**
  * How hard a pre-review agent thinks: the ids of Paseo's thinking options, with Paseo's labels.
@@ -532,22 +532,20 @@ export type PrereviewEffort = (typeof PREREVIEW_EFFORTS)[number]["id"];
 
 const prereviewEffortSchema = z.enum(PREREVIEW_EFFORTS.map((effort) => effort.id) as [PrereviewEffort, ...PrereviewEffort[]]);
 
-/** The efforts each model takes, as Paseo lists its thinking options. Only Haiku can turn thinking off. */
-const MODEL_EFFORTS: Readonly<Record<string, readonly PrereviewEffort[]>> = {
-  "claude/claude-opus-5-5": ["low", "medium", "high", "xhigh", "max"],
-  "claude/claude-sonnet-5-5": ["low", "medium", "high", "xhigh", "max"],
-  "claude/claude-haiku-5-5": ["off", "low", "medium", "high", "xhigh", "max"],
-};
+/** A model a pre-review can run on: its provider and id, its name, and the efforts it takes, in order. */
+export const prereviewModelSchema = z.object({
+  provider: prereviewProviderSchema,
+  label: z.string(),
+  efforts: z.array(prereviewEffortSchema),
+});
+export type PrereviewModel = z.infer<typeof prereviewModelSchema>;
 
-/** The efforts a model takes, in order; none for a model the plugin does not offer. */
-export function prereviewEfforts(provider: string): readonly PrereviewEffort[] {
-  return MODEL_EFFORTS[provider] ?? [];
-}
-
-/** Whether a new agent can start on the model with the effort. No effort, the provider's default, always can. */
-export function effortFits(provider: string, effort: string | null | undefined): boolean {
-  return !effort || prereviewEfforts(provider).some((id) => id === effort);
-}
+/** The models a pre-review can run on now, the default first. */
+export const prereviewModelsRpc = defineRpc({
+  name: "prereview.models",
+  input: z.object({}),
+  output: z.object({ models: z.array(prereviewModelSchema) }),
+});
 
 export const effortLabel = (effort: string) => PREREVIEW_EFFORTS.find((option) => option.id === effort)?.label ?? effort;
 
@@ -556,7 +554,11 @@ export const prereviewRunSchema = z.object({
   /** review: started to draft a review. ask: started by a question about some lines. */
   kind: z.string(),
   agentId: z.string().nullable(),
-  /** initializing, idle, running, error or closed, as Paseo reports the agent; null when it is gone. */
+  /**
+   * initializing, idle, running, error or closed, as Paseo reports the agent: closed is an agent Paseo
+   * put to rest an hour after its last use, which a message opens again. archived for an archived
+   * agent; null when it is gone.
+   */
   agentStatus: z.string().nullable(),
   /** The head commit the run reviews. */
   headSha: z.string(),

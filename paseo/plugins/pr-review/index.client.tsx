@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { ACTIONS, type ActionSpec } from "./client/actions";
+import { openDoor } from "./client/door";
 import { PrLinkPreview } from "./client/link-preview";
 import { PrListScreen } from "./client/list-screen";
 import { PrReviewScreen } from "./client/review-screen";
@@ -24,6 +25,10 @@ export default function contribute(client: PluginClientContext) {
     // The Command Center row shows the action's keys.
     client.addCommandCenterItem({ id: "open-prs", action: ACTIONS.openList.id, keywords: ["pull request", "review"] }),
   ];
+
+  // The door the other plugins of this setup, such as the job board, open a pull request's screen
+  // through (client/door.ts). Paseo gives a plugin no way to open another plugin's screen.
+  cleanups.push(openDoor(globalThis, (input) => client.openScreen(input)));
 
   // Cards for links to pull requests in chats. An app without chat footer items goes without them.
   if (typeof client.addChatFooterItem === "function") {
