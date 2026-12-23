@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AttentionBadge } from "./client/attention-badge";
 import { BoardPanel } from "./client/board-panel";
+import { openDoor } from "./client/door";
 import { makeJobsPill } from "./client/jobs-pill";
 import { JobsSidebarItem } from "./client/jobs-sidebar-item";
 import { OVERVIEW_SCREEN, OverviewScreen } from "./client/overview";
@@ -51,6 +52,8 @@ export default function contribute(client: PluginClientContext) {
     // Paseo's own keys, its menus and the other plugins here leave Mod+J free; ⌘⇧J opens the panel.
     client.addKeybinding({ action: OVERVIEW_ACTION, combo: "Mod+J" }),
     client.addCommandCenterItem({ id: "open-overview", action: OVERVIEW_ACTION, keywords: ["jobs", "job list", "overview", "tasks"] }),
+    // The door the other plugins of this setup, such as extra-shortcuts, open the page through.
+    openDoor(globalThis, OVERVIEW_SCREEN, (input) => client.openScreen(input)),
   ];
   // Apps older than the row badge API do not have the method.
   if (client.addWorkspaceRowBadgeItem) {

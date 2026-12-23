@@ -1,7 +1,7 @@
 {
   "id": "extra-shortcuts",
   "name": "Extra Shortcuts",
-  "description": "Keyboard shortcuts for things Paseo has no shortcut for, such as going back to the chat",
+  "description": "Keyboard shortcuts for things Paseo has no shortcut for: back and forward between the places you were at, and back to the chat",
   "media": [],
   "requirements": {
     "paseo": ">=0.21.5"

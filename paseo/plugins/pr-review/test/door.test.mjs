@@ -1,4 +1,4 @@
-// The door the other plugins of this setup open a pull request's screen through (client/door.ts):
+// The door the other plugins of this setup open this plugin's screens through (client/door.ts):
 // where it is put, what it opens, what it refuses, and that a cleanup takes away only its own door.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -51,6 +51,17 @@ test("what is not a pull request is refused, and nothing opens", () => {
     assert.throws(() => door().openPullRequest(target), /not a pull request/, JSON.stringify(target));
   }
   assert.deepEqual(opened, []);
+});
+
+test("the plugin's screens open again with the params of their address, and no others open", () => {
+  const { opened, door } = setup();
+  const list = { screenId: "prs", params: {} };
+  const pullRequest = { screenId: "pr", params: { owner: "example", repo: "app.js", number: "34" } };
+  door().openScreen(list);
+  door().openScreen(pullRequest);
+  assert.deepEqual(opened, [list, pullRequest]);
+  assert.throws(() => door().openScreen({ screenId: "overview", params: {} }), /no screen "overview"/);
+  assert.equal(opened.length, 2);
 });
 
 test("a cleanup takes away its own door, and leaves one that took its place", () => {
