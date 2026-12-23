@@ -19,6 +19,7 @@ export type LayoutPane = {
   readonly id: string;
   readonly kind: "main" | "explorer";
   readonly tabIds: readonly string[];
+  readonly activeTabId: string | null;
 };
 
 export type LayoutState = {
@@ -40,6 +41,12 @@ export function agentIdOf(tab: LayoutTab | undefined): string | null {
 /** The agent whose chat is the focused tab, or null when another kind of tab has focus. */
 export function focusedAgentId(state: LayoutState): string | null {
   return agentIdOf(state.tabs.find((tab) => tab.id === state.focusedTabId));
+}
+
+/** The agents whose chats are on screen; more than one with panes side by side. */
+export function shownAgentIds(state: LayoutState): string[] {
+  const active = new Set(state.panes.filter((pane) => pane.kind === "main").map((pane) => pane.activeTabId));
+  return state.tabs.filter((tab) => active.has(tab.id)).map(agentIdOf).filter((agentId) => agentId !== null);
 }
 
 /**
