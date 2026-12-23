@@ -1,10 +1,11 @@
 import type { PluginWorkspaceRowBadgeItemProps } from "@getpaseo/plugin/client";
 import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
-import { countStates, useBoard } from "./use-board";
+import { countStates } from "./board-data";
+import { useBoard } from "./use-board";
 
 /** Badges under a workspace in the sidebar when its jobs wait on the user's decision or look. */
 export function AttentionBadge({ workspaceId }: PluginWorkspaceRowBadgeItemProps) {
-  const counts = countStates(useBoard(workspaceId));
+  const counts = countStates(useBoard(workspaceId).jobs);
   const needsYou = counts["needs-you"];
   const toCheck = counts["to-check"];
   if (needsYou === 0 && toCheck === 0) return null;

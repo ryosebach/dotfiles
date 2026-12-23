@@ -2,9 +2,12 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AttentionBadge } from "./client/attention-badge";
 import { BoardPanel } from "./client/board-panel";
 import { makeJobsPill } from "./client/jobs-pill";
+import { JobsSidebarItem } from "./client/jobs-sidebar-item";
+import { OVERVIEW_SCREEN, OverviewScreen } from "./client/overview";
 
 const PANEL_ID = "board";
 const OPEN_ACTION = "board.open";
+const OVERVIEW_ACTION = "overview.open";
 
 export default function contribute(client: PluginClientContext) {
   /** Shows the board tab in the Explorer, then reveals the Explorer in case it was hidden. */
@@ -35,6 +38,19 @@ export default function contribute(client: PluginClientContext) {
     client.addKeybinding({ action: OPEN_ACTION, combo: "Mod+Shift+J" }),
     // The row takes its title and icon from the action and shows its keys.
     client.addCommandCenterItem({ id: "open-board", action: OPEN_ACTION, keywords: ["jobs", "job board"] }),
+    // Every workspace's jobs on one page, opened from the sidebar, the Command Center, or its keys.
+    client.addScreen({ id: OVERVIEW_SCREEN, title: "ジョブ一覧", Component: OverviewScreen }),
+    client.addSidebarHeaderItem({ id: "jobs", title: "ジョブ", Component: JobsSidebarItem }),
+    client.addAction({
+      id: OVERVIEW_ACTION,
+      title: "ジョブ一覧を開く",
+      icon: "ListTodo",
+      context: "global",
+      run: ({ openScreen }) => openScreen({ screenId: OVERVIEW_SCREEN }),
+    }),
+    // Paseo's own keys, its menus and the other plugins here leave Mod+J free; ⌘⇧J opens the panel.
+    client.addKeybinding({ action: OVERVIEW_ACTION, combo: "Mod+J" }),
+    client.addCommandCenterItem({ id: "open-overview", action: OVERVIEW_ACTION, keywords: ["jobs", "job list", "overview", "tasks"] }),
   ];
   // Apps older than the row badge API do not have the method.
   if (client.addWorkspaceRowBadgeItem) {

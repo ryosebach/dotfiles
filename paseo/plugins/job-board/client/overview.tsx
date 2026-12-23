@@ -1,0 +1,554 @@
+import {
+  useWorkspace,
+  useWorkspaces,
+  type PluginScreenParams,
+  type PluginScreenProps,
+  type WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { memo, useEffect, useMemo, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { BOARD_KEY, JOB_STATES, waitsOnUser, type JobState } from "../shared/board";
+import {
+  boardOf,
+  boardOfWorkspace,
+  byAttention,
+  byState,
+  countStates,
+  listed,
+  mentionsReference,
+  projectCounts,
+  shownJobs,
+  type Grouping,
+  type OverviewFilter,
+  type ProjectCount,
+} from "./board-data";
+import { JobCard } from "./job-card";
+import { JobDetail } from "./job-detail";
+import { KanbanBoard } from "./kanban";
+import { useRepo, type Navigation } from "./links";
+import { useOverviewPrefs, type OverviewPrefs } from "./overview-prefs";
+import { STATE_STYLES, stateTone } from "./palette";
+import { useBoard, useJobEntries, useJobTotals, useTick } from "./use-board";
+
+type Theme = PluginScreenProps["theme"];
+
+export const OVERVIEW_SCREEN = "overview";
+
+/** A job opened in the detail view, by its workspace; `answer` focuses the reply field. */
+type Opened = { workspaceId: string; id: number; answer: boolean };
+
+/**
+ * The overview's params, as its address carries them: `filter`, "all" or the default "waiting", and
+ * `parent`, the id of a workspace whose child workspaces alone are shown.
+ */
+function readParams(params: PluginScreenParams): { filter: OverviewFilter; parent: string | null } {
+  return { filter: params.filter === "all" ? "all" : "waiting", parent: params.parent || null };
+}
+
+/** True when two flat records hold the same values, so that a selection that did not change keeps the view as it is. */
+function sameFields<Value extends Record<string, unknown>>(left: Value | null, right: Value | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.is(left[key], right[key]));
+}
+
+/**
+ * The jobs of every workspace on one page, as a list, workspace by workspace, or as a board, a
+ * column per state. The list shows the jobs that wait on the user, or every open job; the board
+ * shows every open job, grouped in its columns by workspace or project, and the latest done ones
+ * when asked. Both can be narrowed to one project and to the child workspaces of one workspace.
+ * Pressing a job opens the same detail view as on its board. Helpers' workspaces and those being
+ * archived are left out; archived ones are not in the app's list. The list or the board, the
+ * board's grouping and its done column are kept on this device.
+ */
+export function OverviewScreen({ theme, layout, params, navigation }: PluginScreenProps) {
+  const [prefs, setPrefs] = useOverviewPrefs();
+  const [filter, setFilter] = useState<OverviewFilter>(() => readParams(params).filter);
+  const [parent, setParent] = useState<string | null>(() => readParams(params).parent);
+  const [project, setProject] = useState<string | null>(null);
+  // Opened again with other params, the page follows them.
+  useEffect(() => {
+    const next = readParams(params);
+    setFilter(next.filter);
+    setParent(next.parent);
+  }, [params.filter, params.parent]);
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const totals = useJobTotals();
+  const boardView = prefs.view === "board";
+  const underParent = (workspace: { parentWorkspace: WorkspaceRef | null }) => parent === null || workspace.parentWorkspace?.id === parent;
+  // The jobs of the workspaces narrowed to, before the project filter: the filter counts them, and
+  // the board lays them out.
+  const { entries, workspaces: refs } = useJobEntries((workspace) => listed(workspace) && underParent(workspace), boardView && prefs.showDone);
+  const projects = useMemo(() => projectCounts(entries), [entries]);
+  // A project whose open jobs are all gone drops out of the filter.
+  const shownProject = project !== null && projects.some((count) => count.projectId === project) ? project : null;
+  const inProject = (projectId: string | undefined) => shownProject === null || (projectId ?? "") === shownProject;
+  const boardEntries = useMemo(() => entries.filter((entry) => inProject(entry.projectId)), [entries, shownProject]);
+  const laneOrder = useMemo(
+    () => (prefs.grouping === "project" ? projects.map((count) => count.projectId) : [...refs.keys()]),
+    [prefs.grouping, projects, refs],
+  );
+  const workspaces = useWorkspaces({
+    where: (workspace) =>
+      listed(workspace) && underParent(workspace) && inProject(workspace.projectId) && shownJobs(boardOfWorkspace(workspace), filter).length > 0,
+    orderBy: byAttention,
+  });
+  const onOpen = (workspaceId: string, id: number, answer: boolean) => setOpened({ workspaceId, id, answer });
+  const padding = layout.compact ? 12 : 20;
+  return (
+    <>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        contentContainerStyle={{ padding, gap: 14, width: "100%", ...(boardView ? {} : { maxWidth: 960, alignSelf: "center" as const }) }}
+      >
+        <Toolbar
+          theme={theme}
+          totals={totals}
+          prefs={prefs}
+          onPrefs={setPrefs}
+          filter={filter}
+          onFilter={setFilter}
+          projects={projects}
+          project={shownProject}
+          onProject={setProject}
+          parent={parent}
+          onClearParent={() => setParent(null)}
+        />
+        {boardView ? (
+          <KanbanBoard
+            entries={boardEntries}
+            workspaces={refs}
+            grouping={prefs.grouping}
+            order={laneOrder}
+            showDone={prefs.showDone}
+            compact={layout.compact}
+            theme={theme}
+            navigation={navigation}
+            onOpen={onOpen}
+          />
+        ) : workspaces.length === 0 ? (
+          <Empty
+            theme={theme}
+            filter={filter}
+            narrowed={parent !== null || shownProject !== null}
+            totals={totals}
+            onShowAll={() => setFilter("all")}
+          />
+        ) : (
+          workspaces.map((workspace) => (
+            <WorkspaceSection
+              key={workspace.key}
+              workspace={workspace}
+              filter={filter}
+              theme={theme}
+              navigation={navigation}
+              onOpen={(id, answer) => onOpen(workspace.id, id, answer)}
+              onShowChildren={setParent}
+            />
+          ))
+        )}
+      </ScrollView>
+      {opened ? (
+        <OpenedJob opened={opened} theme={theme} compact={layout.compact} navigation={navigation} onClose={() => setOpened(null)} />
+      ) : null}
+    </>
+  );
+}
+
+const openCount = (totals: Record<JobState, number>) => JOB_STATES.reduce((sum, state) => (state === "done" ? sum : sum + totals[state]), 0);
+
+const GROUPINGS: { value: Grouping; label: string }[] = [
+  { value: "workspace", label: "ワークスペース" },
+  { value: "project", label: "プロジェクト" },
+  { value: "none", label: "まとめない" },
+];
+
+/**
+ * The page's controls: the list or the board; the list's filter, or the board's grouping and done
+ * column; the project filter; the parent workspace narrowed to; and the totals of every workspace's
+ * open jobs.
+ */
+function Toolbar({
+  theme,
+  totals,
+  prefs,
+  onPrefs,
+  filter,
+  onFilter,
+  projects,
+  project,
+  onProject,
+  parent,
+  onClearParent,
+}: {
+  theme: Theme;
+  totals: Record<JobState, number>;
+  prefs: OverviewPrefs;
+  onPrefs: (patch: Partial<OverviewPrefs>) => void;
+  filter: OverviewFilter;
+  onFilter: (filter: OverviewFilter) => void;
+  projects: readonly ProjectCount[];
+  project: string | null;
+  onProject: (project: string | null) => void;
+  parent: string | null;
+  onClearParent: () => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  const muted = theme.colors.foregroundMuted;
+  const parentTitle = useWorkspace(parent ?? "", (workspace) => workspace.title || workspace.name);
+  const summary = JOB_STATES.filter((state) => state !== "done" && totals[state] > 0);
+  const boardView = prefs.view === "board";
+  return (
+    <View style={{ gap: 10 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <FilterPill theme={theme} icon="LayoutList" label="一覧" active={!boardView} onPress={() => onPrefs({ view: "list" })} />
+        <FilterPill theme={theme} icon="SquareKanban" label="看板" active={boardView} onPress={() => onPrefs({ view: "board" })} />
+        <Divider theme={theme} />
+        {boardView ? (
+          <>
+            <Text style={{ color: muted, fontSize: small }}>まとめ方</Text>
+            {GROUPINGS.map((grouping) => (
+              <FilterPill
+                key={grouping.value}
+                theme={theme}
+                label={grouping.label}
+                active={prefs.grouping === grouping.value}
+                onPress={() => onPrefs({ grouping: grouping.value })}
+              />
+            ))}
+            <FilterPill
+              theme={theme}
+              icon={prefs.showDone ? "SquareCheck" : "Square"}
+              label="完了も出す"
+              active={prefs.showDone}
+              onPress={() => onPrefs({ showDone: !prefs.showDone })}
+            />
+          </>
+        ) : (
+          <>
+            <FilterPill
+              theme={theme}
+              label={`待っているもの ${totals["needs-you"] + totals["to-check"]}`}
+              active={filter === "waiting"}
+              onPress={() => onFilter("waiting")}
+            />
+            <FilterPill theme={theme} label={`すべて ${openCount(totals)}`} active={filter === "all"} onPress={() => onFilter("all")} />
+          </>
+        )}
+      </View>
+      {projects.length > 1 || project !== null ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Text style={{ color: muted, fontSize: small }}>プロジェクト</Text>
+          <FilterPill theme={theme} label="すべて" active={project === null} onPress={() => onProject(null)} />
+          {projects.map((count) => (
+            <FilterPill
+              key={count.projectId}
+              theme={theme}
+              label={`${count.name || "プロジェクトなし"} ${count.count}`}
+              active={project === count.projectId}
+              onPress={() => onProject(project === count.projectId ? null : count.projectId)}
+            />
+          ))}
+        </View>
+      ) : null}
+      {parent ? (
+        <View style={{ flexDirection: "row" }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="子のワークスペースだけの表示をやめる"
+            onPress={onClearParent}
+            style={{
+              flexShrink: 1,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface1,
+            }}
+          >
+            <Icon name="FolderTree" size={14} color={muted} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: small }}>
+              {`${parentTitle ?? "アプリに見当たらないワークスペース"}の子だけ`}
+            </Text>
+            <Icon name="X" size={14} color={muted} />
+          </Pressable>
+        </View>
+      ) : null}
+      {summary.length > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 4 }}>
+          <Text style={{ color: muted, fontSize: small }}>全体</Text>
+          {summary.map((state) => (
+            <StateCount key={state} state={state} count={totals[state]} theme={theme} />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function Divider({ theme }: { theme: Theme }) {
+  return <View style={{ width: 1, height: 18, backgroundColor: theme.colors.border, marginHorizontal: 2 }} />;
+}
+
+function FilterPill({
+  theme,
+  label,
+  active,
+  onPress,
+  icon,
+}: {
+  theme: Theme;
+  label: string;
+  active: boolean;
+  onPress: () => void;
+  icon?: string;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  const color = active ? theme.colors.accentForeground : theme.colors.foreground;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.accent : "transparent",
+      }}
+    >
+      {icon ? <Icon name={icon} size={14} color={color} /> : null}
+      <Text style={{ color, fontSize: small, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** A state's icon, label and count, in the state's color. */
+function StateCount({ state, count, theme }: { state: JobState; count: number; theme: Theme }) {
+  const tone = useMemo(() => stateTone(state, theme.colors), [state, theme]);
+  const { label, icon } = STATE_STYLES[state];
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+      <Icon name={icon} size={12} color={tone.label} />
+      <Text style={{ color: tone.label, fontSize: small, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{`${label} ${count}`}</Text>
+    </View>
+  );
+}
+
+function Empty({
+  theme,
+  filter,
+  narrowed,
+  totals,
+  onShowAll,
+}: {
+  theme: Theme;
+  filter: OverviewFilter;
+  /** True when the page is narrowed to a project or to child workspaces. */
+  narrowed: boolean;
+  totals: Record<JobState, number>;
+  onShowAll: () => void;
+}) {
+  const base = theme.fontSize?.base ?? 14;
+  const text = narrowed
+    ? "絞り込んだ中に、ここに出すジョブはありません。"
+    : filter === "waiting"
+      ? "あなたを待っているジョブはありません。"
+      : "未完了のジョブはありません。";
+  return (
+    <View style={{ gap: 10, paddingVertical: 8 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: base, lineHeight: base + 6 }}>{text}</Text>
+      {filter === "waiting" && openCount(totals) > 0 ? (
+        <View style={{ flexDirection: "row" }}>
+          <FilterPill theme={theme} label="すべてのジョブを見る" active={false} onPress={onShowAll} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * One workspace's jobs on the overview: its title and project, what waits on the user, a button to
+ * show its child workspaces alone when they have jobs to show, and one to go to it. A child
+ * workspace names its parent.
+ */
+const WorkspaceSection = memo(function WorkspaceSection({
+  workspace,
+  filter,
+  theme,
+  navigation,
+  onOpen,
+  onShowChildren,
+}: {
+  workspace: WorkspaceRef;
+  filter: OverviewFilter;
+  theme: Theme;
+  navigation: Navigation;
+  onOpen: (id: number, answer: boolean) => void;
+  onShowChildren: (workspaceId: string) => void;
+}) {
+  const info = useWorkspace(
+    workspace,
+    (snapshot) => ({
+      title: snapshot.title || snapshot.name,
+      project: snapshot.projectDisplayName,
+      parentId: snapshot.parentWorkspace?.id ?? null,
+      raw: snapshot.metadata[BOARD_KEY] ?? null,
+    }),
+    sameFields,
+  );
+  const projectRef = useWorkspace(workspace, (snapshot) => snapshot.project);
+  const parentTitle = useWorkspace(info?.parentId ?? "", (snapshot) => snapshot.title || snapshot.name);
+  const children = useWorkspaces({
+    where: (snapshot) =>
+      listed(snapshot) && snapshot.parentWorkspace?.id === workspace.id && shownJobs(boardOfWorkspace(snapshot), filter).length > 0,
+  });
+  const board = useMemo(() => boardOf(info?.raw ?? null), [info?.raw]);
+  const jobs = useMemo(() => byState(shownJobs(board, filter)), [board, filter]);
+  const counts = useMemo(() => countStates(jobs), [jobs]);
+  const repo = useRepo(workspace.id, useMemo(() => mentionsReference(jobs), [jobs]));
+  const tick = useTick(workspace.id);
+  if (!info || jobs.length === 0) return null;
+  const base = theme.fontSize?.base ?? 14;
+  const small = theme.fontSize?.sm ?? 12;
+  const muted = theme.colors.foregroundMuted;
+  return (
+    <View style={{ gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border }}>
+      <View style={{ gap: 4 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 6 }}>
+          {projectRef ? <ProjectIcon project={projectRef} size={16} displayName={info.project} /> : null}
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: base, fontWeight: "700" }}>
+            {info.title}
+          </Text>
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: muted, fontSize: small }}>
+            {info.project}
+          </Text>
+          <View style={{ flexGrow: 1 }} />
+          {(["needs-you", "to-check"] as const).map((state) =>
+            counts[state] > 0 ? <StateCount key={state} state={state} count={counts[state]} theme={theme} /> : null,
+          )}
+          {children.length > 0 ? (
+            <HeaderButton
+              theme={theme}
+              icon="FolderTree"
+              label={`子 ${children.length}`}
+              accessibilityLabel={`${info.title}の子のワークスペースだけを見る`}
+              onPress={() => onShowChildren(workspace.id)}
+            />
+          ) : null}
+          {navigation ? (
+            <HeaderButton
+              theme={theme}
+              icon="ArrowUpRight"
+              label="開く"
+              accessibilityLabel={`${info.title}を開く`}
+              onPress={() => navigation.openWorkspace({ workspaceId: workspace.id })}
+            />
+          ) : null}
+        </View>
+        {parentTitle ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            <Icon name="CornerDownRight" size={12} color={muted} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: muted, fontSize: small }}>{`親：${parentTitle}`}</Text>
+          </View>
+        ) : null}
+      </View>
+      {jobs.map((job) => (
+        <JobCard
+          key={job.id}
+          job={job}
+          theme={theme}
+          repo={repo}
+          navigation={navigation}
+          pending={tick.pending.includes(job.id)}
+          onOpen={onOpen}
+          onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
+          showState
+        />
+      ))}
+    </View>
+  );
+});
+
+function HeaderButton({
+  theme,
+  icon,
+  label,
+  accessibilityLabel,
+  onPress,
+}: {
+  theme: Theme;
+  icon: string;
+  label: string;
+  accessibilityLabel: string;
+  onPress: () => void;
+}) {
+  const small = theme.fontSize?.sm ?? 12;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      hitSlop={4}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+      }}
+    >
+      <Icon name={icon} size={14} color={theme.colors.foreground} />
+      <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** The detail view of a job opened on the overview, read from its own workspace's board. */
+function OpenedJob({
+  opened,
+  theme,
+  compact,
+  navigation,
+  onClose,
+}: {
+  opened: Opened;
+  theme: Theme;
+  compact: boolean;
+  navigation: Navigation;
+  onClose: () => void;
+}) {
+  const board = useBoard(opened.workspaceId);
+  const job = board.jobs.find((candidate) => candidate.id === opened.id);
+  const repo = useRepo(opened.workspaceId, job ? mentionsReference([job]) : false);
+  const tick = useTick(opened.workspaceId);
+  if (!job) return null;
+  return (
+    <JobDetail
+      job={job}
+      onClose={onClose}
+      focusAnswer={opened.answer}
+      compact={compact}
+      workspaceId={opened.workspaceId}
+      repo={repo}
+      theme={theme}
+      navigation={navigation}
+      onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
+    />
+  );
+}
