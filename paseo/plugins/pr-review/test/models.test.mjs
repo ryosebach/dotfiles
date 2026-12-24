@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prereviewModels, startPrereview } from "../server/prereview.ts";
-import { FALLBACK_PREREVIEW_MODELS, effortFits, modelLabel, modelOf, pickPrereviewModels } from "../shared/models.ts";
+import { FALLBACK_PREREVIEW_MODELS, effortFits, modelFamilies, modelLabel, modelOf, pickPrereviewModels } from "../shared/models.ts";
 import { LISTED_MODELS, fakeProviders } from "./helpers/paseo.mjs";
 
 const ALL = ["low", "medium", "high", "xhigh", "max"];
@@ -34,6 +34,18 @@ test("a family Paseo adds comes after Haiku, two of a family keep Paseo's order,
     { provider: "claude/claude-poem-1", label: "Poem 1", efforts: ["low"] },
   ]);
   assert.deepEqual(pickPrereviewModels([]), []);
+});
+
+test("each family goes by the first of its models Paseo lists, in the order the models are offered", () => {
+  const offered = pickPrereviewModels([{ id: "claude-haiku-5-5" }, { id: "claude-opus-6" }, { id: "claude-opus-5-6" }]);
+  assert.deepEqual(
+    modelFamilies(offered).map(({ family, label, model }) => [family, label, model.provider]),
+    [
+      ["opus", "Opus", "claude/claude-opus-6"],
+      ["haiku", "Haiku", "claude/claude-haiku-5-5"],
+    ],
+  );
+  assert.deepEqual(modelFamilies([]), []);
 });
 
 test("a model's name comes from its id when Paseo no longer lists it, and an effort fits only a model that takes it", () => {

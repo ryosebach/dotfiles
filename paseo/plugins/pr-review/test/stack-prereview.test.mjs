@@ -420,7 +420,8 @@ test("a stack start passes the chosen effort, and refuses one the model does not
 
 test("the daemon's handler of the stack start passes the effort of the request on", async () => {
   const handlers = new Map();
-  contribute({ handle: (rpc, handler) => handlers.set(rpc.name, { rpc, handler }), addHook: () => {} });
+  const settings = { read: async () => ({ status: "invalid", revision: "0", error: "none" }), subscribe: () => () => {} };
+  contribute({ handle: (rpc, handler) => handlers.set(rpc.name, { rpc, handler }), addHook: () => {}, registerSettings: () => settings });
   const { rpc, handler } = handlers.get("pr.prereview.stack.start");
   const fake = paseoFor(B);
   const input = rpc.input.parse({ ...B.ref(6), headSha: B.head(6), provider: HAIKU, effort: "high", numbers: [5, 6, 7] });

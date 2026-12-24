@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ReviewRequest } from "../shared/auto";
 import type { LinkPreview, PrDetail, PrFile, PrList, PrRef, PrSummary } from "../shared/contracts";
 import { gh, graphql, restList } from "./gh";
 
@@ -29,6 +30,27 @@ const LIST_SEARCHES = {
   reviewed: `${OPEN_PRS} reviewed-by:@me -author:@me -review-requested:@me`,
   mine: `${OPEN_PRS} author:@me`,
 };
+
+/** Pull requests that ask the user for a review, for the pre-reviews that start on their own. */
+const REQUESTS_QUERY = `
+query($requests: String!) {
+  requests: search(query: $requests, type: ISSUE, first: 100) {
+    nodes {
+      ... on PullRequest {
+        number isDraft isCrossRepository headRefOid
+        author { __typename }
+        repository { name owner { login } }
+      }
+    }
+  }
+}`;
+
+/**
+ * Asked of the user by name, not of a team of theirs, and not reviewed by the user yet: one asked
+ * again after a review is past its first. The oldest first, so they are taken in turn, and a stack
+ * from its lower layers up.
+ */
+const REQUESTS_SEARCH = "is:pr is:open archived:false user-review-requested:@me -reviewed-by:@me sort:created-asc";
 
 const DETAIL_QUERY = `
 query($owner: String!, $repo: String!, $number: Int!, $after: String) {
@@ -153,6 +175,34 @@ async function fetchList(): Promise<PrList> {
   };
   listCache = { at: Date.now(), value };
   return value;
+}
+
+type RawRequest = {
+  number?: number;
+  isDraft?: boolean;
+  isCrossRepository?: boolean;
+  headRefOid?: string;
+  author?: { __typename?: string } | null;
+  repository?: { name?: string; owner?: { login?: string } };
+};
+
+/** The open pull requests that ask the user for a first review, the oldest first. */
+export async function reviewRequests(): Promise<ReviewRequest[]> {
+  const data = await graphql<{ requests: { nodes?: (RawRequest | null)[] } | null }>(REQUESTS_QUERY, { requests: REQUESTS_SEARCH });
+  return (data.requests?.nodes ?? []).flatMap((raw) => {
+    if (!raw || typeof raw.number !== "number" || !raw.headRefOid || !raw.repository?.name || !raw.repository.owner?.login) return [];
+    return [
+      {
+        owner: raw.repository.owner.login,
+        repo: raw.repository.name,
+        number: raw.number,
+        headSha: raw.headRefOid,
+        isDraft: raw.isDraft === true,
+        fromBot: raw.author?.__typename === "Bot",
+        fromFork: raw.isCrossRepository === true,
+      },
+    ];
+  });
 }
 
 const filesCache = new Map<string, { headSha: string; files: RestFile[] }>();

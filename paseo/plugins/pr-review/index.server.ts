@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { autoPrereviews } from "./server/auto";
 import { sweepSoon } from "./server/cleanup";
 import { filePatch, fileText, linkPreview, listPrs, prDetail } from "./server/github";
 import { imageBytes } from "./server/images";
@@ -6,6 +7,7 @@ import { prOverview } from "./server/overview";
 import { prStack } from "./server/stack";
 import { archivePrereview, askPrereview, prereviewModels, prereviewStatus, registerPrereview, rereviewPrereview, startPrereview, startStackPrereview } from "./server/prereview";
 import { addComment, deleteComment, editComment, mergePr, postComment, prThreads, replyToThread, setThreadResolved, setViewed, submitReview } from "./server/review";
+import { autoSettings, autoStatusRpc } from "./shared/auto";
 import {
   addCommentRpc,
   deleteCommentRpc,
@@ -42,8 +44,12 @@ import {
  */
 export default function contribute(server: PluginServerContext) {
   registerPrereview(server);
-  // The list and a pull request's pane are where pre-reviews that are done with get swept up.
+  const auto = autoPrereviews(server.registerSettings(autoSettings));
+  // The sidebar asks for the list as soon as an app shows this plugin, which sets the pre-reviews
+  // that start on their own going. The list and a pull request's pane are also where pre-reviews
+  // that are done with get swept up.
   server.handle(listPrsRpc, ({ refresh }, { paseo }) => {
+    auto.wake(paseo);
     sweepSoon(paseo);
     return listPrs(refresh === true);
   });
@@ -59,6 +65,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(prereviewStatusRpc, (ref, { paseo }) => {
     sweepSoon(paseo);
     return prereviewStatus(paseo, ref);
+  });
+  server.handle(autoStatusRpc, (_input, { paseo }) => {
+    auto.wake(paseo);
+    return auto.status(paseo);
   });
   server.handle(prereviewStartRpc, ({ headSha, provider, effort, ...ref }, { paseo }) => startPrereview(paseo, ref, headSha, provider, null, effort ?? null));
   server.handle(prereviewStackStartRpc, ({ headSha, provider, effort, numbers, ...ref }, { paseo }) =>
@@ -98,5 +108,5 @@ export default function contribute(server: PluginServerContext) {
   server.handle(submitReviewRpc, ({ headSha, event, body, expectedComments, ...ref }) =>
     submitReview(ref, headSha, event, body, expectedComments),
   );
-  return () => {};
+  return () => auto.stop();
 }

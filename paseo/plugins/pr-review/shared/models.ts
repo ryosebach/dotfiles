@@ -62,6 +62,16 @@ export function pickPrereviewModels(listed: readonly ListedModel[]): PrereviewMo
     .map((entry) => entry.model);
 }
 
+/** The families among `models`, in order, each with the model to use for it: the first Paseo lists. */
+export function modelFamilies(models: readonly PrereviewModel[]): { family: string; label: string; model: PrereviewModel }[] {
+  const families = new Map<string, PrereviewModel>();
+  for (const model of models) {
+    const family = MODEL_ID.exec(model.provider.replace(/^claude\//, ""))?.[1];
+    if (family && !families.has(family)) families.set(family, model);
+  }
+  return [...families].map(([family, model]) => ({ family, label: capitalized(family), model }));
+}
+
 /** The model of `provider` among `models`, if it is one. */
 export const modelOf = (models: readonly PrereviewModel[], provider: string | null | undefined): PrereviewModel | undefined =>
   models.find((model) => model.provider === provider);

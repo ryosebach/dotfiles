@@ -530,7 +530,7 @@ export const PREREVIEW_EFFORTS = [
 ] as const;
 export type PrereviewEffort = (typeof PREREVIEW_EFFORTS)[number]["id"];
 
-const prereviewEffortSchema = z.enum(PREREVIEW_EFFORTS.map((effort) => effort.id) as [PrereviewEffort, ...PrereviewEffort[]]);
+export const prereviewEffortSchema = z.enum(PREREVIEW_EFFORTS.map((effort) => effort.id) as [PrereviewEffort, ...PrereviewEffort[]]);
 
 /** A model a pre-review can run on: its provider and id, its name, and the efforts it takes, in order. */
 export const prereviewModelSchema = z.object({

@@ -7,6 +7,9 @@
  * Replies to review threads, resolving them, and comments on the conversation (server/review.ts)
  * are answered only for a pull request served with `writable: true`, so a write about any other pull
  * request, such as one a pre-review made, still fails. Each write is logged with its variables.
+ *
+ * The search for review requests (reviewRequests in server/github.ts) is answered from the pull
+ * requests served as asking the user for one.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
@@ -174,10 +177,36 @@ function write(query, values) {
   process.stdout.write(JSON.stringify(data));
 }
 
+/**
+ * The search for pull requests that ask the user for a review, reading the qualifiers that tell the
+ * served ones apart as GitHub does. A pull request is served with `requested: "me"`, or "team" when
+ * only a team of the user's is asked, and with `createdAt`; it may also have `reviewedByMe`,
+ * `isDraft`, `fromBot` and `fromFork`.
+ */
+function requests(search) {
+  const qualifiers = new Set(search.split(" "));
+  const asked = (pr) => (qualifiers.has("review-requested:@me") ? Boolean(pr.requested) : qualifiers.has("user-review-requested:@me") && pr.requested === "me");
+  const found = Object.values(servedPulls())
+    .filter((pr) => asked(pr) && !(qualifiers.has("is:open") && (pr.state ?? "OPEN") !== "OPEN") && !(qualifiers.has("-reviewed-by:@me") && pr.reviewedByMe))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (!qualifiers.has("sort:created-asc")) found.reverse();
+  log({ kind: "requests" });
+  const nodes = found.map((pr) => ({
+    number: pr.number,
+    isDraft: pr.isDraft === true,
+    isCrossRepository: pr.fromFork === true,
+    headRefOid: pr.headSha,
+    author: { __typename: pr.fromBot ? "Bot" : "User" },
+    repository: { name: pr.repo, owner: { login: pr.owner } },
+  }));
+  process.stdout.write(JSON.stringify({ data: { requests: { nodes } } }));
+}
+
 function graphql() {
   const values = variables(args.slice(2));
   const { query = "", owner, repo, number } = values;
   if (/^\s*mutation\b/.test(query)) return write(query, values);
+  if (/requests: search\(/.test(query)) return requests(values.requests ?? "");
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
   const pr = pullRequest(owner, repo, number);
   if (kind === "write") return reply(kind, pr, writeContext(pr, values.thread));
