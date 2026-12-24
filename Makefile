@@ -29,10 +29,10 @@ deploy: claude ## Create symlinks to home directory
 
 CLAUDE_CONFIGS := settings.json
 
-claude: ## Link Claude Code config files to ~/.claude/ and ~/CLAUDE.md
+claude: ## Link Claude Code config files to ~/.claude/
 	@mkdir -p $(HOME)/.claude
 	@$(foreach val, $(CLAUDE_CONFIGS), ln -sfnv $(DOTPATH)/.claude/$(val) $(HOME)/.claude/$(val);)
-	@ln -sfnv $(DOTPATH)/CLAUDE.md $(HOME)/CLAUDE.md
+	@ln -sfnv $(DOTPATH)/CLAUDE.md $(HOME)/.claude/CLAUDE.md
 
 paseo: ## Enable Paseo plugins and install the ones in paseo/plugins
 	@bash $(DOTPATH)/etc/init/common/02_paseo_plugin_install.sh
