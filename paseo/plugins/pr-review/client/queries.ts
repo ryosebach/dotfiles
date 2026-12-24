@@ -35,6 +35,7 @@ import {
   type ReviewEvent,
   type Thread,
 } from "../shared/contracts";
+import { autoStatusRpc } from "../shared/auto";
 import { FALLBACK_PREREVIEW_MODELS } from "../shared/models";
 import { errorText } from "./parts";
 
@@ -344,6 +345,8 @@ export function usePrereview(ref: PrRef) {
     // conversation, and it may hand its review over again.
     refetchInterval: (query) => {
       const run = query.state.data?.run;
+      // One may start on its own while the pull request is open.
+      if (run === null) return query.state.data?.cloned ? 30_000 : false;
       if (run?.agentStatus === "running" || run?.agentStatus === "initializing") return 5_000;
       // A resting agent (closed) is watched too: a message from the chat opens it again, and its next
       // review should show. Reading its state does not wake it.
@@ -427,4 +430,10 @@ export function usePrereviewModels(): readonly PrereviewModel[] {
   const list = useRpc(prereviewModelsRpc);
   const query = useQuery({ queryKey: ["prereview-models"], queryFn: () => list({}), staleTime: 5 * 60_000, retry: false });
   return query.data && query.data.models.length > 0 ? query.data.models : FALLBACK_PREREVIEW_MODELS;
+}
+
+/** What the pre-reviews that start on their own did lately, and the repositories they may start in. */
+export function useAutoStatus() {
+  const status = useRpc(autoStatusRpc);
+  return useQuery({ queryKey: ["auto-status"], queryFn: () => status({}), refetchInterval: 15_000 });
 }

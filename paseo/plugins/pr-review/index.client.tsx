@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { ACTIONS, type ActionSpec } from "./client/actions";
+import { AutoPrereviewSettings } from "./client/auto-settings";
 import { openDoor } from "./client/door";
 import { PrLinkPreview } from "./client/link-preview";
 import { PrListScreen } from "./client/list-screen";
@@ -15,6 +16,7 @@ export default function contribute(client: PluginClientContext) {
       Component: PrReviewScreen,
     }),
     client.addSidebarHeaderItem({ id: "prs", title: "PR", Component: PrSidebarItem }),
+    client.addSettingsScreen({ id: "auto-prereview", title: "事前レビュー", icon: "Sparkles", Component: AutoPrereviewSettings }),
     client.addAction({
       id: ACTIONS.openList.id,
       title: ACTIONS.openList.title,

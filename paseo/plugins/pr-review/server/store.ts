@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { autoTrySchema, prKey, type AutoTry } from "../shared/auto";
 import { storedReviewSchema, type PrRef, type StoredReview } from "../shared/contracts";
 
 /** The plugin's data, on the daemon machine beside Paseo's own. */
@@ -97,4 +98,32 @@ export async function readCleanups(): Promise<CleanupRecord[]> {
   } catch {
     return [];
   }
+}
+
+/**
+ * Every start tried without the user, in JSON lines: one before it, and one with how it went, which
+ * takes the first one's place.
+ */
+const AUTO_TRIES = join(DATA, "auto-starts.jsonl");
+
+export async function recordAutoTry(entry: AutoTry): Promise<void> {
+  await mkdir(DATA, { recursive: true });
+  await appendFile(AUTO_TRIES, `${JSON.stringify(entry)}\n`);
+}
+
+/**
+ * The tries so far, oldest first. No file means none; a file that cannot be read is an error, not
+ * an empty record, by which the day's limit would not hold and starts could come again.
+ */
+export async function readAutoTries(): Promise<AutoTry[]> {
+  const text = await readFile(AUTO_TRIES, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const tries = new Map<string, AutoTry>();
+  for (const line of text.split("\n").filter(Boolean)) {
+    const entry = autoTrySchema.parse(JSON.parse(line));
+    tries.set(`${entry.at} ${prKey(entry)}`, entry);
+  }
+  return [...tries.values()];
 }
