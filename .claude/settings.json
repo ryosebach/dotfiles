@@ -77,6 +77,19 @@
     "defaultMode": "auto",
     "disableBypassPermissionsMode": "disable"
   },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "h=$(git remote get-url origin 2>/dev/null | sed -nE '1s#^https://([a-z0-9-]+\\.ghe\\.com)/.*#\\1#p'); [ -n \"$h\" ] && [ -n \"$CLAUDE_ENV_FILE\" ] && echo \"export GH_HOST=$h\" >> \"$CLAUDE_ENV_FILE\"; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "model": "opus",
   "enabledPlugins": {
     "gopls-lsp@claude-plugins-official": false,
