@@ -133,7 +133,7 @@ export type RawOverview = {
 };
 
 export async function prOverview(ref: PrRef): Promise<PrOverview> {
-  const data = await graphql<{ viewer?: { login?: string }; repository: (RawRepository & { pullRequest: RawOverview | null }) | null }>(OVERVIEW_QUERY, {
+  const data = await graphql<{ viewer?: { login?: string }; repository: (RawRepository & { pullRequest: RawOverview | null }) | null }>(ref.host, OVERVIEW_QUERY, {
     owner: ref.owner,
     repo: ref.repo,
     number: ref.number,

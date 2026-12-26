@@ -3,15 +3,16 @@ import { FlatList, Icon, Loading, Shortcut } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-native";
 import type { PrList, PrSummary } from "../shared/contracts";
+import { GITHUB_HOST, prKey, prName, prParams, repoKey, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { checksBadge, reviewBadge, timeAgo } from "./labels";
-import { prKeyOf, useLastViewed } from "./last-viewed";
+import { useLastViewed } from "./last-viewed";
 import { focusRingColor } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useHardRefresh, usePrList } from "./queries";
 import { withStacks, type StackPlace } from "./stacks";
 
-const SECTIONS: { key: keyof Omit<PrList, "fetchedAt">; title: string; empty: string }[] = [
+const SECTIONS: { key: "reviewRequested" | "reviewedByMe" | "mine"; title: string; empty: string }[] = [
   { key: "reviewRequested", title: "レビュー依頼", empty: "レビューを依頼されている PR はありません。" },
   { key: "reviewedByMe", title: "レビューした PR", empty: "レビューしたあと、まだ開いている PR はありません。" },
   { key: "mine", title: "自分の PR", empty: "開いている自分の PR はありません。" },
@@ -20,19 +21,24 @@ const SECTIONS: { key: keyof Omit<PrList, "fetchedAt">; title: string; empty: st
 type Item =
   | { type: "header"; key: string; title: string; count: number }
   | { type: "empty"; key: string; text: string }
-  | { type: "pr"; key: string; pr: PrSummary; position: number; stack: StackPlace | null };
+  | { type: "pr"; key: string; pr: PrSummary; repo: string; position: number; stack: StackPlace | null };
 
 /** The sections as one list, so a keyboard cursor can move through every pull request in order. */
 function toItems(list: PrList): Item[] {
   const items: Item[] = [];
   let position = 0;
+  // A repository can be on two hosts at once, as before the user's clone follows a move. Only then
+  // does a row say which host its pull request is on.
+  const all = SECTIONS.flatMap((section) => list[section.key]);
+  const onTwoHosts = (pr: PrSummary) => all.some((other) => other.host !== pr.host && repoKey({ ...other, host: pr.host }) === repoKey(pr));
   for (const section of SECTIONS) {
     const prs = list[section.key];
     items.push({ type: "header", key: `h:${section.key}`, title: section.title, count: prs.length });
     if (prs.length === 0) items.push({ type: "empty", key: `e:${section.key}`, text: section.empty });
     // A stack's pull requests sit together, from the bottom layer up, in the order to review them.
     for (const { pr, stack } of withStacks(prs)) {
-      items.push({ type: "pr", key: `${section.key}:${pr.owner}/${pr.repo}#${pr.number}`, pr, position, stack });
+      const repo = onTwoHosts(pr) ? repoName(pr) : `${pr.owner}/${pr.repo}`;
+      items.push({ type: "pr", key: `${section.key}:${prName(pr)}`, pr, repo, position, stack });
       position += 1;
     }
   }
@@ -59,7 +65,7 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
       const now = Date.now();
       if (now - lastOpen.current < 500) return;
       lastOpen.current = now;
-      openScreen({ screenId: "pr", params: { owner: pr.owner, repo: pr.repo, number: String(pr.number) } });
+      openScreen({ screenId: "pr", params: prParams(pr) });
     },
     [openScreen],
   );
@@ -73,7 +79,7 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
   useEffect(() => {
     if (!viewed || placed.current === viewed || prItems.length === 0) return;
     placed.current = viewed;
-    const index = prItems.findIndex((item) => prKeyOf(item.pr) === viewed);
+    const index = prItems.findIndex((item) => prKey(item.pr) === viewed);
     if (index < 0) return;
     movedByKey.current = true;
     setCursor(index);
@@ -104,6 +110,7 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: padding, paddingTop: padding, paddingBottom: 8 }}>
         <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
           {list.data ? `${timeAgo(list.data.fetchedAt)}に取得。新しいレビュー依頼は 2 分ごとに確認します。` : ""}
+          {list.data?.movedAway ? `GitHub Enterprise に移行したリポジトリの、${GITHUB_HOST} 側の PR ${list.data.movedAway} 件は出していません。` : ""}
         </Text>
         <Button
           theme={theme}
@@ -114,6 +121,9 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
           onPress={refresh}
         />
       </View>
+      {(list.data?.unreachable ?? []).map(({ host, reason }) => (
+        <Message key={host} theme={theme} text={`${host} の PR は取得できなかったので、この一覧にありません。${reason}`} />
+      ))}
       {list.isPending ? (
         <Loading />
       ) : list.isError ? (
@@ -145,6 +155,7 @@ export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
               <PrRow
                 theme={theme}
                 pr={item.pr}
+                repo={item.repo}
                 stack={item.stack}
                 focused={current === item}
                 onOpen={(pr) => {
@@ -197,12 +208,15 @@ function StackRail({ theme, stack }: { theme: Theme; stack: StackPlace }) {
 const PrRow = memo(function PrRow({
   theme,
   pr,
+  repo,
   stack,
   focused,
   onOpen,
 }: {
   theme: Theme;
   pr: PrSummary;
+  /** The repository's name, with the host when it is on two. */
+  repo: string;
   stack: StackPlace | null;
   focused: boolean;
   onOpen: (pr: PrSummary) => void;
@@ -233,7 +247,7 @@ const PrRow = memo(function PrRow({
           style={({ pressed }) => ({ flex: 1, gap: 4, paddingVertical: 10, paddingHorizontal: 12, opacity: pressed ? 0.7 : 1 })}
         >
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
-            {`${pr.owner}/${pr.repo} #${pr.number}`}
+            {`${repo} #${pr.number}`}
             {pr.author ? `  ${pr.author}` : ""}
             {pr.updatedAt ? `  ${timeAgo(pr.updatedAt)}に更新` : ""}
           </Text>

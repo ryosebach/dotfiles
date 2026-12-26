@@ -2,15 +2,17 @@
  * Comment text the user has typed but not saved yet. It is kept while the app runs, so loading the
  * pull request again, switching files or scrolling a long diff does not lose it.
  *
- * This module has only type imports so that it can run outside the Paseo bundle as well.
+ * This module imports only types and shared/hosts.ts, so that it can run outside the Paseo bundle as
+ * well.
  */
 
 import type { PrRef } from "../shared/contracts";
+import { prName } from "../shared/hosts";
 
 const drafts = new Map<string, string>();
 
 function prefix(ref: PrRef, path: string): string {
-  return `${ref.owner}/${ref.repo}#${ref.number}|${path}|`;
+  return `${prName(ref)}|${path}|`;
 }
 
 /** The key of a new comment on a line, where `line` is a key from `lineKey`. */
@@ -30,7 +32,7 @@ export function replyDraft(threadId: string): string {
 
 /** The key of the comment box of a pull request's conversation. */
 export function prCommentDraft(ref: PrRef): string {
-  return `comment|${ref.owner}/${ref.repo}#${ref.number}`;
+  return `comment|${prName(ref)}`;
 }
 
 export function readDraft(key: string): string | undefined {

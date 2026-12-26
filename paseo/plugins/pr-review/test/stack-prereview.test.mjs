@@ -307,7 +307,7 @@ test("a pre-review of one pull request of the stack works as before, with no pr"
   const workspace = fakeA.workspaces.get(started.workspaceId);
   const agent = fakeA.agents.get(started.agentId);
   assert.equal("stack" in workspace.metadata["pr-review.pr"], false);
-  assert.deepEqual(agent.metadata["pr-review.pr"], { owner: "example", repo: "widgets", number: 52, headSha: A.head(52) });
+  assert.deepEqual(agent.metadata["pr-review.pr"], { host: "github.com", owner: "example", repo: "widgets", number: 52, headSha: A.head(52) });
   assert.match(agent.prompt, /^You are preparing a code review of pull request example\/widgets#52 /);
   assert.equal(workspace.title, "#52 の事前レビュー");
   assert.match((await call(fakeA, started.agentId, "pr_review_files", {})).text, /^Layer 5\nlayer-4 <- layer-5\n\nadded\tsrc\/five\.ts/);

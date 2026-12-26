@@ -1,11 +1,16 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { GITHUB_HOST, isGitHubHost } from "./hosts";
 import { MAX_STACK_LAYERS } from "./stack-run";
 
 /** A GitHub owner or repository name. Anything else is refused before it reaches `gh`. */
 const githubName = z.string().regex(/^[A-Za-z0-9_.-]+$/).max(100);
 
+/** The GitHub host of a pull request (shared/hosts.ts). One kept or asked for without a host is on github.com. */
+const githubHost = z.string().refine(isGitHubHost).default(GITHUB_HOST);
+
 export const prRefSchema = z.object({
+  host: githubHost,
   owner: githubName,
   repo: githubName,
   number: z.number().int().positive(),
@@ -17,6 +22,7 @@ export type PrRef = z.infer<typeof prRefSchema>;
  * adds later does not make the whole list fail validation.
  */
 export const prSummarySchema = z.object({
+  host: z.string(),
   owner: z.string(),
   repo: z.string(),
   number: z.number().int(),
@@ -52,6 +58,10 @@ export const prListSchema = z.object({
   reviewedByMe: z.array(prSummarySchema),
   /** Open pull requests the user opened. */
   mine: z.array(prSummarySchema),
+  /** Hosts whose pull requests could not be read, and why. The lists go without them. */
+  unreachable: z.array(z.object({ host: z.string(), reason: z.string() })),
+  /** How many pull requests are left out because their repository has moved to an enterprise's host. */
+  movedAway: z.number().int(),
   fetchedAt: z.string(),
 });
 export type PrList = z.infer<typeof prListSchema>;
@@ -181,7 +191,7 @@ export const threadCommentSchema = z.object({
    */
   images: z.record(z.string(), z.string()).default({}),
   author: z.string().nullable(),
-  /** GitHub's address of the author's avatar, on avatars.githubusercontent.com. */
+  /** GitHub's address of the author's avatar: on avatars.githubusercontent.com, or on an enterprise's own host. */
   avatarUrl: z.string().nullable().default(null),
   createdAt: z.string(),
   /** In the user's review that has not been submitted yet. Only the user can see it. */
@@ -466,6 +476,7 @@ export const PREREVIEW_IDLE_DAYS = 14;
 export const SEVERITIES = ["must", "should", "nit", "question"] as const;
 
 export const prIdentitySchema = z.object({
+  host: githubHost,
   owner: githubName,
   repo: githubName,
   number: z.number().int().positive(),

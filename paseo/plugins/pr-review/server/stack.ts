@@ -43,7 +43,7 @@ type RawStack = {
 
 /** The stack of a pull request, bottom first, and where the pull request sits in it. */
 export async function prStack(ref: PrRef): Promise<{ stack: Stack | null; position: number | null }> {
-  const data = await graphql<RawStack>(STACK_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
+  const data = await graphql<RawStack>(ref.host, STACK_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
   const pr = data.repository?.pullRequest;
   if (!pr) throw new Error("PR が見つかりません。");
   const raw = pr.stack;

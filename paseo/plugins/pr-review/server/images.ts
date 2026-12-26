@@ -1,10 +1,11 @@
-import { imageKeyOf, imageTypeOf } from "../shared/images";
+import { imageKeyOf, imageTypeOf, storedUploadOf } from "../shared/images";
 
 /**
  * Images of GitHub texts, read from GitHub's addresses of them and kept in memory, never on disk:
  * an upload's signed address works for five minutes, and a kept image still shows after that. An
  * upload is kept by its id, so a fresh signature of it is not read again. Only GitHub's image hosts
- * are read, without the gh token or any other credential, and a redirect is refused.
+ * are read, without the gh token or any other credential. A redirect is refused, but for the one an
+ * enterprise's host answers an upload with: to that upload in GitHub's storage.
  */
 
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -62,7 +63,14 @@ async function download(href: string, fetchImage: FetchImage): Promise<Uint8Arra
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const response = await fetchImage(href, { redirect: "error", signal: controller.signal, credentials: "omit", headers: { accept: "image/*" } });
+    const init: RequestInit = { signal: controller.signal, credentials: "omit", headers: { accept: "image/*" } };
+    let response = await fetchImage(href, { ...init, redirect: "manual" });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      const stored = storedUploadOf(href, response.headers.get("location"));
+      if (!stored) throw new Error("画像の転送先が、GitHub の保管場所ではありませんでした。");
+      response = await fetchImage(stored, { ...init, redirect: "error" });
+    }
     if (!response.ok) throw new Error(response.status === 404 ? "画像が見つかりませんでした。署名が切れたのかもしれません。" : `画像を読めませんでした（${response.status}）。`);
     if (!/^image\//i.test(response.headers.get("content-type") ?? "")) throw new Error("画像ではありませんでした。");
     if (!response.body) throw new Error("画像が空でした。");
@@ -89,6 +97,8 @@ async function download(href: string, fetchImage: FetchImage): Promise<Uint8Arra
     return bytes;
   } catch (error) {
     if (controller.signal.aborted) throw new Error("画像を読むのに時間がかかりすぎました。");
+    // Node's fetch says only "fetch failed"; what went wrong is in the cause.
+    if (error instanceof Error && error.cause instanceof Error) throw new Error(`画像を読めませんでした（${error.cause.message}）。`);
     throw error;
   } finally {
     clearTimeout(timer);

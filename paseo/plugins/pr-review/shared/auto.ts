@@ -8,6 +8,7 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import { prereviewEffortSchema, type PrRef } from "./contracts";
+import { GITHUB_HOST, repoKey } from "./hosts";
 
 /** What the settings screen offers for the two limits. */
 export const AT_ONCE_CHOICES = [1, 2, 3, 4] as const;
@@ -34,11 +35,8 @@ export const autoSettings = defineSettings({
 });
 export type AutoSettings = z.infer<typeof autoSettings.schema>;
 
-export const repoKey = ({ owner, repo }: { owner: string; repo: string }) => `${owner}/${repo}`.toLowerCase();
-export const prKey = (ref: PrRef) => `${repoKey(ref)}#${ref.number}`;
-
 /** A pull request that asks the user for a review, as far as a start needs to know it. */
-export type ReviewRequest = PrRef & { headSha: string; isDraft: boolean; fromBot: boolean; fromFork: boolean };
+export type ReviewRequest = PrRef & { headSha: string; createdAt: string; isDraft: boolean; fromBot: boolean; fromFork: boolean };
 
 /**
  * Whether a pre-review may start on a request, by what it is: no draft, no pull request of a bot,
@@ -53,6 +51,7 @@ export function mayStartOn(request: ReviewRequest, leftOut: readonly string[]): 
 export const autoTrySchema = z.object({
   /** When it began. With the pull request, this tells one try from another. */
   at: z.string(),
+  host: z.string().default(GITHUB_HOST),
   owner: z.string(),
   repo: z.string(),
   number: z.number().int(),
@@ -73,7 +72,7 @@ export const autoStatusRpc = defineRpc({
   name: "pr.prereview.auto.status",
   input: z.object({}),
   output: z.object({
-    /** GitHub repositories cloned as Paseo projects, as owner/name. */
+    /** The names of the GitHub repositories cloned as Paseo projects (repoName in shared/hosts.ts). */
     repos: z.array(z.string()),
     startedToday: z.number().int(),
     /** When the requests were last looked at, and what stood in the way if they could not be. */

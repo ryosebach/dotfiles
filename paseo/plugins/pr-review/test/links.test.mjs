@@ -7,7 +7,7 @@ import { numberLinkOf } from "../shared/github-links.ts";
 import { ghCalls, servePullRequest } from "./helpers/github.mjs";
 
 test("a link to a pull request or an issue, or a page under it, is taken by its number; other links are not", () => {
-  const ref = { owner: "example", repo: "app.web", number: 42 };
+  const ref = { host: "github.com", owner: "example", repo: "app.web", number: 42 };
   for (const href of [
     "https://github.com/example/app.web/pull/42",
     "https://github.com/example/app.web/pull/42/files",
@@ -18,6 +18,8 @@ test("a link to a pull request or an issue, or a page under it, is taken by its 
     "https://github.com/example/app.web/issues/42#issuecomment-1",
   ]) {
     assert.deepEqual(numberLinkOf(href), ref, href);
+    const there = href.replace("github.com", "acme.ghe.com");
+    assert.deepEqual(numberLinkOf(there), { ...ref, host: "acme.ghe.com" }, there);
   }
   for (const href of [
     "https://github.com/example/app.web/issues",
@@ -28,6 +30,9 @@ test("a link to a pull request or an issue, or a page under it, is taken by its 
     "https://github.com/example/app.web/commit/abc123",
     "http://github.com/example/app.web/pull/42",
     "https://github.example.com/example/app.web/pull/42",
+    "https://ghe.com/example/app.web/pull/42",
+    "https://acme.ghe.com.example.com/example/app.web/pull/42",
+    "https://docs.acme.ghe.com/example/app.web/pull/42",
     "https://github.com/example/app.web/pull/42 trailing",
   ]) {
     assert.equal(numberLinkOf(href), null, href);
@@ -52,7 +57,7 @@ test("a pull request's card reads its state, size, checks and review from GitHub
       { filename: "b.ts", status: "added", additions: 10, deletions: 0, patch: "" },
     ],
   });
-  assert.deepEqual(await linkPreview({ owner: "example", repo: "preview", number: 7 }), {
+  assert.deepEqual(await linkPreview({ host: "github.com", owner: "example", repo: "preview", number: 7 }), {
     kind: "pr",
     title: "Show cards for links",
     url: "https://github.com/example/preview/pull/7",
@@ -84,7 +89,7 @@ test("an issue's card reads its state, why it was closed, comments and labels", 
     labels: ["idea", "chat"],
     files: [],
   });
-  assert.deepEqual(await linkPreview({ owner: "example", repo: "preview", number: 9 }), {
+  assert.deepEqual(await linkPreview({ host: "github.com", owner: "example", repo: "preview", number: 9 }), {
     kind: "issue",
     title: "Links need cards",
     url: "https://github.com/example/preview/issues/9",
@@ -98,5 +103,5 @@ test("an issue's card reads its state, why it was closed, comments and labels", 
 });
 
 test("a number GitHub does not have fails, and the card says so", async () => {
-  await assert.rejects(linkPreview({ owner: "example", repo: "preview", number: 8 }));
+  await assert.rejects(linkPreview({ host: "github.com", owner: "example", repo: "preview", number: 8 }));
 });

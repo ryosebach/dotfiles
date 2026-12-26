@@ -95,6 +95,8 @@ test("while off, or with settings that cannot be read, nothing is asked of GitHu
   const settings = fakeSettings(on({ enabled: false }));
   // The next look by the clock is far off, so what looks here is the change of the settings.
   const auto = clock(t, settings, { every: 60_000, settle: 20 });
+  // A first call, by which the hosts are known: reading them is a call too.
+  await reviewRequests();
   const calls = ghCalls().length;
   auto.wake(fake.paseo);
   await until(() => settings.reads === 1, "the look while off");
@@ -166,8 +168,7 @@ test("the plugin registers the settings, and the sidebar's request for the list 
   // Off until the user turns it on, and within the limits the user chose.
   assert.deepEqual(registered.schema.parse({}), { enabled: false, family: "opus", effort: null, atOnce: 2, perDay: 30, leftOut: [] });
   const before = looks();
-  // The fake gh does not serve the list itself.
-  await handlers.get(listPrsRpc.name)({}, { paseo: fake.paseo }).catch(() => undefined);
+  await handlers.get(listPrsRpc.name)({}, { paseo: fake.paseo });
   t.mock.timers.tick(29_000);
   assert.equal(looks(), before);
   t.mock.timers.tick(1_000);

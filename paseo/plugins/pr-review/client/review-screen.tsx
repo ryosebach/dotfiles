@@ -3,7 +3,8 @@ import { Loading, ScrollView, copyText, useToast } from "@getpaseo/plugin/client
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type TextInput as NativeTextInput } from "react-native";
 import { z } from "zod";
-import type { PrDetail, PrFile, PrRef, ReviewEvent, Stack, Thread } from "../shared/contracts";
+import { prRefSchema, type PrDetail, type PrFile, type PrRef, type ReviewEvent, type Stack, type Thread } from "../shared/contracts";
+import { prName, prParams, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
 import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
@@ -26,11 +27,8 @@ import { pendingCount, threadCounts } from "./threads";
 import type { ScrollControl, ScrollSize } from "./scroll";
 import { editingText } from "./web";
 
-const paramsSchema = z.object({
-  owner: z.string().regex(/^[A-Za-z0-9_.-]+$/),
-  repo: z.string().regex(/^[A-Za-z0-9_.-]+$/),
-  number: z.coerce.number().int().positive(),
-});
+/** The params are all text. An address from before pull requests had a host leads to github.com. */
+const paramsSchema = prRefSchema.extend({ number: z.coerce.number().int().positive() });
 
 const NO_FILES: PrFile[] = [];
 const NO_THREADS: Thread[] = [];
@@ -70,29 +68,26 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
   const prRef = parsed.data;
   // Another pull request of the stack opens in the view the user is in, unless it was opened before.
   const openPr = (number: number, mode: ViewMode) => {
-    const key = `${prRef.owner}/${prRef.repo}#${number}`;
+    const ref = { ...prRef, number };
+    const key = prName(ref);
     if (!modeByPr.has(key)) modeByPr.set(key, mode);
     // A step in the diff view keeps it for the next pull request too.
     if (mode !== "overview" && !diffModeByPr.has(key)) diffModeByPr.set(key, mode);
-    openScreen({ screenId: "pr", params: { owner: prRef.owner, repo: prRef.repo, number: String(number) } });
+    openScreen({ screenId: "pr", params: prParams(ref) });
   };
   return (
     // A `#123` in the texts on this screen links into this pull request's repository.
-    <ReferenceRepo.Provider value={`${prRef.owner}/${prRef.repo}`}>
+    <ReferenceRepo.Provider value={repoName(prRef)}>
       <View ref={root} style={{ flex: 1 }}>
         <Review
-          key={`${prRef.owner}/${prRef.repo}#${prRef.number}`}
+          key={prName(prRef)}
           prRef={prRef}
           theme={theme}
           compact={layout.compact}
           onBack={() => openScreen({ screenId: "prs" })}
           onOpenPr={openPr}
         />
-        <PrLinkCards
-          theme={theme}
-          root={root}
-          onOpen={(ref) => openScreen({ screenId: "pr", params: { owner: ref.owner, repo: ref.repo, number: String(ref.number) } })}
-        />
+        <PrLinkCards theme={theme} root={root} onOpen={(ref) => openScreen({ screenId: "pr", params: prParams(ref) })} />
       </View>
     </ReferenceRepo.Provider>
   );
@@ -114,7 +109,7 @@ function Review({
   const detail = usePrDetail(prRef);
   const { refreshing, refreshDetail } = useHardRefresh();
   // Kept here rather than in LoadedReview, so new commits do not take the user out of the overview.
-  const prKey = `${prRef.owner}/${prRef.repo}#${prRef.number}`;
+  const prKey = prName(prRef);
   // The list puts its cursor here when the user goes back to it.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once per pull request
   useEffect(() => rememberViewed(prRef), [prKey]);
@@ -211,7 +206,7 @@ function LoadedReview({
     const load = (step: number) => {
       const neighbor = stackLayer(stack, stackPosition, step);
       if (!neighbor) return Promise.resolve();
-      const ref = { owner: prRef.owner, repo: prRef.repo, number: neighbor.number };
+      const ref = { host: prRef.host, owner: prRef.owner, repo: prRef.repo, number: neighbor.number };
       // The same stack, seen from the neighbor: its bar shows without asking GitHub.
       if (!queryClient.getQueryData(stackKey(ref))) queryClient.setQueryData(stackKey(ref), { stack, position: neighbor.position });
       return prefetchPr(ref);
@@ -224,7 +219,7 @@ function LoadedReview({
       cancelled = true;
       for (const timer of timers) clearTimeout(timer);
     };
-  }, [stack, stackPosition, prRef.owner, prRef.repo, queryClient, prefetchPr]);
+  }, [stack, stackPosition, prRef.host, prRef.owner, prRef.repo, queryClient, prefetchPr]);
   const prereviewActions = usePrereviewActions(prRef);
   const isHandled = useHandledSuggestions();
   // Suggestions show in the diff only for the commit they were written for, and until handled.
@@ -293,7 +288,7 @@ function LoadedReview({
   // The overview scrolls with J and K, and opens the merge dialog that M asks for.
   const overviewControl = useRef<OverviewControl | null>(null);
   const [mergeAsked, setMergeAsked] = useState(false);
-  const prKey = `${prRef.owner}/${prRef.repo}#${prRef.number}`;
+  const prKey = prName(prRef);
   const setMode = (next: ViewMode) => {
     if (next !== "overview") {
       diffModeByPr.set(prKey, next);
@@ -692,7 +687,7 @@ function Header({
         {pr.isDraft ? <Badge theme={theme} spec={{ tone: "muted", icon: "PencilLine", label: "下書き" }} /> : null}
         {pending > 0 ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: `送信前のコメント ${pending} 件` }} /> : null}
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: small }}>
-          {`${prRef.owner}/${prRef.repo} #${prRef.number}`}
+          {`${repoName(prRef)} #${prRef.number}`}
           {pr.author ? `  ${pr.author}` : ""}
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontFamily: MONOSPACE }}>{`${pr.baseRef} ← ${pr.headRef}`}</Text>

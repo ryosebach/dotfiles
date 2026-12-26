@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import type { PrRef } from "../shared/contracts";
+import { prKey } from "../shared/hosts";
 
 /**
  * The pull request the review screen showed last, while the app runs, so the list comes back with
@@ -7,10 +9,8 @@ import { useSyncExternalStore } from "react";
 let lastViewed: string | null = null;
 const listeners = new Set<() => void>();
 
-export const prKeyOf = (ref: { owner: string; repo: string; number: number }) => `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
-
-export function rememberViewed(ref: { owner: string; repo: string; number: number }): void {
-  const key = prKeyOf(ref);
+export function rememberViewed(ref: PrRef): void {
+  const key = prKey(ref);
   if (key === lastViewed) return;
   lastViewed = key;
   for (const listener of listeners) listener();

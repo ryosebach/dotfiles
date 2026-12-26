@@ -5,7 +5,8 @@
  * address that loads without a sign-in for five minutes, also from a private repository; any other
  * image goes through GitHub's image proxy (camo), so loading it tells the other site nothing. The
  * Markdown gives an image's own address, and this maps that address to GitHub's. Only those two
- * kinds of address are taken, so a screen loads images from GitHub alone.
+ * kinds of address are taken, so a screen loads images from GitHub alone. An enterprise's own host
+ * (`<name>.ghe.com`) has both kinds under its name.
  *
  * This module has no imports, so that it can run outside the Paseo bundle as well.
  */
@@ -14,19 +15,21 @@
 export type ImageSources = Record<string, string>;
 
 /** Where GitHub keeps uploaded images: a signed address, or an old public one. */
-const UPLOADED = /^https:\/\/(?:private-user-images|user-images)\.githubusercontent\.com\//i;
-const PROXIED = /^https:\/\/camo\.githubusercontent\.com\//i;
+const UPLOADED = /^https:\/\/(?:(?:private-user-images|user-images)\.githubusercontent\.com|objects-origin\.[a-z0-9-]+\.ghe\.com)\//i;
+const PROXIED = /^https:\/\/camo\.(?:githubusercontent|[a-z0-9-]+\.ghe)\.com\//i;
+/** Where an enterprise's own host keeps uploaded images. */
+const UPLOADED_THERE = /^https:\/\/objects-origin\.[a-z0-9-]+\.ghe\.com\//i;
+/** The storage behind it, one of the hosts GitHub lists for GHE.com: `*.blob.core.windows.net`. */
+const STORED = /^https:\/\/[a-z0-9]+\.blob\.core\.windows\.net\//i;
 /** How Markdown gives an uploaded image: an attachment, a repository's assets, or one of GitHub's image hosts. */
-const UPLOAD_IN_MARKDOWN = /^https:\/\/(?:github\.com\/(?:user-attachments\/assets|[^/\s]+\/[^/\s]+\/assets)\/|(?:private-user-images|user-images)\.githubusercontent\.com\/)/i;
+const UPLOAD_IN_MARKDOWN =
+  /^https:\/\/(?:(?:github|[a-z0-9-]+\.ghe)\.com\/(?:user-attachments\/assets|[^/\s]+\/[^/\s]+\/assets)\/|(?:private-user-images|user-images)\.githubusercontent\.com\/)/i;
 /** An upload is told by the id in its address, the same in the Markdown and in the signed address. */
 const UPLOAD_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
-/** GitHub's hosts of the addresses this module hands out: the only ones the daemon reads images from. */
-export const GITHUB_IMAGE_HOSTS: readonly string[] = ["private-user-images.githubusercontent.com", "user-images.githubusercontent.com", "camo.githubusercontent.com"];
-
 /**
  * What an image of GitHub's is kept by: an upload's id, which stays the same when its signature
- * changes, else its address. Null for an address of anywhere else.
+ * changes, else its address. Null for an address of anywhere else, which the daemon does not read.
  */
 export function imageKeyOf(href: string): string | null {
   let url: URL;
@@ -35,12 +38,31 @@ export function imageKeyOf(href: string): string | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "" || !GITHUB_IMAGE_HOSTS.includes(url.hostname)) return null;
+  if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "") return null;
   if (UPLOADED.test(url.href)) {
     const id = UPLOAD_ID.exec(url.pathname)?.[0].toLowerCase();
     return id ? `upload:${id}` : null;
   }
-  return `proxy:${url.href}`;
+  return PROXIED.test(url.href) ? `proxy:${url.href}` : null;
+}
+
+/**
+ * Where to read an upload whose signed address answers with a redirect to `location`, as those of an
+ * enterprise's own host do: GitHub's storage. Null for any other redirect, and for one to anything
+ * but the same upload, by its id; the daemon follows neither.
+ */
+export function storedUploadOf(href: string, location: string | null): string | null {
+  const key = imageKeyOf(href);
+  if (!key || !UPLOADED_THERE.test(href) || !location) return null;
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    return null;
+  }
+  if (url.port !== "" || url.username !== "" || url.password !== "" || !STORED.test(url.href)) return null;
+  const id = UPLOAD_ID.exec(url.pathname)?.[0].toLowerCase();
+  return id && key === `upload:${id}` ? url.href : null;
 }
 
 /** What an image's bytes are, by how they start; null for anything but the image types a screen draws. */

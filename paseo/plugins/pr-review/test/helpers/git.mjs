@@ -38,14 +38,18 @@ export function newRemote({ branch = "main" } = {}) {
   return { origin, work };
 }
 
+/** Where a repository is cloned from: over https on github.com, and over ssh on an enterprise's host, whose user is its name. */
+export const remoteUrlOf = ({ host = "github.com", owner, repo }) =>
+  host === "github.com" ? `https://github.com/${owner}/${repo}.git` : `${host.split(".")[0]}@${host}:${owner}/${repo}.git`;
+
 /**
- * A clone of the remote. With `github`, it also gets a remote with that GitHub URL, which is how the
- * plugin finds the clone of a repository; nothing is ever fetched from it.
+ * A clone of the remote. With `github`, it also gets a remote with that repository's GitHub URL,
+ * which is how the plugin finds the clone of a repository; nothing is ever fetched from it.
  */
 export function cloneOf(origin, github = null) {
   const clone = join(tempDir("clone-"), "app");
   execFileSync("git", ["clone", "--quiet", origin, clone], { stdio: ["ignore", "pipe", "pipe"] });
-  if (github) git(clone, "remote", "add", "github", `https://github.com/${github.owner}/${github.repo}.git`);
+  if (github) git(clone, "remote", "add", "github", remoteUrlOf(github));
   return clone;
 }
 
@@ -72,7 +76,8 @@ export const REPO = "app";
 /**
  * A GitHub stack of `example/<repo>`: main, then one branch per layer, each on the one below, and a
  * clone with the GitHub remote. `layers` are `{ number, files }`, bottom first, with the files each
- * layer writes. Each layer's head is on its branch and under refs/pull/<number>/head.
+ * layer writes. Each layer's head is on its branch and under refs/pull/<number>/head. The stack is
+ * on `host`, github.com unless it is given.
  *
  * - `pullRequest(number, changes)`: the layer as the fake gh serves it, from the remote as it is now.
  *   Its files are its diff against the layer below, from where they part, as GitHub shows a stacked
@@ -80,7 +85,7 @@ export const REPO = "app";
  * - `push(number, files)`: one more commit on a layer, as its author would push it, leaving the
  *   layers above as they are.
  */
-export function stackOfPullRequests({ repo, baseFiles, layers }) {
+export function stackOfPullRequests({ host = "github.com", repo, baseFiles, layers }) {
   const { origin, work } = newRemote();
   commit(work, "Start the app", baseFiles);
   git(work, "push", "--quiet", origin, "main");
@@ -92,10 +97,11 @@ export function stackOfPullRequests({ repo, baseFiles, layers }) {
     git(work, "push", "--quiet", origin, branch, `${branch}:refs/pull/${layer.number}/head`);
     return branch;
   });
-  const clone = cloneOf(origin, { owner: OWNER, repo });
+  const clone = cloneOf(origin, { host, owner: OWNER, repo });
   const indexOf = (number) => layers.findIndex((layer) => layer.number === number);
   const head = (number) => git(origin, "rev-parse", `refs/pull/${number}/head`).trim();
   return {
+    host,
     owner: OWNER,
     repo,
     origin,
@@ -103,7 +109,7 @@ export function stackOfPullRequests({ repo, baseFiles, layers }) {
     clone,
     numbers: layers.map((layer) => layer.number),
     branchOf: (number) => branches[indexOf(number)],
-    ref: (number) => ({ owner: OWNER, repo, number }),
+    ref: (number) => ({ host, owner: OWNER, repo, number }),
     head,
     pullRequest(number, changes = {}) {
       const index = indexOf(number);
@@ -111,13 +117,14 @@ export function stackOfPullRequests({ repo, baseFiles, layers }) {
       const headSha = head(number);
       const from = git(work, "merge-base", git(origin, "rev-parse", `refs/heads/${baseRef}`).trim(), headSha).trim();
       return {
+        host,
         owner: OWNER,
         repo,
         number,
         title: `Layer ${index + 1}`,
         body: `Layer ${index + 1} of the stack.\n<!-- template: say why -->`,
         author: "dev",
-        url: `https://github.com/${OWNER}/${repo}/pull/${number}`,
+        url: `https://${host}/${OWNER}/${repo}/pull/${number}`,
         baseRef,
         headRef: branches[index],
         headSha,
@@ -175,7 +182,7 @@ export function pullRequest() {
     base,
     old,
     head,
-    ref: { owner: OWNER, repo: REPO, number },
+    ref: { host: "github.com", owner: OWNER, repo: REPO, number },
     github: {
       owner: OWNER,
       repo: REPO,

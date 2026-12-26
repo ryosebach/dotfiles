@@ -6,10 +6,10 @@ import { test } from "node:test";
 import { PREREVIEW_IDLE_DAYS, prereviewStatusSchema } from "../shared/contracts.ts";
 import { sweepPrereviews } from "../server/cleanup.ts";
 import { forgetClones } from "../server/clones.ts";
-import { archivePrereview, archiveRun, prereviewRuns, prereviewStatus, prereviewTools, startPrereview, startStackPrereview } from "../server/prereview.ts";
-import { readCleanups } from "../server/store.ts";
-import { ghCalls, servePullRequest, serveStack, unservePullRequest } from "./helpers/github.mjs";
-import { git, stackOfPullRequests } from "./helpers/git.mjs";
+import { archivePrereview, archiveRun, askPrereview, prereviewRuns, prereviewStatus, prereviewTools, startPrereview, startStackPrereview } from "../server/prereview.ts";
+import { readCleanups, readReviews } from "../server/store.ts";
+import { ENTERPRISE, ghCalls, serveHosts, servePullRequest, serveStack, unservePullRequest } from "./helpers/github.mjs";
+import { git, remoteUrlOf, stackOfPullRequests } from "./helpers/git.mjs";
 import { fakePaseo } from "./helpers/paseo.mjs";
 
 const HAIKU = "claude/claude-haiku-5-5";
@@ -57,6 +57,10 @@ const T = stackOfPullRequests({ repo: "sweep-notice", baseFiles: { "README.md": 
 serveStack(T);
 const U = stackOfPullRequests({ repo: "sweep-stack", baseFiles: { "README.md": "# stack\n" }, layers: [{ number: 31, files: small("one") }, { number: 32, files: small("two") }] });
 serveStack(U);
+// Of the same names and numbers as the first ones, on an enterprise's host beside github.com.
+const E = stackOfPullRequests({ host: ENTERPRISE, repo: "sweep-single", baseFiles: { "README.md": "# sweep\n" }, layers: [{ number: 11, files: small("there") }] });
+serveStack(E);
+serveHosts({ "github.com": null, [ENTERPRISE]: null });
 
 test("a pre-review is hidden from Paseo's lists, and its pane still finds it", async () => {
   const fake = paseoFor(S);
@@ -267,4 +271,60 @@ test("a run that another took the place of before its turn stays: the new one is
   assert.equal(due, null);
   assert.deepEqual(fake.live().map((workspace) => workspace.id), [fresh.workspaceId]);
   await archivePrereview(fake.paseo, S.ref(14));
+});
+
+test("a pre-review on an enterprise's host keeps to it: what it reads, its notice, its review and its cleanup", async () => {
+  const fake = paseoFor(E);
+  const started = await startPrereview(fake.paseo, E.ref(11), E.head(11), HAIKU);
+  assert.match(fake.agents.get(started.agentId).prompt, /pull request acme\.ghe\.com\/example\/sweep-single#11 /);
+  const files = await call(fake, started.agentId, "pr_review_files", {});
+  assert.match(files.text, /src\/there\.ts/);
+  assert.doesNotMatch(files.text, /src\/file11\.ts/);
+  await call(fake, started.agentId, "pr_review_submit", { summary: "Here.", suggestions: [] });
+  assert.deepEqual(fake.notifications[0].open.params, { host: ENTERPRISE, owner: E.owner, repo: E.repo, number: "11" });
+  assert.deepEqual((await readReviews(E.ref(11))).map((review) => review.summary), ["Here."]);
+  assert.deepEqual(await readReviews(S.ref(11)), [], "the pull request of the same number on github.com has none");
+  const status = prereviewStatusSchema.parse(await prereviewStatus(fake.paseo, E.ref(11)));
+  assert.deepEqual([status.cloned, status.run?.result?.summary], [true, "Here."]);
+  settle(fake, started.agentId);
+  merged(S, 11);
+  assert.deepEqual(await sweepPrereviews(fake.paseo), [], "that one is merged, not this one");
+  servePullRequest(S.pullRequest(11));
+  merged(E, 11);
+  assert.deepEqual((await sweepPrereviews(fake.paseo)).map(({ reason }) => reason), ["merged"]);
+  assert.equal((await lastCleanup()).host, ENTERPRISE);
+  serveStack(E);
+});
+
+test("the pre-reviews of a repository that moved to an enterprise's host still show, go on answering, and go", async (t) => {
+  const fake = paseoFor(S);
+  const byHand = await startPrereview(fake.paseo, S.ref(17), S.head(17), HAIKU);
+  const swept = await startPrereview(fake.paseo, S.ref(18), S.head(18), HAIKU);
+  settle(fake, byHand.agentId);
+  settle(fake, swept.agentId);
+  // As a run of before pull requests had a host.
+  for (const { workspaceId } of [byHand, swept]) delete fake.workspaces.get(workspaceId).metadata["pr-review.pr"].host;
+  const point = (host) => {
+    git(S.clone, "remote", "set-url", "github", remoteUrlOf({ ...S, host }));
+    forgetClones();
+  };
+  point(ENTERPRISE);
+  t.after(() => point("github.com"));
+
+  const left = prereviewStatusSchema.parse(await prereviewStatus(fake.paseo, S.ref(17)));
+  assert.deepEqual([left.cloned, left.run?.workspaceId], [false, byHand.workspaceId]);
+  const there = prereviewStatusSchema.parse(await prereviewStatus(fake.paseo, { ...S.ref(17), host: ENTERPRISE }));
+  assert.deepEqual([there.cloned, there.run], [true, null], "the new host's pull request of that number is another one");
+  assert.deepEqual(await askPrereview(fake.paseo, S.ref(17), S.head(17), "この行の意味は？", HAIKU), { agentId: byHand.agentId, started: false });
+  settle(fake, byHand.agentId);
+  await assert.rejects(startPrereview(fake.paseo, S.ref(19), S.head(19), HAIKU), /clone されていません/);
+
+  await archivePrereview(fake.paseo, S.ref(17));
+  assert.deepEqual(fake.live().map(({ id }) => id), [swept.workspaceId]);
+  assert.deepEqual([(await lastCleanup()).host, (await lastCleanup()).numbers], ["github.com", [17]]);
+  merged(S, 18);
+  assert.deepEqual((await sweepPrereviews(fake.paseo)).map(({ numbers, reason }) => [numbers, reason]), [[[18], "merged"]]);
+  assert.equal(fake.live().length, 0);
+  assert.equal(branchLeft(S, S.branchOf(18)), false);
+  servePullRequest(S.pullRequest(18));
 });

@@ -50,7 +50,7 @@ let nextNumber = 100;
  * one of its own, so no file list the daemon cached for another test is used.
  */
 function servePatch(headSha = HEAD) {
-  const ref = { owner: "example", repo: "app", number: nextNumber++ };
+  const ref = { host: "github.com", owner: "example", repo: "app", number: nextNumber++ };
   servePullRequest({
     ...ref,
     title: "Tune the numbers",

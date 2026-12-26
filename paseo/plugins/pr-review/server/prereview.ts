@@ -25,9 +25,10 @@ import {
   type Suggestion,
 } from "../shared/contracts";
 import { commentTarget, parsePatch, type DiffRow } from "../shared/diff";
+import { prKey, prName, prParams, repoKey, repoName } from "../shared/hosts";
 import { FALLBACK_PREREVIEW_MODELS, effortFits, modelLabel, modelOf, pickPrereviewModels } from "../shared/models";
 import { stackRunLayers } from "../shared/stack-run";
-import { findClone, type Clone } from "./clones";
+import { findClone, movedClone, type Clone } from "./clones";
 import { filePatch, prDetail, prHead } from "./github";
 import { prOverview } from "./overview";
 import { prStack } from "./stack";
@@ -81,7 +82,7 @@ async function prOf(context: AgentToolContext, number?: number): Promise<Target>
   if (number === undefined) throw new Error(`Stack の事前レビューです。pr に、PR の番号（${names}）を指定してください。`);
   const layer = layers.find((entry) => entry.number === number);
   if (!layer) throw new Error(`#${number} は、この事前レビューの対象ではありません。対象は ${names} です。`);
-  return { pr: { owner: pr.owner, repo: pr.repo, number: layer.number, headSha: layer.headSha }, stack: true };
+  return { pr: { ...pr, number: layer.number, headSha: layer.headSha }, stack: true };
 }
 
 /** The layer a tool call is about, in a stack pre-review. */
@@ -99,7 +100,7 @@ function moved({ pr, stack }: Target): string {
     : "PR に新しいコミットが push されました。レビューを始め直す必要があります。";
 }
 
-const refOf = (pr: PrIdentity) => ({ owner: pr.owner, repo: pr.repo, number: pr.number });
+const refOf = ({ host, owner, repo, number }: PrIdentity): PrRef => ({ host, owner, repo, number });
 
 /** What a pre-review workspace records about its run. */
 const runSchema = prIdentitySchema.extend({
@@ -281,8 +282,8 @@ const submitTool = defineAgentTool({
  * Tells the user a review arrived, since a hidden agent raises no notice of Paseo's own. A stack
  * pre-review tells once every layer has its review. Pressed, the notice opens the pull request's
  * screen. Its text names the pull request by number only, as it may be pushed to the user's phone;
- * the screen it opens takes the owner and repository, which go with it. A notice that cannot be
- * sent costs the review nothing.
+ * the screen it opens takes the repository too, which goes with it. A notice that cannot be sent
+ * costs the review nothing.
  */
 async function tellArrival(context: AgentToolContext, pr: PrIdentity, count: number, run: Run | null, metadata: Record<string, unknown>): Promise<void> {
   try {
@@ -293,7 +294,7 @@ async function tellArrival(context: AgentToolContext, pr: PrIdentity, count: num
       title: layers ? "Stack の事前レビューが届きました" : `#${pr.number} の事前レビューが届きました`,
       body: layers ? `${layers.map((layer) => `#${layer.number}`).join("、")} の案がそろいました。` : `案 ${count} 件。`,
       key: `pr-review.arrived.${context.agent.id}`,
-      open: { type: "screen", screenId: "pr", params: { owner: pr.owner, repo: pr.repo, number: String(pr.number) } },
+      open: { type: "screen", screenId: "pr", params: prParams(pr) },
     });
     if (result.status === "rate_limited") console.log("[pr-review] A pre-review notice was dropped: too many notices.");
   } catch (error) {
@@ -310,7 +311,8 @@ export { claudeConfigInCheckout, commentableLines };
 /**
  * What GitHub gets instead of the user's login from a pre-review agent. The agent has no shell, as
  * the settings file denies it; should any process of the agent still run `gh`, the token GitHub
- * refuses makes every call fail, and nothing can be posted in the user's name.
+ * refuses makes every call fail, and nothing can be posted in the user's name. `gh` takes it for
+ * github.com and for an enterprise's own host alike.
  */
 const NO_GITHUB = "pr-review-prereview-has-no-github-access";
 
@@ -671,8 +673,8 @@ function prompt(ref: PrRef, detail: PrDetail, body: string, question: string | n
   const description = body.replace(/<!--[\s\S]*?-->/g, "").trim();
   const shown = description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION)}\n…` : description;
   const task = question
-    ? `You are helping the user review pull request ${ref.owner}/${ref.repo}#${ref.number}. The user asks about it, often about some lines, and you answer in Japanese, briefly, naming files and line numbers. If the user asks you to review the whole pull request, review it as described below and hand it over with pr_review_submit; otherwise do not call pr_review_submit.`
-    : `You are preparing a code review of pull request ${ref.owner}/${ref.repo}#${ref.number} for the user, who will read your draft comments and decide which ones to post. Review it as a careful senior reviewer of this codebase.`;
+    ? `You are helping the user review pull request ${prName(ref)}. The user asks about it, often about some lines, and you answer in Japanese, briefly, naming files and line numbers. If the user asks you to review the whole pull request, review it as described below and hand it over with pr_review_submit; otherwise do not call pr_review_submit.`
+    : `You are preparing a code review of pull request ${prName(ref)} for the user, who will read your draft comments and decide which ones to post. Review it as a careful senior reviewer of this codebase.`;
   return [
     task,
     "",
@@ -716,7 +718,7 @@ type PromptLayer = { number: number; detail: PrDetail; body: string };
 function stackPrompt(ref: PrRef, layers: PromptLayer[]): string {
   const top = layers[layers.length - 1];
   return [
-    `You are preparing code reviews of ${layers.length} pull requests of ${ref.owner}/${ref.repo} for the user, who will read your draft comments and decide which ones to post. They form a stack: each builds on the one below it, and its diff is what it changes on top of that one. Review each as a careful senior reviewer of this codebase.`,
+    `You are preparing code reviews of ${layers.length} pull requests of ${repoName(ref)} for the user, who will read your draft comments and decide which ones to post. They form a stack: each builds on the one below it, and its diff is what it changes on top of that one. Review each as a careful senior reviewer of this codebase.`,
     "",
     "The pull requests, bottom first:",
     ...layers.flatMap((layer, index) => [
@@ -761,10 +763,9 @@ export type Found = { workspaceId: string; run: Run; metadata: Record<string, un
  * while a start is still checking out does not start a second agent.
  */
 const queues = new Map<string, Promise<unknown>>();
-const queueKey = (ref: PrRef) => `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
 
 function oneAtATime<T>(ref: PrRef, work: () => Promise<T>): Promise<T> {
-  const key = queueKey(ref);
+  const key = prKey(ref);
   const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
   const settled = next.catch(() => undefined);
   queues.set(key, settled);
@@ -781,7 +782,7 @@ function oneAtATime<T>(ref: PrRef, work: () => Promise<T>): Promise<T> {
  * waits for work queued before it, so two of these cannot wait for each other.
  */
 function allAtATime<T>(refs: PrRef[], work: () => Promise<T>): Promise<T> {
-  const keys = [...new Set(refs.map(queueKey))];
+  const keys = [...new Set(refs.map(prKey))];
   const next = Promise.all(keys.map((key) => (queues.get(key) ?? Promise.resolve()).catch(() => undefined))).then(work);
   const settled = next.catch(() => undefined);
   for (const key of keys) queues.set(key, settled);
@@ -828,7 +829,7 @@ async function findRun(paseo: Paseo, ref: PrRef, projectId: string): Promise<Fou
     const found = foundIn(workspace);
     if (!found) continue;
     const { run } = found;
-    if (run.owner.toLowerCase() !== ref.owner.toLowerCase() || run.repo.toLowerCase() !== ref.repo.toLowerCase() || !membersOf(run).includes(ref.number)) continue;
+    if (repoKey(run) !== repoKey(ref) || !membersOf(run).includes(ref.number)) continue;
     if (!newest || run.startedAt > newest.run.startedAt) newest = found;
   }
   return newest;
@@ -839,9 +840,22 @@ export async function prereviewRuns(paseo: Paseo): Promise<Found[]> {
   return (await listWorkspaces(paseo, null)).map(foundIn).filter((found): found is Found => found !== null);
 }
 
-/** The pull requests a run covers, as references: a stack's bottom first. */
-export const runRefs = ({ run }: Found): PrRef[] =>
-  [...new Set([...(run.stack?.layers.map((layer) => layer.number) ?? []), run.number])].map((number) => ({ owner: run.owner, repo: run.repo, number }));
+/** The pull requests a run covers, each at the head commit pinned for it: a stack's bottom first. */
+export const runRefs = ({ run }: Found): PrIdentity[] =>
+  [...new Set([...(run.stack?.layers.map((layer) => layer.number) ?? []), run.number])].map((number) => ({
+    host: run.host,
+    owner: run.owner,
+    repo: run.repo,
+    number,
+    headSha: pinnedHead(run, number),
+  }));
+
+/**
+ * The clone whose project has the runs of a pull request. A repository that has moved to another
+ * host has no clone for the pull requests it left behind, and nothing starts on them any more; the
+ * runs they had are in the project of the clone that moved along, to be read and cleaned up there.
+ */
+const cloneWithRuns = async (paseo: Paseo, ref: PrRef): Promise<Clone | null> => (await findClone(paseo, ref)) ?? (await movedClone(paseo, ref));
 
 /**
  * Whether the run's agent is working, and when the run was last used: the newest of its start, the
@@ -867,10 +881,10 @@ export async function runUse(paseo: Paseo, found: Found): Promise<{ busy: boolea
 
 export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<PrereviewStatus> {
   const history = await readReviews(ref);
-  const clone = await findClone(paseo, ref.owner, ref.repo);
-  if (!clone) return { cloned: false, run: null, history };
-  const found = await findRun(paseo, ref, clone.projectId);
-  if (!found) return { cloned: true, run: null, history };
+  const cloned = (await findClone(paseo, ref)) !== null;
+  const clone = await cloneWithRuns(paseo, ref);
+  const found = clone ? await findRun(paseo, ref, clone.projectId) : null;
+  if (!found) return { cloned, run: null, history };
   let agentStatus: string | null = null;
   try {
     const agent = paseo.agents.ref(found.run.agentId);
@@ -886,7 +900,7 @@ export async function prereviewStatus(paseo: Paseo, ref: PrRef): Promise<Prerevi
   const resultOf = (number: number | null) => prereviewResultSchema.safeParse(found.metadata[number === null ? PRE_REVIEW.result : stackResultKey(number)]);
   const result = resultOf(stack ? ref.number : null);
   return {
-    cloned: true,
+    cloned,
     run: {
       workspaceId: found.workspaceId,
       kind: found.run.kind,
@@ -978,7 +992,7 @@ type Checked = { clone: Clone; detail: PrDetail };
  * A null head commit takes the one GitHub has now, for the layers of a stack the user is not on.
  */
 async function preflight(paseo: Paseo, ref: PrRef, headSha: string | null): Promise<Checked> {
-  const clone = await findClone(paseo, ref.owner, ref.repo);
+  const clone = await findClone(paseo, ref);
   if (!clone) throw new Error("このリポジトリは、Paseo のプロジェクトとして手元に clone されていません。");
   const detail = await prDetail(ref, true);
   if (headSha !== null && detail.headSha !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
@@ -1030,7 +1044,7 @@ async function start(
   const body = await prOverview(ref).then((overview) => overview.body, () => "");
   const branchesBefore = await localBranches(clone.path);
   const agentId = randomUUID();
-  const identity: PrIdentity = { owner: ref.owner, repo: ref.repo, number: ref.number, headSha };
+  const identity: PrIdentity = { host: ref.host, owner: ref.owner, repo: ref.repo, number: ref.number, headSha };
   // The layers of a stack go wherever its top one is pinned, on the workspace and on the agent, so
   // the tools know them even when the workspace cannot be read.
   const pinned = options.stack ? { ...identity, stack: { layers: options.stack.layers } } : identity;
@@ -1122,7 +1136,7 @@ export function startStackPrereview(
   numbers: number[],
   effort: string | null = null,
 ): Promise<{ workspaceId: string; agentId: string; numbers: number[] }> {
-  const layers = [...new Set([ref.number, ...numbers])].map((number) => ({ owner: ref.owner, repo: ref.repo, number }));
+  const layers = [...new Set([ref.number, ...numbers])].map((number) => ({ ...ref, number }));
   return allAtATime(layers, () => startStack(paseo, ref, headSha, provider, numbers, effort));
 }
 
@@ -1147,7 +1161,7 @@ async function startStack(
   // sees; the others are pinned at the commit GitHub has for them now.
   const checked: (Checked & { ref: PrRef })[] = [];
   for (const number of picked) {
-    const layerRef = { owner: ref.owner, repo: ref.repo, number };
+    const layerRef = { ...ref, number };
     checked.push({ ref: layerRef, ...(await preflight(paseo, layerRef, number === ref.number ? headSha : null)) });
   }
   const { clone } = checked[0];
@@ -1211,7 +1225,7 @@ export async function archivePrereview(paseo: Paseo, ref: PrRef): Promise<void> 
     if (now.some((member) => !members.some((held) => held.number === member.number))) {
       throw new Error("事前レビューが入れ替わりました。読み込み直してから、もう一度押してください。");
     }
-    const clone = await findClone(paseo, ref.owner, ref.repo);
+    const clone = await cloneWithRuns(paseo, ref);
     const found = clone ? await findRun(paseo, ref, clone.projectId) : null;
     if (!clone || !found) return;
     // Read before the agent stops, while it can still be read.
@@ -1230,10 +1244,10 @@ export type Due = { reason: CleanupReason; lastUsedAt: string };
  * What `due` gave when the run went; null when it stays.
  */
 export async function archiveRun(paseo: Paseo, found: Found, due: (current: Found) => Promise<Due | null>): Promise<Due | null> {
-  const { owner, repo, number } = found.run;
+  const ref = refOf(found.run);
   return allAtATime(runRefs(found), async () => {
-    const clone = await findClone(paseo, owner, repo);
-    const current = clone ? await findRun(paseo, { owner, repo, number }, clone.projectId) : null;
+    const clone = await cloneWithRuns(paseo, ref);
+    const current = clone ? await findRun(paseo, ref, clone.projectId) : null;
     if (!clone || !current || current.workspaceId !== found.workspaceId) return null;
     const decided = await due(current);
     if (!decided) return null;
@@ -1247,22 +1261,22 @@ export async function archiveRun(paseo: Paseo, found: Found, due: (current: Foun
 async function noteCleanup(found: Found, reason: CleanupReason, lastUsedAt: string): Promise<void> {
   const at = new Date();
   const idleDays = Math.round(((at.getTime() - Date.parse(lastUsedAt)) / (24 * 60 * 60 * 1000)) * 10) / 10;
-  const { owner, repo, startedAt } = found.run;
+  const { host, owner, repo, startedAt } = found.run;
   const numbers = runRefs(found).map((ref) => ref.number);
-  await recordCleanup({ at: at.toISOString(), reason, owner, repo, numbers, startedAt, lastUsedAt, idleDays, idleLimitDays: PREREVIEW_IDLE_DAYS }).catch(
+  await recordCleanup({ at: at.toISOString(), reason, host, owner, repo, numbers, startedAt, lastUsedAt, idleDays, idleLimitDays: PREREVIEW_IDLE_DAYS }).catch(
     (error: unknown) => console.error("[pr-review] Could not record a cleanup", error),
   );
 }
 
 /** The pull request, and the other layers of the stack pre-review it is in, if any. */
 async function runMembers(paseo: Paseo, ref: PrRef): Promise<PrRef[]> {
-  const clone = await findClone(paseo, ref.owner, ref.repo);
+  const clone = await cloneWithRuns(paseo, ref);
   const found = clone ? await findRun(paseo, ref, clone.projectId) : null;
-  return [...new Set([ref.number, ...(found ? membersOf(found.run) : [])])].map((number) => ({ owner: ref.owner, repo: ref.repo, number }));
+  return [...new Set([ref.number, ...(found ? membersOf(found.run) : [])])].map((number) => ({ ...ref, number }));
 }
 
 async function archive(paseo: Paseo, ref: PrRef): Promise<void> {
-  const clone = await findClone(paseo, ref.owner, ref.repo);
+  const clone = await findClone(paseo, ref);
   if (!clone) return;
   const found = await findRun(paseo, ref, clone.projectId);
   if (!found) return;
@@ -1300,7 +1314,7 @@ export function askPrereview(
   effort: string | null = null,
 ): Promise<{ agentId: string; started: boolean }> {
   return oneAtATime(ref, async () => {
-    const clone = await findClone(paseo, ref.owner, ref.repo);
+    const clone = await cloneWithRuns(paseo, ref);
     if (!clone) throw new Error("このリポジトリは、Paseo のプロジェクトとして手元に clone されていません。");
     const found = await findRun(paseo, ref, clone.projectId);
     if (found) {
@@ -1405,7 +1419,7 @@ async function goOn(
   if (!(await exists(join(directory, SETTINGS_FILE)))) await lockDown(directory);
 
   const workspace = paseo.workspaces.ref(found.workspaceId);
-  const identity: PrIdentity = { owner: ref.owner, repo: ref.repo, number: ref.number, headSha };
+  const identity: PrIdentity = { host: ref.host, owner: ref.owner, repo: ref.repo, number: ref.number, headSha };
   try {
     await workspace.setMetadata({ [PRE_REVIEW.pr]: { ...run, headSha, kind: "review" } });
     await agent.setMetadata({ [PRE_REVIEW.pr]: identity }).catch(() => undefined);

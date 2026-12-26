@@ -48,8 +48,9 @@ function useCountedPreview(): void {
 }
 
 /**
- * The repository (`owner/name`) a `#123` in a text refers to, which makes it a link to that issue
- * or pull request: on a pull request's screen, the pull request's own. Elsewhere `#123` stays text.
+ * The repository a `#123` in a text refers to, by its name (`repoName` in shared/hosts.ts), which
+ * makes it a link to that issue or pull request: on a pull request's screen, the pull request's own.
+ * Elsewhere `#123` stays text.
  */
 export const ReferenceRepo = createContext<string | null>(null);
 

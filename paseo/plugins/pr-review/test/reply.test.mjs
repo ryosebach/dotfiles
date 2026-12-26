@@ -6,21 +6,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OTHER_THREAD_MESSAGE, PENDING_REVIEW_EXISTS_MESSAGE, postComment, replyToThread } from "../server/review.ts";
 import { HEAD_MOVED_MESSAGE } from "../shared/contracts.ts";
-import { ghCalls, servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
+import { ENTERPRISE, ghCalls, nameOf, serveHosts, servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
 
 const HEAD = "1".repeat(40);
 let nextNumber = 300;
 
 /** A writable pull request at HEAD with one review thread, and what `extra` lays over it. */
-function serve(extra = {}) {
-  const ref = { owner: "example", repo: "app", number: nextNumber++ };
+function serve({ host = "github.com", number = nextNumber++, ...extra } = {}) {
+  const ref = { host, owner: "example", repo: "app", number };
   const thread = `PRRT_${ref.number}`;
   servePullRequest({
     ...ref,
     title: "Tune the numbers",
     body: "",
     author: "dev",
-    url: `https://github.com/example/app/pull/${ref.number}`,
+    url: `https://${host}/example/app/pull/${number}`,
     baseRef: "main",
     headRef: "numbers",
     headSha: HEAD,
@@ -34,9 +34,8 @@ function serve(extra = {}) {
 
 /** The writes the fake answered about `ref`, as [kind, variables]. */
 function writesOf(ref) {
-  const key = `${ref.owner}/${ref.repo}#${ref.number}`;
   return ghCalls()
-    .filter((call) => call.pr === key && call.variables)
+    .filter((call) => call.pr === nameOf(ref) && call.variables)
     .map((call) => [call.kind, call.variables]);
 }
 
@@ -126,4 +125,15 @@ test("a comment on a pull request not served as writable fails, as before", asyn
   await assert.rejects(postComment(ref, "対応します"));
   assert.deepEqual(writesOf(ref), []);
   assert.equal(unexpectedGhCalls().length, before + 1);
+});
+
+test("on an enterprise's host, replies and comments go there, and none to github.com's pull request of the same number", async (t) => {
+  serveHosts({ "github.com": null, [ENTERPRISE]: null });
+  t.after(() => serveHosts({ "github.com": null }));
+  const { ref: other } = serve();
+  const { ref, thread } = serve({ host: ENTERPRISE, number: other.number });
+  assert.deepEqual(await replyToThread(ref, HEAD, thread, "直しました", "now"), { pending: false });
+  assert.deepEqual(await postComment(ref, "対応します"), { url: `https://${ENTERPRISE}/example/app/pull/${ref.number}#issuecomment-1` });
+  assert.deepEqual(writesOf(ref).map(([kind]) => kind), ["reply", "comment"]);
+  assert.deepEqual(writesOf(other), []);
 });

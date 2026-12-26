@@ -29,6 +29,25 @@ test("an image from another site gets GitHub's proxy, matched by its original ad
   assert.deepEqual(imageSourcesOf(markdown, html), { [original]: PROXY });
 });
 
+// As an enterprise's host (acme.ghe.com, made up) gives them: both under its own name.
+const SIGNED_THERE = `https://objects-origin.acme.ghe.com/github-production-user-asset-1a2b3c/${ID}?X-Amz-Expires=300&X-Amz-Signature=0123`;
+const PROXY_THERE = "https://camo.acme.ghe.com/0123abcd/68747470733a2f2f696d672e736869656c64732e696f";
+
+test("the images of a text on an enterprise's host get their addresses there", () => {
+  const original = "https://img.shields.io/badge/review-ok-blue.svg";
+  const markdown = [
+    `![shot](https://acme.ghe.com/user-attachments/assets/${ID})`,
+    `<img alt="again" src="https://acme.ghe.com/example/app/assets/42/${ID}">`,
+    `![ok](${original})`,
+  ].join("\n");
+  const html = `<img src="${SIGNED_THERE.replace("&", "&amp;")}" alt="shot"><img src="${PROXY_THERE}" alt="ok" data-canonical-src="${original}">`;
+  assert.deepEqual(imageSourcesOf(markdown, html), {
+    [`https://acme.ghe.com/user-attachments/assets/${ID}`]: SIGNED_THERE,
+    [`https://acme.ghe.com/example/app/assets/42/${ID}`]: SIGNED_THERE,
+    [original]: PROXY_THERE,
+  });
+});
+
 test("only GitHub's addresses are taken, and only for images the text has", () => {
   const markdown = [
     "![elsewhere](https://example.com/picture.png)",
@@ -57,7 +76,8 @@ function fakeHosts(answers) {
   const fetchImage = async (url, init) => {
     asked.push({ url, init });
     const answer = answers[url] ?? { status: 404 };
-    return new Response(answer.body ?? null, { status: answer.status ?? 200, headers: { "content-type": answer.type ?? "image/png" } });
+    const headers = { "content-type": answer.type ?? "image/png", ...(answer.location ? { location: answer.location } : {}) };
+    return new Response(answer.body ?? null, { status: answer.status ?? 200, headers });
   };
   return { asked, fetchImage };
 }
@@ -67,6 +87,8 @@ test("only GitHub's image hosts are read, and an upload is kept by its id, past 
   assert.equal(imageKeyOf(SIGNED), `upload:${ID}`);
   assert.equal(imageKeyOf(SIGNED_AGAIN), `upload:${ID}`);
   assert.equal(imageKeyOf(PROXY), `proxy:${PROXY}`);
+  assert.equal(imageKeyOf(SIGNED_THERE), `upload:${ID}`);
+  assert.equal(imageKeyOf(PROXY_THERE), `proxy:${PROXY_THERE}`);
   for (const href of [
     "https://example.com/picture.png",
     "http://private-user-images.githubusercontent.com/42/x.png",
@@ -74,6 +96,13 @@ test("only GitHub's image hosts are read, and an upload is kept by its id, past 
     "https://user:pass@camo.githubusercontent.com/x",
     "https://camo.githubusercontent.com.example.com/x",
     "https://github.com/user-attachments/assets/" + ID,
+    "https://acme.ghe.com/user-attachments/assets/" + ID,
+    "https://objects-origin.acme.ghe.com.example.com/" + ID,
+    "https://objects-origin.example.com/" + ID,
+    "https://objects-origin.ghe.com/" + ID,
+    "https://camo.ghe.com/x",
+    "https://camo.acme.ghe.com:8443/x",
+    "https://camo.example.com/x.acme.ghe.com/",
     "not a url",
   ]) {
     assert.equal(imageKeyOf(href), null, href);
@@ -85,9 +114,56 @@ test("only GitHub's image hosts are read, and an upload is kept by its id, past 
   // The signature has run out: the same upload under a new one is not read again.
   assert.deepEqual(await imageBytes(SIGNED_AGAIN, hosts.fetchImage), PNG);
   assert.equal(hosts.asked.length, 1);
-  assert.equal(hosts.asked[0].init.redirect, "error", "a redirect is refused");
+  assert.equal(hosts.asked[0].init.redirect, "manual", "a redirect is not followed unseen");
   assert.equal(hosts.asked[0].init.credentials, "omit");
   assert.equal(JSON.stringify(hosts.asked[0].init.headers).includes("authorization"), false, "no token goes with it");
+});
+
+// An enterprise's host answers an upload with a redirect to GitHub's storage (acmestorage01, made up).
+const STORED = `https://acmestorage01.blob.core.windows.net/user-assets/42%2F2400001-${ID}.png?sp=r&sig=0123`;
+
+test("an upload on an enterprise's host is read from the storage its address leads to", async () => {
+  forgetImages();
+  const hosts = fakeHosts({ [SIGNED_THERE]: { status: 307, location: STORED }, [STORED]: { body: PNG } });
+  assert.deepEqual(await imageBytes(SIGNED_THERE, hosts.fetchImage), PNG);
+  assert.deepEqual(
+    hosts.asked.map(({ url, init }) => [url, init.redirect, init.credentials]),
+    [[SIGNED_THERE, "manual", "omit"], [STORED, "error", "omit"]],
+  );
+  assert.equal(JSON.stringify(hosts.asked.map(({ init }) => init.headers)).includes("authorization"), false, "no token goes with either");
+  // Kept by the upload's id, past both signatures.
+  assert.deepEqual(await imageBytes(SIGNED_THERE.replace("Signature=0123", "Signature=4567"), hosts.fetchImage), PNG);
+  assert.equal(hosts.asked.length, 2);
+});
+
+test("no other redirect is followed", async () => {
+  forgetImages();
+  for (const [from, location] of [
+    [SIGNED_THERE, STORED.replace(ID, OTHER)],
+    [SIGNED_THERE, `https://acmestorage01.blob.core.windows.net/user-assets/other.png?id=${ID}`],
+    [SIGNED_THERE, `https://example.com/${ID}.png`],
+    [SIGNED_THERE, STORED.replace(".windows.net/", ".windows.net.example.com/")],
+    [SIGNED_THERE, STORED.replace("https:", "http:")],
+    [SIGNED_THERE, STORED.replace(".net/", ".net:8443/")],
+    [SIGNED_THERE, STORED.replace("https://", "https://user:pass@")],
+    [SIGNED_THERE, `/user-assets/${ID}.png`],
+    [SIGNED_THERE, null],
+    // Only an enterprise's uploads are kept there: github.com and the proxy answer with the image.
+    [SIGNED, STORED],
+    [PROXY_THERE, STORED],
+  ]) {
+    const hosts = fakeHosts({ [from]: { status: 302, location }, ...(location ? { [location]: { body: PNG } } : {}) });
+    await assert.rejects(imageBytes(from, hosts.fetchImage), /転送先が、GitHub の保管場所ではありません/, `${from} to ${location}`);
+    assert.deepEqual(hosts.asked.map(({ url }) => url), [from], `${location} is not read`);
+  }
+});
+
+test("a read that fails says what went wrong", async () => {
+  forgetImages();
+  const failing = async () => {
+    throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+  };
+  await assert.rejects(imageBytes(PROXY, failing), /^Error: 画像を読めませんでした（unexpected redirect）。$/);
 });
 
 test("what is not an image, an expired signature, and too large an image are refused and not kept", async () => {

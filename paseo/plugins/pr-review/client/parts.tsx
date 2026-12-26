@@ -30,8 +30,8 @@ export function Badge({ theme, spec }: { theme: Theme; spec: BadgeSpec }) {
   );
 }
 
-/** Where GitHub keeps avatars: the screen loads an avatar from there alone. */
-const AVATAR_HOST = /^https:\/\/avatars\.githubusercontent\.com\//;
+/** Where GitHub keeps avatars, an enterprise's on its own host: the screen loads an avatar from there alone. */
+const AVATARS = /^https:\/\/(?:avatars\.githubusercontent\.com|[a-z0-9-]+\.ghe\.com\/avatars)\//;
 
 /** A color of a name's own, the same each time, dark enough to carry white letters. */
 function nameColor(name: string): string {
@@ -41,14 +41,14 @@ function nameColor(name: string): string {
 }
 
 /**
- * A user's avatar, as GitHub shows one beside each comment, loaded from GitHub's avatar host alone.
+ * A user's avatar, as GitHub shows one beside each comment, loaded from where GitHub keeps them alone.
  * Without one, or when it does not load, the first letter of the name in a circle of the name's
  * own color.
  */
 export function Avatar({ theme, login, url, size = 20 }: { theme: Theme; login: string | null; url?: string | null; size?: number }) {
   const [failed, setFailed] = useState(false);
   const round = { width: size, height: size, borderRadius: size / 2 };
-  if (url && AVATAR_HOST.test(url) && !failed) {
+  if (url && AVATARS.test(url) && !failed) {
     return (
       <Image
         source={{ uri: url }}

@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { ReviewRequest } from "../shared/auto";
 import type { LinkPreview, PrDetail, PrFile, PrList, PrRef, PrSummary } from "../shared/contracts";
-import { gh, graphql, restList } from "./gh";
+import { GITHUB_HOST, prName } from "../shared/hosts";
+import { movedClone } from "./clones";
+import { askEveryHost, gh, graphql, restList, type Unreachable } from "./gh";
+
+type Paseo = PluginHandlerContext["paseo"];
 
 const PR_FRAGMENT = `
 fragment Pr on PullRequest {
@@ -37,7 +42,7 @@ query($requests: String!) {
   requests: search(query: $requests, type: ISSUE, first: 100) {
     nodes {
       ... on PullRequest {
-        number isDraft isCrossRepository headRefOid
+        number createdAt isDraft isCrossRepository headRefOid
         author { __typename }
         repository { name owner { login } }
       }
@@ -69,7 +74,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
 /** GitHub lists at most 3000 files of a pull request, 100 per page. */
 const MAX_FILE_PAGES = 30;
 const MAX_FILES = 3000;
-/** Clients poll the list; one GitHub search a minute is enough for all of them. */
+/** Clients poll the list; one search a minute on each host is enough for all of them. */
 const LIST_TTL_MS = 60_000;
 /** File lists, with their diffs, are kept for the pull requests opened most recently. */
 const MAX_CACHED_PRS = 20;
@@ -119,10 +124,11 @@ type RestFile = {
   patch?: string;
 };
 
-function toSummary(raw: RawPr | null): PrSummary | null {
+function toSummary(host: string, raw: RawPr | null): PrSummary | null {
   // Search results can hold issues as well; they come back as empty objects without a number.
   if (!raw || typeof raw.number !== "number" || !raw.repository?.name || !raw.repository.owner?.login) return null;
   return {
+    host,
     owner: raw.repository.owner.login,
     repo: raw.repository.name,
     number: raw.number,
@@ -138,13 +144,9 @@ function toSummary(raw: RawPr | null): PrSummary | null {
     changedFiles: raw.changedFiles ?? 0,
     stack:
       raw.stack?.id && typeof raw.stack.number === "number" && typeof raw.stackEntry?.position === "number"
-        ? { id: raw.stack.id, number: raw.stack.number, size: raw.stack.size ?? 0, position: raw.stackEntry.position }
+        ? { id: `${host}/${raw.stack.id}`, number: raw.stack.number, size: raw.stack.size ?? 0, position: raw.stackEntry.position }
         : null,
   };
-}
-
-function summaries(result: { nodes?: (RawPr | null)[] } | null | undefined): PrSummary[] {
-  return (result?.nodes ?? []).map(toSummary).filter((pr): pr is PrSummary => pr !== null);
 }
 
 let listCache: { at: number; value: PrList } | null = null;
@@ -155,30 +157,53 @@ export function forgetList(): void {
   listCache = null;
 }
 
-export function listPrs(refresh: boolean): Promise<PrList> {
+/** The pull requests of every host `gh` is logged in to, in one list. */
+export function listPrs(paseo: Paseo, refresh: boolean): Promise<PrList> {
   if (!refresh && listCache && Date.now() - listCache.at < LIST_TTL_MS) return Promise.resolve(listCache.value);
   if (listInFlight) return listInFlight;
-  listInFlight = fetchList().finally(() => {
+  listInFlight = fetchList(paseo, refresh).finally(() => {
     listInFlight = null;
   });
   return listInFlight;
 }
 
-async function fetchList(): Promise<PrList> {
+const SECTIONS = ["reviewRequested", "reviewedByMe", "mine"] as const;
+type Sections = Pick<PrList, (typeof SECTIONS)[number]>;
+
+async function sectionsOf(host: string): Promise<Sections> {
   type Result = { nodes?: (RawPr | null)[] } | null;
-  const data = await graphql<{ requested: Result; reviewed: Result; mine: Result }>(LIST_QUERY, LIST_SEARCHES);
-  const value: PrList = {
-    reviewRequested: summaries(data.requested),
-    reviewedByMe: summaries(data.reviewed),
-    mine: summaries(data.mine),
-    fetchedAt: new Date().toISOString(),
-  };
+  const data = await graphql<{ requested: Result; reviewed: Result; mine: Result }>(host, LIST_QUERY, LIST_SEARCHES);
+  const summaries = (result: Result) => (result?.nodes ?? []).map((raw) => toSummary(host, raw)).filter((pr) => pr !== null);
+  return { reviewRequested: summaries(data.requested), reviewedByMe: summaries(data.reviewed), mine: summaries(data.mine) };
+}
+
+/**
+ * Whether the pull request was left behind on github.com by a repository that has moved to an
+ * enterprise's host, which brought a copy of it along. A pull request on an enterprise's host is
+ * never taken for one: the user may not have pointed the clone at the new host yet.
+ */
+async function leftBehind(paseo: Paseo, pr: PrSummary): Promise<boolean> {
+  return pr.host === GITHUB_HOST && (await movedClone(paseo, pr).catch(() => null)) !== null;
+}
+
+async function fetchList(paseo: Paseo, refresh: boolean): Promise<PrList> {
+  const { answers, unreachable } = await askEveryHost(sectionsOf, refresh);
+  const value: PrList = { reviewRequested: [], reviewedByMe: [], mine: [], unreachable, movedAway: 0, fetchedAt: new Date().toISOString() };
+  for (const section of SECTIONS) {
+    for (const pr of answers.flatMap((answer) => answer[section])) {
+      if (await leftBehind(paseo, pr)) value.movedAway += 1;
+      else value[section].push(pr);
+    }
+    // Each host gave its own by the time of the last update; together they go by it again.
+    value[section].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
   listCache = { at: Date.now(), value };
   return value;
 }
 
 type RawRequest = {
   number?: number;
+  createdAt?: string;
   isDraft?: boolean;
   isCrossRepository?: boolean;
   headRefOid?: string;
@@ -186,17 +211,18 @@ type RawRequest = {
   repository?: { name?: string; owner?: { login?: string } };
 };
 
-/** The open pull requests that ask the user for a first review, the oldest first. */
-export async function reviewRequests(): Promise<ReviewRequest[]> {
-  const data = await graphql<{ requests: { nodes?: (RawRequest | null)[] } | null }>(REQUESTS_QUERY, { requests: REQUESTS_SEARCH });
+async function requestsOn(host: string): Promise<ReviewRequest[]> {
+  const data = await graphql<{ requests: { nodes?: (RawRequest | null)[] } | null }>(host, REQUESTS_QUERY, { requests: REQUESTS_SEARCH });
   return (data.requests?.nodes ?? []).flatMap((raw) => {
     if (!raw || typeof raw.number !== "number" || !raw.headRefOid || !raw.repository?.name || !raw.repository.owner?.login) return [];
     return [
       {
+        host,
         owner: raw.repository.owner.login,
         repo: raw.repository.name,
         number: raw.number,
         headSha: raw.headRefOid,
+        createdAt: raw.createdAt ?? "",
         isDraft: raw.isDraft === true,
         fromBot: raw.author?.__typename === "Bot",
         fromFork: raw.isCrossRepository === true,
@@ -205,17 +231,19 @@ export async function reviewRequests(): Promise<ReviewRequest[]> {
   });
 }
 
-const filesCache = new Map<string, { headSha: string; files: RestFile[] }>();
-
-function cacheKey(ref: PrRef): string {
-  return `${ref.owner}/${ref.repo}#${ref.number}`;
+/** The open pull requests of every host that ask the user for a first review, the oldest first. */
+export async function reviewRequests(): Promise<{ requests: ReviewRequest[]; unreachable: Unreachable }> {
+  const { answers, unreachable } = await askEveryHost(requestsOn);
+  return { requests: answers.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt)), unreachable };
 }
 
+const filesCache = new Map<string, { headSha: string; files: RestFile[] }>();
+
 async function restFiles(ref: PrRef, headSha: string, refresh: boolean): Promise<RestFile[]> {
-  const key = cacheKey(ref);
+  const key = prName(ref);
   const cached = filesCache.get(key);
   if (!refresh && cached?.headSha === headSha) return cached.files;
-  const files = await restList<RestFile>(`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/files?per_page=100`);
+  const files = await restList<RestFile>(ref.host, `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/files?per_page=100`);
   filesCache.delete(key);
   filesCache.set(key, { headSha, files });
   while (filesCache.size > MAX_CACHED_PRS) {
@@ -232,9 +260,9 @@ export async function prDetail(ref: PrRef, refresh: boolean): Promise<PrDetail> 
   let pr: NonNullable<NonNullable<RawDetail["repository"]>["pullRequest"]> | null = null;
   let after: string | undefined;
   for (let page = 0; page < MAX_FILE_PAGES; page++) {
-    const data = await graphql<RawDetail>(DETAIL_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number, after });
+    const data = await graphql<RawDetail>(ref.host, DETAIL_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number, after });
     const current = data.repository?.pullRequest;
-    if (!current) throw new Error(`${cacheKey(ref)} が見つかりません。`);
+    if (!current) throw new Error(`${prName(ref)} が見つかりません。`);
     pr ??= current;
     for (const node of current.files?.nodes ?? []) {
       if (node) viewed.set(node.path, node.viewerViewedState);
@@ -242,7 +270,7 @@ export async function prDetail(ref: PrRef, refresh: boolean): Promise<PrDetail> 
     if (!current.files?.pageInfo.hasNextPage || !current.files.pageInfo.endCursor) break;
     after = current.files.pageInfo.endCursor;
   }
-  if (!pr) throw new Error(`${cacheKey(ref)} が見つかりません。`);
+  if (!pr) throw new Error(`${prName(ref)} が見つかりません。`);
 
   const rest = await restFiles(ref, pr.headRefOid, refresh);
   const files: PrFile[] = rest.map((file) => ({
@@ -277,7 +305,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
 
 /** The head commit the pull request has on GitHub now. Unlike the cached diffs, always asked fresh. */
 export async function prHead(ref: PrRef): Promise<string | null> {
-  const data = await graphql<{ repository: { pullRequest: { headRefOid: string } | null } | null }>(HEAD_QUERY, {
+  const data = await graphql<{ repository: { pullRequest: { headRefOid: string } | null } | null }>(ref.host, HEAD_QUERY, {
     owner: ref.owner,
     repo: ref.repo,
     number: ref.number,
@@ -294,7 +322,7 @@ export type PrState = "OPEN" | "MERGED" | "CLOSED";
 
 /** Whether the pull request is open, merged or closed on GitHub now; null when GitHub says none of them. */
 export async function prState(ref: PrRef): Promise<PrState | null> {
-  const data = await graphql<{ repository: { pullRequest: { state: string } | null } | null }>(STATE_QUERY, {
+  const data = await graphql<{ repository: { pullRequest: { state: string } | null } | null }>(ref.host, STATE_QUERY, {
     owner: ref.owner,
     repo: ref.repo,
     number: ref.number,
@@ -308,18 +336,18 @@ export async function prState(ref: PrRef): Promise<PrState | null> {
  * commit, and the client should load the detail again.
  */
 export async function filePatch(ref: PrRef, headSha: string, path: string): Promise<{ patch: string | null; stale: boolean }> {
-  let cached = filesCache.get(cacheKey(ref));
+  let cached = filesCache.get(prName(ref));
   if (!cached || cached.headSha !== headSha) {
     // The cache was dropped (a plugin reload, or many pull requests opened since) or is older.
     // Fill it again only while the pull request still has the head the client is showing.
-    const data = await graphql<{ repository: { pullRequest: { headRefOid: string } | null } | null }>(HEAD_QUERY, {
+    const data = await graphql<{ repository: { pullRequest: { headRefOid: string } | null } | null }>(ref.host, HEAD_QUERY, {
       owner: ref.owner,
       repo: ref.repo,
       number: ref.number,
     });
     if (data.repository?.pullRequest?.headRefOid !== headSha) return { patch: null, stale: true };
     await restFiles(ref, headSha, false);
-    cached = filesCache.get(cacheKey(ref));
+    cached = filesCache.get(prName(ref));
     if (!cached) return { patch: null, stale: true };
   }
   const file = cached.files.find((candidate) => candidate.filename === path);
@@ -333,13 +361,13 @@ const textCache = new Map<string, { text: string | null; tooLarge: boolean }>();
 
 /** The content of a file at a commit, read through the contents API as raw text. */
 export async function fileText(ref: PrRef, headSha: string, path: string): Promise<{ text: string | null; tooLarge: boolean }> {
-  const key = `${cacheKey(ref)}@${headSha}:${path}`;
+  const key = `${prName(ref)}@${headSha}:${path}`;
   const cached = textCache.get(key);
   if (cached) return cached;
   const encoded = path.split("/").map(encodeURIComponent).join("/");
   let raw: string | null;
   try {
-    raw = await gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${ref.owner}/${ref.repo}/contents/${encoded}?ref=${headSha}`]);
+    raw = await gh(ref.host, ["-H", "Accept: application/vnd.github.raw", `repos/${ref.owner}/${ref.repo}/contents/${encoded}?ref=${headSha}`]);
   } catch (error) {
     // The file does not exist at this commit.
     if (error instanceof Error && /HTTP 404/.test(error.message)) raw = null;
@@ -401,7 +429,7 @@ type RawPreview = {
 
 /** What a card shows of the pull request or issue a link points at, asked of GitHub each time. */
 export async function linkPreview(ref: PrRef): Promise<LinkPreview> {
-  const data = await graphql<{ repository: { issueOrPullRequest: RawPreview | null } | null }>(PREVIEW_QUERY, {
+  const data = await graphql<{ repository: { issueOrPullRequest: RawPreview | null } | null }>(ref.host, PREVIEW_QUERY, {
     owner: ref.owner,
     repo: ref.repo,
     number: ref.number,

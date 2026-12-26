@@ -178,7 +178,7 @@ export function PrereviewPanel({
   if (loading) return <Text style={muted}>AI の事前レビューを読み込み中</Text>;
   if (!status) return <Text style={muted}>{`AI の事前レビューの状態を取得できませんでした。${errorText(error)}`}</Text>;
   // Nothing to show and nothing to start: one quiet line.
-  if (!status.cloned && reviews.length === 0) {
+  if (!status.cloned && run === null && reviews.length === 0) {
     return <Text style={muted}>AI の事前レビューは、手元に clone してあるリポジトリの PR で使えます。</Text>;
   }
 
