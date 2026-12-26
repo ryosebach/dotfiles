@@ -67,6 +67,19 @@ test("a note links #123 to the workspace's repository, and owner/repo#123 to its
   ]);
 });
 
+test("references in the workspace of an enterprise's repository lead to its host, and other owners' to github.com", () => {
+  const repo = "acme.ghe.com/Org/app";
+  assert.deepEqual(noteParts("#31、Org/server#7、me/dotfiles#2", repo), [
+    { text: "#31", url: "https://acme.ghe.com/Org/app/issues/31" },
+    { text: "、" },
+    { text: "Org/server#7", url: "https://acme.ghe.com/Org/server/issues/7" },
+    { text: "、" },
+    { text: "me/dotfiles#2", url: "https://github.com/me/dotfiles/issues/2" },
+  ]);
+  const { cleaned } = assertSafe("#31 and Org/server#7", repo);
+  assert.equal(cleaned, "[#31](https://acme.ghe.com/Org/app/issues/31) and [Org/server#7](https://acme.ghe.com/Org/server/issues/7)");
+});
+
 test("a note leaves #123 as text without a repository, and when it is stuck to a word", () => {
   assert.deepEqual(noteParts("#31 and other/tool#7", null), [
     { text: "#31 and " },

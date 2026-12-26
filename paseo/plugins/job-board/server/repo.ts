@@ -7,7 +7,7 @@ const CACHE_MS = 5 * 60_000;
 /** The repository of each checkout read lately, by its folder. */
 const cache = new Map<string, { at: number; repo: Promise<string | null> }>();
 
-/** owner/name of the first GitHub remote of a checkout, origin first; null when it has none. */
+/** The repository of the first GitHub remote of a checkout, origin first; null when it has none. */
 async function repoOfCheckout(path: string): Promise<string | null> {
   try {
     const { stdout } = await execCommand("git", ["-C", path, "remote", "-v"], { timeout: 10_000 });
