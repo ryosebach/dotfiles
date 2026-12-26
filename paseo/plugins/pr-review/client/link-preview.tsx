@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { Pressable, Text, View } from "react-native";
 import { linkPreviewRpc, type LinkPreview, type PrRef } from "../shared/contracts";
 import { numberLinkOf } from "../shared/github-links";
+import { prKey, prParams, repoName } from "../shared/hosts";
 import { checksBadge, issueStateBadge, prStateBadge, reviewBadge, timeAgo, type BadgeSpec } from "./labels";
 import { Badge, errorText, openOnGitHub, type Theme } from "./parts";
 import { hideTooltips, pointerUi, rectOf, scrollerAbove, watchHover, watchLinks } from "./web";
@@ -125,7 +126,7 @@ export function PrLinkPreview({ theme, openScreen }: PluginChatFooterItemProps) 
           onHoverOut={card.hideSoon}
           onOpen={() => {
             card.close();
-            openScreen({ screenId: "pr", params: { owner: placed.ref.owner, repo: placed.ref.repo, number: String(placed.ref.number) } });
+            openScreen({ screenId: "pr", params: prParams(placed.ref) });
           }}
         />
       ) : null}
@@ -186,7 +187,7 @@ function PreviewCard({
   const { ref } = placed;
   const preview = useRpc(linkPreviewRpc);
   const query = useQuery({
-    queryKey: ["link-preview", ref.owner.toLowerCase(), ref.repo.toLowerCase(), ref.number],
+    queryKey: ["link-preview", prKey(ref)],
     queryFn: () => preview(ref),
     staleTime: 60_000,
     retry: false,
@@ -221,7 +222,7 @@ function PreviewCard({
         shadowOffset: { width: 0, height: 4 },
       }}
     >
-      <Text style={muted}>{`${ref.owner}/${ref.repo} #${ref.number}${shown ? ` · ${shown.kind}` : ""}`}</Text>
+      <Text style={muted}>{`${repoName(ref)} #${ref.number}${shown ? ` · ${shown.kind}` : ""}`}</Text>
       {item && shown ? (
         <>
           <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "600" }} numberOfLines={2}>

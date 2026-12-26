@@ -2,6 +2,7 @@ import { FlatList, Icon, Loading } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
+import { prName } from "../shared/hosts";
 import { JUMP_STEP_MS, afterJumpMove, jumpMove, startJump, type JumpLook } from "../shared/jump";
 import { commentTarget, parsePatch, type DiffRow, type HunkRow } from "./diff";
 import { EXPAND_STEP, expandGap, splitLines, withExpansions, type Expansion } from "./expand";
@@ -395,7 +396,7 @@ function patchMessage(
 function useExpansion(prRef: PrRef, pr: PrDetail, file: PrFile, rows: DiffRow[]) {
   const canExpand = file.hasPatch && file.status !== "added" && file.status !== "removed";
   // Kept outside the component, so a file scrolled far away in the all-files view keeps its lines.
-  const storeKey = `${prRef.owner}/${prRef.repo}#${prRef.number}@${pr.headSha}:${file.path}`;
+  const storeKey = `${prName(prRef)}@${pr.headSha}:${file.path}`;
   const [expansions, setExpansionsState] = useState<Map<number, Expansion>>(() => savedExpansions.get(storeKey) ?? new Map());
   const setExpansions = (update: (current: Map<number, Expansion>) => Map<number, Expansion>) =>
     setExpansionsState((current) => {

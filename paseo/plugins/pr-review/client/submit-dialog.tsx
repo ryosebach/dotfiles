@@ -3,6 +3,7 @@ import { Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import type { PrRef, ReviewEvent } from "../shared/contracts";
+import { repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { Button, FIELD_RESET, useFieldFocus, type Theme } from "./parts";
 import type { ReviewActions } from "./queries";
@@ -84,7 +85,7 @@ function SubmitBody({
   return (
     <>
       <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, lineHeight: 20 }}>
-        {`${prRef.owner}/${prRef.repo} #${prRef.number} に、送信前のコメント ${pending} 件をまとめて送ります。`}
+        {`${repoName(prRef)} #${prRef.number} に、送信前のコメント ${pending} 件をまとめて送ります。`}
         {"送信すると、PR を見られる人すべてに公開されます。"}
       </Text>
       <TextInput

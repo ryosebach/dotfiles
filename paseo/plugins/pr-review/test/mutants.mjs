@@ -39,7 +39,7 @@ const MUTANTS = [
   { name: "every layer's review goes under one key", file: PRE, from: "[target.stack ? stackResultKey(pr.number) : PRE_REVIEW.result]", to: "[PRE_REVIEW.result]" },
   { name: "the agent is not told its layers", file: PRE, from: "      metadata: { [PRE_REVIEW.pr]: pinned },", to: "      metadata: { [PRE_REVIEW.pr]: identity }," },
   { name: "the pane shows the top layer's head", file: PRE, from: "      headSha: pinnedHead(found.run, ref.number),", to: "      headSha: found.run.headSha," },
-  { name: "the start holds the queue of one pull request", file: PRE, from: "  const keys = [...new Set(refs.map(queueKey))];", to: "  const keys = [queueKey(refs[0])];" },
+  { name: "the start holds the queue of one pull request", file: PRE, from: "  const keys = [...new Set(refs.map(prKey))];", to: "  const keys = [prKey(refs[0])];" },
   { name: "archiving holds the queue of one pull request", file: PRE, from: "  return allAtATime(members, async () => {", to: "  return allAtATime([ref], async () => {" },
   { name: "the other layers' pre-reviews go unseen", file: PRE, from: "    if (await findRun(paseo, layerRef, clone.projectId)) {", to: "    if (false) {" },
   {

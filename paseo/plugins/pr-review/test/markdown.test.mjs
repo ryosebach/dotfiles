@@ -125,6 +125,13 @@ test("#123 and owner/repo#123 link to the issue or pull request, given the repos
   assert.deepEqual(markdownBlocks("Fixes #12", REPO), [{ kind: "markdown", text: `Fixes [#12](${issue(12)})` }]);
 });
 
+test("in a text on an enterprise's host, references lead to repositories of that host", () => {
+  assert.equal(
+    cleanMarkdown("Fixes #12 and other-org/lib.js#3, since 00e13f7b40.", `acme.ghe.com/${REPO}`),
+    "Fixes [#12](https://acme.ghe.com/acme/widgets/issues/12) and [other-org/lib.js#3](https://acme.ghe.com/other-org/lib.js/issues/3), since [00e13f7b40](https://acme.ghe.com/acme/widgets/commit/00e13f7b40).",
+  );
+});
+
 test("a # that is no reference, and one in code, a link or an address, stays as it is", () => {
   for (const text of [
     "`#7` and ``x #8``",

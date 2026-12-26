@@ -216,17 +216,19 @@ const isEventNode = (value: unknown): value is EventNode =>
 /**
  * Calls `onEnter` when the pointer comes onto `node`, and `onLeave` when it leaves it. Moving onto
  * what is inside it does not count as leaving. A Pressable is told the pointer left it as soon as it
- * moves onto a Pressable inside, such as a button in a card. Returns a cancel function. Does nothing
- * outside the web.
+ * moves onto a Pressable inside, such as a button in a card. Listens to mouse events, as `watchLinks`
+ * does: the pointer events of a move all come before its mouse events, so a pointer that jumps from
+ * a link into its card would come onto the card first and leave the link after, and the card would go.
+ * Returns a cancel function. Does nothing outside the web.
  */
 export function watchHover(node: unknown, onEnter: Listener, onLeave: Listener): () => void {
   if (!pointerUi || !isEventNode(node)) return () => {};
   const target = node;
-  target.addEventListener("pointerenter", onEnter);
-  target.addEventListener("pointerleave", onLeave);
+  target.addEventListener("mouseenter", onEnter);
+  target.addEventListener("mouseleave", onLeave);
   return () => {
-    target.removeEventListener("pointerenter", onEnter);
-    target.removeEventListener("pointerleave", onLeave);
+    target.removeEventListener("mouseenter", onEnter);
+    target.removeEventListener("mouseleave", onLeave);
   };
 }
 

@@ -4,17 +4,25 @@
  * the tests serve (github.mjs), and fails any other call. Every call is logged, so the tests can
  * check that none failed unseen: the plugin swallows some failures, such as a missing overview.
  *
+ * It is logged in to the hosts the tests give it (serveHosts in github.mjs), and a call sees only
+ * what is served on the host it names. A call that names none is not answered: `gh` would pick a
+ * host by itself.
+ *
  * Replies to review threads, resolving them, and comments on the conversation (server/review.ts)
  * are answered only for a pull request served with `writable: true`, so a write about any other pull
  * request, such as one a pre-review made, still fails. Each write is logged with its variables.
  *
- * The search for review requests (reviewRequests in server/github.ts) is answered from the pull
- * requests served as asking the user for one.
+ * The searches for the list and for review requests (listPrs and reviewRequests in server/github.ts)
+ * are answered from the pull requests served, by the qualifiers of each.
  */
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
+import { keyOf, nameOf, servedHosts, servedPulls } from "./github.mjs";
 
 const STATE = process.env.PR_REVIEW_TEST_GITHUB;
 const args = process.argv.slice(2);
+/** The host the call names, and what it asks of it. */
+const host = args[0] === "api" && args[1] === "--hostname" ? args[2] : null;
+const asked = args.slice(3);
 
 function log(entry) {
   appendFileSync(`${STATE}.calls`, `${JSON.stringify(entry)}\n`);
@@ -26,18 +34,16 @@ function unexpected(reason) {
   process.exit(1);
 }
 
-/** Every pull request served, by `owner/repo#number`. */
-function servedPulls() {
-  return STATE && existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
-}
+/** The pull requests served on the host of the call. */
+const pullsHere = Object.values(servedPulls()).filter((pr) => (pr.host ?? "github.com") === host);
 
 function pullRequest(owner, repo, number) {
-  const key = `${owner}/${repo}#${number}`.toLowerCase();
+  const key = keyOf({ host, owner, repo, number });
   return servedPulls()[key] ?? unexpected(`no pull request ${key} is served`);
 }
 
 function reply(kind, pr, data) {
-  log({ kind, pr: `${pr.owner}/${pr.repo}#${pr.number}` });
+  log({ kind, pr: nameOf(pr) });
   process.stdout.write(JSON.stringify(data));
 }
 
@@ -75,7 +81,7 @@ const QUERIES = [
 function stackOf(pr, query) {
   if (!pr.stack) return { stackEntry: null, stack: null };
   const sameRepo = (other) => `${other.owner}/${other.repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
-  const members = Object.values(servedPulls())
+  const members = pullsHere
     .filter((other) => sameRepo(other) && other.stack?.number === pr.stack.number)
     .sort((a, b) => a.stack.position - b.stack.position);
   // A count summed over the files, under its name, if the query selects it.
@@ -113,7 +119,7 @@ function writeContext(pr, thread) {
   const pending = pr.pendingReview ? [{ id: pr.pendingReview.id, viewerDidAuthor: true, comments: { totalCount: pr.pendingReview.comments ?? 0 } }] : [];
   const data = { repository: { pullRequest: { id: nodeIdOf(pr), headRefOid: pr.headSha, reviews: { nodes: pending } } } };
   if (thread === undefined) return { data };
-  const owner = Object.values(servedPulls()).find((other) => (other.threads ?? []).includes(thread));
+  const owner = pullsHere.find((other) => (other.threads ?? []).includes(thread));
   // As GitHub answers an id it cannot find: an error, and no node.
   if (!owner) return { data: { ...data, node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${thread}'` }] };
   return { data: { ...data, node: { pullRequest: { id: nodeIdOf(owner) } } } };
@@ -126,7 +132,7 @@ function writeContext(pr, thread) {
  */
 function threadState(pr, thread) {
   const data = { repository: { pullRequest: { id: nodeIdOf(pr) } } };
-  const owner = Object.values(servedPulls()).find((other) => (other.threads ?? []).includes(thread));
+  const owner = pullsHere.find((other) => (other.threads ?? []).includes(thread));
   if (!owner) return { data: { ...data, node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${thread}'` }] };
   const resolved = (owner.resolvedThreads ?? []).includes(thread);
   const may = owner.cannotResolve !== true;
@@ -152,18 +158,17 @@ const MUTATIONS = [
  */
 function write(query, values) {
   const kind = MUTATIONS.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this mutation");
-  const pulls = Object.values(servedPulls());
   const pr =
     kind === "start-review" || kind === "comment"
-      ? pulls.find((candidate) => nodeIdOf(candidate) === values.id)
+      ? pullsHere.find((candidate) => nodeIdOf(candidate) === values.id)
       : kind === "reply"
-        ? pulls.find((candidate) => (candidate.threads ?? []).includes(values.threadId))
+        ? pullsHere.find((candidate) => (candidate.threads ?? []).includes(values.threadId))
         : kind === "resolve" || kind === "unresolve"
-          ? pulls.find((candidate) => (candidate.threads ?? []).includes(values.thread))
-          : pulls.find((candidate) => candidate.pendingReview?.id === values.id || startedReviewIdOf(candidate) === values.id);
+          ? pullsHere.find((candidate) => (candidate.threads ?? []).includes(values.thread))
+          : pullsHere.find((candidate) => candidate.pendingReview?.id === values.id || startedReviewIdOf(candidate) === values.id);
   if (!pr?.writable) unexpected(`${kind} on a pull request that is not served as writable`);
   const { query: _query, ...logged } = values;
-  log({ kind, pr: `${pr.owner}/${pr.repo}#${pr.number}`, variables: logged });
+  log({ kind, pr: nameOf(pr), variables: logged });
   let data;
   if (kind === "start-review") data = { data: { addPullRequestReview: { pullRequestReview: { id: startedReviewIdOf(pr) } } } };
   else if (kind === "delete-review") data = { data: { deletePullRequestReview: { clientMutationId: null } } };
@@ -177,22 +182,46 @@ function write(query, values) {
   process.stdout.write(JSON.stringify(data));
 }
 
+/** The qualifiers of the searches, by what each says of a pull request served. A `-` before one turns it round. */
+const QUALIFIERS = {
+  "is:pr": (pr) => pr.kind !== "issue",
+  "is:open": (pr) => (pr.state ?? "OPEN") === "OPEN",
+  "archived:false": () => true,
+  "review-requested:@me": (pr) => Boolean(pr.requested),
+  "user-review-requested:@me": (pr) => pr.requested === "me",
+  "reviewed-by:@me": (pr) => pr.reviewedByMe === true,
+  "author:@me": (pr) => pr.mine === true,
+};
+const SORTS = {
+  "sort:created-asc": (a, b) => a.createdAt.localeCompare(b.createdAt),
+  "sort:updated-desc": (a, b) => updatedAtOf(b).localeCompare(updatedAtOf(a)),
+};
+const updatedAtOf = (pr) => pr.updatedAt ?? "2026-12-01T00:00:00Z";
+
 /**
- * The search for pull requests that ask the user for a review, reading the qualifiers that tell the
- * served ones apart as GitHub does. A pull request is served with `requested: "me"`, or "team" when
- * only a team of the user's is asked, and with `createdAt`; it may also have `reviewedByMe`,
- * `isDraft`, `fromBot` and `fromFork`.
+ * What a search finds among the pull requests served on the host, reading its qualifiers as GitHub
+ * does. One that asks the user for a review is served with `requested: "me"`, or "team" when only a
+ * team of the user's is asked, and with `createdAt`; `reviewedByMe` and `mine` are what they say.
  */
-function requests(search) {
-  const qualifiers = new Set(search.split(" "));
-  const asked = (pr) => (qualifiers.has("review-requested:@me") ? Boolean(pr.requested) : qualifiers.has("user-review-requested:@me") && pr.requested === "me");
-  const found = Object.values(servedPulls())
-    .filter((pr) => asked(pr) && !(qualifiers.has("is:open") && (pr.state ?? "OPEN") !== "OPEN") && !(qualifiers.has("-reviewed-by:@me") && pr.reviewedByMe))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  if (!qualifiers.has("sort:created-asc")) found.reverse();
-  log({ kind: "requests" });
-  const nodes = found.map((pr) => ({
+function search(text) {
+  const words = text.split(" ");
+  const sort = words.find((word) => word.startsWith("sort:"));
+  const tests = words
+    .filter((word) => word !== sort)
+    .map((word) => {
+      const holds = QUALIFIERS[word.replace(/^-/, "")] ?? unexpected(`unknown qualifier ${word}`);
+      return word.startsWith("-") ? (pr) => !holds(pr) : holds;
+    });
+  return pullsHere.filter((pr) => tests.every((holds) => holds(pr))).sort(SORTS[sort] ?? unexpected(`unknown order ${sort}`));
+}
+
+/** The pull requests that ask the user for a review; `isDraft`, `fromBot` and `fromFork` tell some of them apart. */
+function requests(query, text) {
+  log({ kind: "requests", host });
+  const nodes = search(text).map((pr) => ({
     number: pr.number,
+    // Only when the query selects it: without it, the requests of two hosts would not be in order.
+    ...(/\bcreatedAt\b/.test(query) ? { createdAt: pr.createdAt } : {}),
     isDraft: pr.isDraft === true,
     isCrossRepository: pr.fromFork === true,
     headRefOid: pr.headSha,
@@ -202,11 +231,36 @@ function requests(search) {
   process.stdout.write(JSON.stringify({ data: { requests: { nodes } } }));
 }
 
+/** The three searches of the list. */
+function list({ requested, reviewed, mine }) {
+  log({ kind: "list", host });
+  const sum = (files, key) => files.reduce((total, file) => total + (file[key] ?? 0), 0);
+  const nodesOf = (text) =>
+    search(text).map((pr) => ({
+      number: pr.number,
+      title: pr.title,
+      url: pr.url,
+      isDraft: pr.isDraft === true,
+      updatedAt: updatedAtOf(pr),
+      reviewDecision: "REVIEW_REQUIRED",
+      additions: sum(pr.files, "additions"),
+      deletions: sum(pr.files, "deletions"),
+      changedFiles: pr.files.length,
+      author: { login: pr.author },
+      repository: { name: pr.repo, owner: { login: pr.owner } },
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+      stack: pr.stack ? { id: `STACK_${pr.stack.number}`, number: pr.stack.number, size: stackOf(pr, "").stack.size } : null,
+      stackEntry: pr.stack ? { position: pr.stack.position } : null,
+    }));
+  process.stdout.write(JSON.stringify({ data: { requested: { nodes: nodesOf(requested) }, reviewed: { nodes: nodesOf(reviewed) }, mine: { nodes: nodesOf(mine) } } }));
+}
+
 function graphql() {
-  const values = variables(args.slice(2));
+  const values = variables(asked.slice(1));
   const { query = "", owner, repo, number } = values;
   if (/^\s*mutation\b/.test(query)) return write(query, values);
-  if (/requests: search\(/.test(query)) return requests(values.requests ?? "");
+  if (/requests: search\(/.test(query)) return requests(query, values.requests ?? "");
+  if (/requested: search\(/.test(query)) return list(values);
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
   const pr = pullRequest(owner, repo, number);
   if (kind === "write") return reply(kind, pr, writeContext(pr, values.thread));
@@ -304,14 +358,35 @@ function graphql() {
   });
 }
 
-/** `gh api --paginate --slurp repos/o/r/pulls/n/files?per_page=100`: every page, here one. */
+/** `--paginate --slurp repos/o/r/pulls/n/files?per_page=100`: every page, here one. */
 function restFiles() {
-  const match = /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/files\?per_page=100$/.exec(args.at(-1) ?? "");
+  const match = /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/files\?per_page=100$/.exec(asked.at(-1) ?? "");
   if (!match) unexpected("no fixture answers this path");
   const pr = pullRequest(match[1], match[2], match[3]);
   reply("files", pr, [pr.files]);
 }
 
-if (args[0] === "api" && args[1] === "graphql") graphql();
-else if (args[0] === "api" && args[1] === "--paginate" && args[2] === "--slurp" && args.length === 4) restFiles();
+/** A call to a host without a login, to one that does not answer, or for hosts `gh` cannot name. */
+function refuse(message) {
+  log({ kind: "refused", host });
+  process.stderr.write(`${message}\n`);
+  process.exit(1);
+}
+
+const hosts = servedHosts();
+
+/** `gh auth status --json hosts`: every host with a login, whether it answers or not. */
+function authStatus() {
+  if (hosts === null) refuse("unknown flag: --json");
+  log({ kind: "hosts" });
+  const logins = Object.keys(hosts).map((name) => [name, [{ state: "success", active: true, host: name, login: "dev" }]]);
+  process.stdout.write(JSON.stringify({ hosts: Object.fromEntries(logins) }));
+}
+
+if (args.join(" ") === "auth status --json hosts") authStatus();
+else if (host === null) unexpected("no fixture answers this call");
+else if (hosts && !(host in hosts)) refuse("To get started with GitHub CLI, please run:  gh auth login");
+else if (hosts?.[host]) refuse(hosts[host]);
+else if (asked[0] === "graphql") graphql();
+else if (asked[0] === "--paginate" && asked[1] === "--slurp" && asked.length === 3) restFiles();
 else unexpected("no fixture answers this call");

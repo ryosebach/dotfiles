@@ -62,7 +62,7 @@ function linesOf(text: string): Line[] {
 }
 
 /**
- * A line outside code blocks made into Markdown Paseo draws. Given `repo` (`owner/name`), its
+ * A line outside code blocks made into Markdown Paseo draws. Given `repo` (its name), its
  * references to issues and pull requests become links, unless the line may be indented code.
  */
 function cleanLine(line: string, repo: string | null): string {
@@ -76,7 +76,10 @@ const joined = (lines: readonly string[]) =>
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-/** `repo` (`owner/name`) is the repository a bare `#123` in the text belongs to; without it, `#123` stays text. */
+/**
+ * `repo` is the repository a bare `#123` in the text belongs to: `owner/name`, or `host/owner/name`
+ * for one that is not on github.com. Without it, `#123` stays text.
+ */
 export function cleanMarkdown(text: string, repo: string | null = null): string {
   return joined(linesOf(text).map(({ code, line }) => (code ? line : cleanLine(line, repo))));
 }
@@ -384,14 +387,17 @@ const STUCK_BEFORE_REPO = /[A-Za-z0-9/\\#&_.-]/;
 const STUCK_AFTER = /[A-Za-z0-9]/;
 
 /**
- * `#123`, a reference to an issue or a pull request of `repo` (`owner/name`), and `owner/repo#123`,
- * one in another repository, made links to the issue's page, as GitHub links them. GitHub opens a
+ * `#123`, a reference to an issue or a pull request of `repo`, and `owner/repo#123`, one in another
+ * repository of its host, made links to the issue's page, as GitHub links them. GitHub opens a
  * pull request at its issue's address too, so a reference links without asking which it is. A
  * commit's hash, such as `00e13f7b40`, links to the commit in `repo`; GitHub opens one by a short
  * hash too. A reference stuck to a word or a path stays text, as on GitHub, and so does anything in
  * inline code, a link or an address.
  */
 function linkReferences(line: string, repo: string): string {
+  const names = repo.split("/");
+  const site = `https://${names.length === 3 ? names[0] : "github.com"}`;
+  const own = names.slice(-2).join("/");
   return line.replace(
     REFERENCE_TOKENS,
     (
@@ -407,11 +413,11 @@ function linkReferences(line: string, repo: string): string {
       const after = line[at + match.length] ?? "";
       if (commit !== undefined) {
         if (!mixesLettersAndDigits(commit) || STUCK_BEFORE_COMMIT.test(before) || STUCK_AFTER_COMMIT.test(after)) return match;
-        return `[${commit}](https://github.com/${repo}/commit/${commit})`;
+        return `[${commit}](${site}/${own}/commit/${commit})`;
       }
       if (number === undefined) return match;
       if (STUCK_AFTER.test(after) || (owner ? STUCK_BEFORE_REPO : STUCK_BEFORE).test(before)) return match;
-      return `[${match}](https://github.com/${owner ? `${owner}/${name}` : repo}/issues/${number})`;
+      return `[${match}](${site}/${owner ? `${owner}/${name}` : own}/issues/${number})`;
     },
   );
 }

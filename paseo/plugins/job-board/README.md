@@ -54,10 +54,11 @@
 - http と https のリンクは、外のブラウザで開く。
 - `agent:<ID>` と `workspace:<ID>` のリンクは、Paseo の中のそのエージェント（チャット）やワークスペースに移る。画面の移動の API がない古いアプリでは、このボタンを出さない。
 - 一言と説明の中の URL も押せる。`#123` はワークスペースのリポジトリ（git の remote が GitHub のとき）の PR か Issue を、`owner/repo#123` はそのリポジトリの PR か Issue を開く。
+- GitHub は、github.com と、GitHub Enterprise の専用のホスト（`<名前>.ghe.com`）の両方を扱う。`owner/repo#123` は、ワークスペースのリポジトリと owner が同じなら同じホストの、違うなら github.com のリポジトリとして開く。
 
 ## PR レビューのプラグインとの連携
 
-ジョブのリンクと一言にある GitHub の PR（`https://github.com/<owner>/<repo>/pull/<番号>` と、その下のファイルなどのタブ）は、このセットの PR レビューのプラグイン（`pr-review`）の画面で開く。
+ジョブのリンクと一言にある GitHub の PR（`https://github.com/<owner>/<repo>/pull/<番号>` と、その下のファイルなどのタブ。GitHub Enterprise の専用のホストの PR も）は、このセットの PR レビューのプラグイン（`pr-review`）の画面で開く。
 
 - カードのリンクのボタンと、一言の中の PR の URL は、押すと PR レビューの PR の画面に移る。
 - 詳細のリンクの行には、行き先として「PR レビュー」と出し、横に「GitHub」のボタンも出す（ブラウザで開く）。
@@ -70,8 +71,8 @@ Paseo は、プラグインからほかのプラグインの画面を開く方�
 // pr-review の index.client.tsx の contribute() の中
 const doors = ((globalThis as { __paseoPluginDoors?: Record<string, unknown> }).__paseoPluginDoors ??= {});
 const door = {
-  openPullRequest: ({ owner, repo, number }: { owner: string; repo: string; number: number }) =>
-    client.openScreen({ screenId: "pr", params: { owner, repo, number: String(number) } }),
+  openPullRequest: ({ host, owner, repo, number }: { host: string; owner: string; repo: string; number: number }) =>
+    client.openScreen({ screenId: "pr", params: { host, owner, repo, number: String(number) } }),
 };
 doors["pr-review"] = door;
 // 止めるときに外す

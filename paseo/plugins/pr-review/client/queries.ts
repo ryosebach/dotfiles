@@ -43,12 +43,12 @@ import { errorText } from "./parts";
 const LIST_REFRESH_MS = 2 * 60_000;
 
 export const listKey = ["prs"] as const;
-export const detailKey = (ref: PrRef) => ["pr", ref.owner, ref.repo, ref.number] as const;
-export const threadsKey = (ref: PrRef) => ["threads", ref.owner, ref.repo, ref.number] as const;
-export const overviewKey = (ref: PrRef) => ["overview", ref.owner, ref.repo, ref.number] as const;
-export const prereviewKey = (ref: PrRef) => ["prereview", ref.owner, ref.repo, ref.number] as const;
-export const stackKey = (ref: PrRef) => ["stack", ref.owner, ref.repo, ref.number] as const;
-const patchKey = (ref: PrRef, headSha: string, path: string | null) => ["patch", ref.owner, ref.repo, ref.number, headSha, path] as const;
+export const detailKey = (ref: PrRef) => ["pr", ref.host, ref.owner, ref.repo, ref.number] as const;
+export const threadsKey = (ref: PrRef) => ["threads", ref.host, ref.owner, ref.repo, ref.number] as const;
+export const overviewKey = (ref: PrRef) => ["overview", ref.host, ref.owner, ref.repo, ref.number] as const;
+export const prereviewKey = (ref: PrRef) => ["prereview", ref.host, ref.owner, ref.repo, ref.number] as const;
+export const stackKey = (ref: PrRef) => ["stack", ref.host, ref.owner, ref.repo, ref.number] as const;
+const patchKey = (ref: PrRef, headSha: string, path: string | null) => ["patch", ref.host, ref.owner, ref.repo, ref.number, headSha, path] as const;
 
 export function usePrList() {
   const listPrs = useRpc(listPrsRpc);
@@ -145,7 +145,7 @@ export function usePrefetchPr() {
 export function useFileText(ref: PrRef, headSha: string, path: string, enabled: boolean) {
   const fileText = useRpc(fileTextRpc);
   return useQuery({
-    queryKey: ["text", ref.owner, ref.repo, ref.number, headSha, path],
+    queryKey: ["text", ref.host, ref.owner, ref.repo, ref.number, headSha, path],
     queryFn: () => fileText({ ...ref, headSha, path }),
     enabled,
     staleTime: Infinity,
@@ -365,7 +365,7 @@ export function usePrereviewActions(ref: PrRef) {
   const rereviewCall = useRpc(prereviewRereviewRpc);
   const refresh = () => client.invalidateQueries({ queryKey: prereviewKey(ref) });
   // A stack pre-review shows in the pane of each of its layers, which may be loaded already.
-  const refreshLayers = () => client.invalidateQueries({ queryKey: ["prereview", ref.owner, ref.repo] });
+  const refreshLayers = () => client.invalidateQueries({ queryKey: ["prereview", ref.host, ref.owner, ref.repo] });
   const start = useMutation({
     mutationFn: (input: { headSha: string; provider: string; effort?: PrereviewEffort }) => startCall({ ...ref, ...input }),
     onSuccess: () => {

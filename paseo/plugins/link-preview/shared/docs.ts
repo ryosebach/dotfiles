@@ -96,7 +96,7 @@ function headingsOf(lines: readonly string[]): Heading[] {
 export const MAX_EXCERPT = 280;
 
 /** The first block of prose in `lines`: a paragraph, or a list with its items marked. */
-function excerptOf(lines: readonly string[]): string {
+export function excerptOf(lines: readonly string[]): string {
   const block: string[] = [];
   let fenced = false;
   for (const content of lines) {
@@ -119,10 +119,10 @@ function excerptOf(lines: readonly string[]): string {
 }
 
 /**
- * What a card shows of a page: its title, the section an anchor points at, and the start of it.
+ * What a card shows of a page: its title, if it has one, the section an anchor points at, and the start of it.
  * `missing` is the anchor when no heading has it, and the start of the page is shown instead.
  */
-export type DocsSection = { title: string; section: string | null; missing: string | null; excerpt: string };
+export type DocsSection = { title: string | null; section: string | null; missing: string | null; excerpt: string };
 
 /**
  * The page's title, and the heading and first paragraph of the section `anchor` points at. Without
@@ -137,7 +137,7 @@ export function sectionOf(markdown: string, anchor: string | null): DocsSection 
   const start = wanted ?? top;
   const end = start ? headings.find((heading) => heading.line > start.line && heading.level <= start.level) : undefined;
   return {
-    title: top?.text ?? "Paseo のドキュメント",
+    title: top?.text ?? null,
     section: wanted && wanted !== top ? wanted.text : null,
     missing: anchor && !wanted ? anchor : null,
     excerpt: excerptOf(lines.slice(start ? start.line + 1 : 0, end ? end.line : lines.length)),

@@ -18,7 +18,7 @@ export async function docsPreview(href: string): Promise<DocsPreview> {
   const link = docsLinkOf(href);
   if (!link) throw new PreviewError("Paseo のドキュメントへのリンクではありません。");
   const { title, section, missing, excerpt } = sectionOf(await pageMarkdown(link.path), link.anchor);
-  return { kind: "paseo-docs", url: docsPageUrl(link), title, section, missing, excerpt };
+  return { kind: "paseo-docs", url: docsPageUrl(link), title: title ?? "Paseo のドキュメント", section, missing, excerpt };
 }
 
 /** The page's Markdown, read once in a while; a read that fails is tried again next time. */

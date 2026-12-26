@@ -16,7 +16,7 @@ const CHANGED = "Files of the pull request that changed since that commit: src/n
 
 // An older result the plugin kept. The run's own result is newer, so this one must not be used.
 await saveReview(
-  { owner: OWNER, repo: REPO, number: 8 },
+  { host: "github.com", owner: OWNER, repo: REPO, number: 8 },
   { headSha: "0".repeat(40), summary: "older summary", suggestions: [], submittedAt: "2026-12-01T00:00:00.000Z", agentId: "ancient", provider: "claude/claude-haiku-5-5", startedAt: "2026-12-01T00:00:00.000Z" },
 );
 

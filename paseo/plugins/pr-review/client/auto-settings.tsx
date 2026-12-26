@@ -3,6 +3,7 @@ import { SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSel
 import { Text, View } from "react-native";
 import { AT_ONCE_CHOICES, PER_DAY_CHOICES, autoSettings, type AutoSettings, type AutoStatus, type AutoTry } from "../shared/auto";
 import { effortLabel, type PrereviewEffort } from "../shared/contracts";
+import { repoName } from "../shared/hosts";
 import { effortFits, modelFamilies } from "../shared/models";
 import { timeAgo } from "./labels";
 import { errorText } from "./parts";
@@ -145,7 +146,7 @@ export function AutoPrereviewSettings({ theme }: PluginSurfaceProps) {
             error={status.isError ? errorText(status.error) : null}
           />
           {(status.data?.tries ?? []).map((entry) => (
-            <SettingsRow key={`${entry.at} ${entry.number}`} label={`${entry.owner}/${entry.repo} #${entry.number}`} hint={outcomeOf(entry)} />
+            <SettingsRow key={`${entry.at} ${entry.number}`} label={`${repoName(entry)} #${entry.number}`} hint={outcomeOf(entry)} />
           ))}
         </SettingsCard>
       </SettingsSection>

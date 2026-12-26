@@ -2,17 +2,21 @@
  * The PR Review plugin of this setup, as far as the board reaches it. Paseo gives a plugin no way
  * to open another plugin's screen, but every plugin's client code runs in one JavaScript realm. The
  * PR Review plugin puts a door on `globalThis.__paseoPluginDoors["pr-review"]`, an object with
- * `openPullRequest({ owner, repo, number })`, and the board opens pull requests through it. Without
- * the door, as when that plugin is not loaded or predates it, a pull request opens on GitHub like
- * any other web page.
+ * `openPullRequest({ host, owner, repo, number })`, and the board opens pull requests through it.
+ * Without the door, as when that plugin is not loaded or predates it, a pull request opens on GitHub
+ * like any other web page.
  *
- * This module imports nothing, so that the tests can load it.
+ * This module imports nothing but the board's link rules, so that the tests can load it.
  */
 
-export type PullRequestRef = { owner: string; repo: string; number: number };
+import { isGitHubHost } from "../shared/links";
+
+/** A pull request, on github.com or on an enterprise's own host. */
+export type PullRequestRef = { host: string; owner: string; repo: string; number: number };
 
 /** A pull request's page on GitHub, or one of its tabs, such as its files or its commits. */
-const PULL_REQUEST = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/pull\/([1-9]\d{0,8})(?:[/?#]\S*)?$/i;
+const PULL_REQUEST =
+  /^https:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/pull\/([1-9]\d{0,8})(?:[/?#]\S*)?$/i;
 
 /**
  * The pull request an address leads to, or null when it is not a pull request's page on GitHub. A
@@ -20,8 +24,9 @@ const PULL_REQUEST = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/(
  */
 export function pullRequestOf(url: string): PullRequestRef | null {
   const match = PULL_REQUEST.exec(url.trim());
-  if (!match || /^\.+$/.test(match[2])) return null;
-  return { owner: match[1], repo: match[2], number: Number(match[3]) };
+  const host = match?.[1].toLowerCase() ?? "";
+  if (!match || !isGitHubHost(host) || /^\.+$/.test(match[3])) return null;
+  return { host, owner: match[2], repo: match[3], number: Number(match[4]) };
 }
 
 /** What the PR Review plugin's door offers. */

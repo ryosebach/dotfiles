@@ -46,6 +46,17 @@ test("cards are for https links, not the app's own, not GitHub pull requests and
   for (const href of ["http://example.com/", "file:///tmp/x", "mailto:someone@example.com", `${app}/settings`, "https://github.com/o/r/pull/1", "https://github.com/o/r/issues/2#issuecomment-3", "not a url"]) {
     assert.equal(linkKindOf(href, app), null, href);
   }
+  // An enterprise's own GitHub: pr-review shows its pull requests and issues, and no page is read as others are.
+  for (const path of ["o/r/pull/1", "o/r/pull/1/files?w=1#diff", "o/r/issues/2", "o/r/releases", "login/oauth/authorize?code=1", ""]) {
+    assert.equal(linkKindOf(`https://acme.ghe.com/${path}`, app), null, path);
+  }
+  assert.equal(linkKindOf("https://Acme.GHE.com/o/r/pull/1", app), null);
+  for (const [path, code] of Object.entries({ "o/r": false, "o/r/commit/abc1234": false, "o/r/tree/main/src": false, "o/r/blob/main/README.md#use": false, "o/r/blob/main/README.md#L3": true, "o/r/blob/main/a.ts": true, "o/r/actions/runs/1": false, "o/r/discussions/1": false })) {
+    assert.deepEqual(linkKindOf(`https://Acme.GHE.com/${path}`, app), { kind: "github", code }, path);
+  }
+  for (const href of ["https://ghe.com/", "https://acme-ghe.com/o/r/pull/1", "https://acme.ghe.com.example.com/o/r/pull/1", "https://example.com/acme.ghe.com"]) {
+    assert.deepEqual(linkKindOf(href, app), { kind: "page" }, href);
+  }
   for (const href of [
     "https://example.com/login?token=abc",
     "https://example.com/callback?code=xyz&state=1",

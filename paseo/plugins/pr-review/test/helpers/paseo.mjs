@@ -13,6 +13,8 @@
  *   them, as Paseo leaves them out; a workspace read by its id is found either way.
  * - Notices the agents' tools send are kept in `notifications`.
  *
+ * Beside the repository, `others` are cloned too, each a project of its own.
+ *
  * `log` records what happened, in order: create, agent, send, stop and archive entries.
  */
 import { join } from "node:path";
@@ -45,8 +47,11 @@ const fail = (message) => {
   throw new Error(message);
 };
 
-export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArchiveMs = 0, models = LISTED_MODELS } = {}) {
-  const projectId = `project-${repo}`;
+/** The id of a repository's project. */
+export const projectIdOf = ({ host = "github.com", repo }) => `project-${host === "github.com" ? "" : `${host}-`}${repo}`;
+
+export function fakePaseo(repository, { others = [], ignoreSlug = false, slowArchiveMs = 0, models = LISTED_MODELS } = {}) {
+  const repositories = new Map([repository, ...others].map((entry) => [projectIdOf(entry), entry]));
   const workspaces = new Map();
   const agents = new Map();
   const log = [];
@@ -65,7 +70,7 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
     const workspace = workspaceOf(id);
     if (slowArchiveMs) await new Promise((resolve) => setTimeout(resolve, slowArchiveMs));
     if (!workspace.archived) {
-      git(clone, "worktree", "remove", workspace.directory);
+      git(repositories.get(workspace.projectId).clone, "worktree", "remove", workspace.directory);
       workspace.archived = true;
       for (const agent of agents.values()) {
         if (agent.workspaceId === id && !agent.archivedAt) Object.assign(agent, { status: "closed", archivedAt: new Date().toISOString() });
@@ -153,7 +158,7 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
 
   const paseo = {
     providers: fakeProviders(models),
-    projects: { list: async () => ({ projects: [{ projectId, projectKind: "git", projectRootPath: clone }] }) },
+    projects: { list: async () => ({ projects: [...repositories].map(([projectId, { clone }]) => ({ projectId, projectKind: "git", projectRootPath: clone })) }) },
     workspaces: {
       async list({ includeBackground, filter } = {}) {
         const hidden = includeBackground === true || filter?.includeBackground === true;
@@ -165,8 +170,10 @@ export function fakePaseo({ clone, owner, repo }, { ignoreSlug = false, slowArch
       ref: (workspace) => workspaceHandle(typeof workspace === "string" ? workspace : workspace.id),
       async create({ source, title, metadata, background }) {
         created += 1;
+        const { projectId } = source;
+        const { clone, host, owner, repo } = repositories.get(projectId) ?? fail(`no project ${projectId}`);
         const number = source.checkoutSource.number;
-        const pr = servedPullRequest({ owner, repo, number }) ?? fail(`#${number} is not served`);
+        const pr = servedPullRequest({ host, owner, repo, number }) ?? fail(`#${number} is not served`);
         const directory = join(tempDir("wt-"), ignoreSlug ? "checkout" : source.worktreeSlug);
         git(clone, "fetch", "--quiet", "origin", `+refs/pull/${number}/head:refs/remotes/origin/pull/${number}`);
         let branch = pr.headRef;

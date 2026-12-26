@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CANNOT_RESOLVE_MESSAGE, CANNOT_UNRESOLVE_MESSAGE, OTHER_THREAD_MESSAGE, setThreadResolved } from "../server/review.ts";
-import { ghCalls, servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
+import { ENTERPRISE, ghCalls, nameOf, serveHosts, servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
 
 let nextNumber = 400;
 
@@ -12,15 +12,15 @@ let nextNumber = 400;
  * A writable pull request with one review thread, resolved when `resolved` says so. `extra` lays
  * more over it, such as `cannotResolve` or `writable: false`.
  */
-function serve({ resolved = false, ...extra } = {}) {
-  const ref = { owner: "example", repo: "app", number: nextNumber++ };
+function serve({ host = "github.com", number = nextNumber++, resolved = false, ...extra } = {}) {
+  const ref = { host, owner: "example", repo: "app", number };
   const thread = `PRRT_${ref.number}`;
   servePullRequest({
     ...ref,
     title: "Tune the numbers",
     body: "",
     author: "dev",
-    url: `https://github.com/example/app/pull/${ref.number}`,
+    url: `https://${host}/example/app/pull/${number}`,
     baseRef: "main",
     headRef: "numbers",
     headSha: "1".repeat(40),
@@ -35,9 +35,8 @@ function serve({ resolved = false, ...extra } = {}) {
 
 /** The writes the fake answered about `ref`, as [kind, variables]. */
 function writesOf(ref) {
-  const key = `${ref.owner}/${ref.repo}#${ref.number}`;
   return ghCalls()
-    .filter((call) => call.pr === key && call.variables)
+    .filter((call) => call.pr === nameOf(ref) && call.variables)
     .map((call) => [call.kind, call.variables]);
 }
 
@@ -88,4 +87,14 @@ test("a pull request not served as writable fails the write, as before", async (
   await assert.rejects(setThreadResolved(ref, thread, true));
   assert.deepEqual(writesOf(ref), []);
   assert.equal(unexpectedGhCalls().length, before + 1);
+});
+
+test("a thread on an enterprise's host is resolved there, and not on github.com's pull request of the same number", async (t) => {
+  serveHosts({ "github.com": null, [ENTERPRISE]: null });
+  t.after(() => serveHosts({ "github.com": null }));
+  const other = serve();
+  const { ref, thread } = serve({ host: ENTERPRISE, number: other.ref.number });
+  assert.deepEqual(await setThreadResolved(ref, thread, true), { resolved: true });
+  assert.deepEqual(writesOf(ref), [["resolve", { thread }]]);
+  assert.deepEqual(writesOf(other.ref), []);
 });

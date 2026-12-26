@@ -5,15 +5,18 @@
  * and a paseo:// link cannot point at a plugin's screen. But the client code of every plugin runs in
  * one realm (the app evaluates each with globalThis.Function). So this plugin puts an object on
  * `globalThis.__paseoPluginDoors["pr-review"]`, whose `openPullRequest({ owner, repo, number })`
- * opens the pull request's screen. The job board opens pull requests through it, and GitHub when the
- * door is not there or refuses. `openScreen({ screenId, params })` opens any of the plugin's screens
- * as its address names them, which extra-shortcuts goes back to a screen with. The names and the
- * shapes are what those two plugins look for.
+ * opens the pull request's screen; one that is not on github.com is told by its `host` too. The job
+ * board opens pull requests through it, and GitHub when the door is not there or refuses.
+ * `openScreen({ screenId, params })` opens any of the plugin's screens as its address names them,
+ * which extra-shortcuts goes back to a screen with. The names and the shapes are what those two
+ * plugins look for.
  *
  * The door only opens a screen, which reads the pull request as it always does; it writes nothing.
  *
- * This module imports nothing, so that the tests can load it.
+ * This module imports only shared/hosts.ts, so that the tests can load it.
  */
+
+import { GITHUB_HOST, isGitHubHost, prParams } from "../shared/hosts";
 
 export const DOORS = "__paseoPluginDoors";
 export const DOOR = "pr-review";
@@ -21,7 +24,7 @@ export const DOOR = "pr-review";
 /** The ids of the screens index.client.tsx adds: the list, and a pull request's own. */
 const SCREENS = ["prs", "pr"];
 
-export type PullRequestTarget = { owner: string; repo: string; number: number };
+export type PullRequestTarget = { host?: string; owner: string; repo: string; number: number };
 export type ScreenTarget = { screenId: string; params: Record<string, string> };
 export type PrReviewDoor = { openPullRequest(target: PullRequestTarget): void; openScreen(target: ScreenTarget): void };
 type OpenScreen = (input: ScreenTarget) => void;
@@ -42,11 +45,11 @@ export function openDoor(realm: object, openScreen: OpenScreen): () => void {
   const doors = (found !== null && typeof found === "object" ? found : (holder[DOORS] = {})) as Record<string, unknown>;
   const door: PrReviewDoor = {
     openPullRequest(target) {
-      const { owner, repo, number } = (target ?? {}) as Partial<PullRequestTarget>;
-      if (!isName(owner) || !isName(repo) || typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
+      const { host = GITHUB_HOST, owner, repo, number } = (target ?? {}) as Partial<PullRequestTarget>;
+      if (typeof host !== "string" || !isGitHubHost(host) || !isName(owner) || !isName(repo) || typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
         throw new Error("PR Review: not a pull request to open");
       }
-      openScreen({ screenId: "pr", params: { owner, repo, number: String(number) } });
+      openScreen({ screenId: "pr", params: prParams({ host, owner, repo, number }) });
     },
     openScreen({ screenId, params }) {
       if (!SCREENS.includes(screenId)) throw new Error(`PR Review: no screen "${screenId}" to open`);

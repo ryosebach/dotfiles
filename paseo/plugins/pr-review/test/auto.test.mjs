@@ -6,13 +6,34 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { test } from "node:test";
 import { startDue } from "../server/auto.ts";
+import { forgetClones } from "../server/clones.ts";
 import { archivePrereview, startPrereview } from "../server/prereview.ts";
 import { readAutoTries, recordAutoTry, saveReview } from "../server/store.ts";
 import { DATA, HAIKU, S, TRIES, checkedOut, numbersOf, on, settle, setup } from "./helpers/auto.mjs";
-import { servePullRequest, unexpectedGhCalls } from "./helpers/github.mjs";
-import { stackOfPullRequests } from "./helpers/git.mjs";
+import { projectIdOf } from "./helpers/paseo.mjs";
+import { ENTERPRISE, serveHosts, servePullRequest, unexpectedGhCalls, unservePullRequest } from "./helpers/github.mjs";
+import { git, remoteUrlOf, stackOfPullRequests } from "./helpers/git.mjs";
 
 const always = (values) => async () => values;
+
+// An enterprise's host beside github.com. A repository there has the name of the one the tests are
+// about, and the numbers of two of its pull requests.
+serveHosts({ "github.com": null, [ENTERPRISE]: null });
+const E = stackOfPullRequests({
+  host: ENTERPRISE,
+  repo: S.repo,
+  baseFiles: { "README.md": "# there\n" },
+  layers: [51, 52].map((number) => ({ number, files: { [`src/there${number}.ts`]: `export const there${number} = 1;\n` } })),
+});
+/** Pull requests on the enterprise's host as they ask for a review, until the test is over. */
+function askThere(t, ...pulls) {
+  for (const pr of pulls) {
+    const asking = { ...pr, host: ENTERPRISE, requested: "me", createdAt: pr.createdAt ?? `2026-12-01T00:00:${pr.number % 100}Z` };
+    servePullRequest(asking);
+    t.after(() => unservePullRequest(asking));
+  }
+}
+const placesOf = (tries) => tries.map(({ host, number, outcome }) => [host, number, outcome]);
 
 // A pull request that changes Claude Code's settings, on which no pre-review starts.
 const LOCKED = stackOfPullRequests({
@@ -183,4 +204,83 @@ test("a start runs on the family's model of the day, with an effort only when th
     const [agent] = fake.agents.values();
     assert.deepEqual([agent.config.provider, agent.config.thinkingOptionId], expected, JSON.stringify(settings));
   }
+});
+
+/** The clone of `S` leads to the enterprise's host from here on, and Paseo checks out from there, until the test is over. */
+function moveClone(t) {
+  const point = (host) => {
+    S.host = host;
+    git(S.clone, "remote", "set-url", "github", remoteUrlOf(S));
+    forgetClones();
+  };
+  point(ENTERPRISE);
+  t.after(() => point("github.com"));
+}
+
+test("on an enterprise's host pre-reviews start as on github.com, taking turns with them by age", async (t) => {
+  const fake = setup({ 51: {}, 53: {} }, { others: [E] });
+  askThere(t, { ...E.pullRequest(51), createdAt: "2026-11-30T00:00:00Z" }, E.pullRequest(52));
+  const tries = await startDue(fake.paseo, always(on({ atOnce: 4 })));
+  assert.deepEqual(placesOf(tries), [
+    [ENTERPRISE, 51, "started"],
+    ["github.com", 51, "started"],
+    [ENTERPRISE, 52, "started"],
+    ["github.com", 53, "started"],
+  ]);
+  assert.deepEqual(
+    [...fake.workspaces.values()].map(({ projectId, metadata: { "pr-review.pr": run } }) => [projectId, run.host, run.number, run.headSha]),
+    [
+      [projectIdOf(E), ENTERPRISE, 51, E.head(51)],
+      [projectIdOf(S), "github.com", 51, S.head(51)],
+      [projectIdOf(E), ENTERPRISE, 52, E.head(52)],
+      [projectIdOf(S), "github.com", 53, S.head(53)],
+    ],
+  );
+  settle(fake);
+  assert.deepEqual(await startDue(fake.paseo, always(on({ atOnce: 4 }))), [], "each had its one");
+  assert.deepEqual(unexpectedGhCalls(), []);
+});
+
+test("leaving out a repository says nothing about the one of the same name on the other host", async (t) => {
+  const fake = setup({ 51: {} }, { others: [E] });
+  askThere(t, E.pullRequest(51));
+  assert.deepEqual(placesOf(await startDue(fake.paseo, always(on({ leftOut: [`${ENTERPRISE}/example/auto`] })))), [["github.com", 51, "started"]]);
+  assert.deepEqual(placesOf(await startDue(fake.paseo, always(on({ leftOut: ["example/auto"] })))), [[ENTERPRISE, 51, "started"]]);
+});
+
+test("a repository moves to an enterprise's host: what was pre-reviewed before gets no other there, under any number", async (t) => {
+  const fake = setup({ 51: {}, 52: {}, 54: {} });
+  assert.deepEqual(numbersOf(await startDue(fake.paseo, always(on()))), [
+    [51, "started"],
+    [52, "started"],
+  ]);
+  settle(fake);
+  await archivePrereview(fake.paseo, S.ref(52));
+  // One the user started, whose workspace alone tells of it.
+  await startPrereview(fake.paseo, S.ref(57), S.head(57), HAIKU);
+  settle(fake);
+  moveClone(t);
+  askThere(t, { ...S.pullRequest(51), number: 151 }, S.pullRequest(52), { ...S.pullRequest(57), number: 157 });
+  assert.deepEqual(await startDue(fake.paseo, always(on({ atOnce: 4 }))), [], "nor does #54, left behind on github.com, where no clone leads any more");
+  // Another commit has had none, whatever the number was of before the move.
+  askThere(t, { ...S.pullRequest(56), number: 52 });
+  assert.deepEqual(placesOf(await startDue(fake.paseo, always(on({ atOnce: 4 })))), [[ENTERPRISE, 52, "started"]]);
+});
+
+test("a host that cannot be asked holds up no start on the other, and is an error once they are done", async (t) => {
+  const fake = setup({ 51: {} });
+  serveHosts({ "github.com": null, [ENTERPRISE]: "error connecting to acme.ghe.com" });
+  t.after(() => serveHosts({ "github.com": null, [ENTERPRISE]: null }));
+  await assert.rejects(startDue(fake.paseo, always(on())), { message: `${ENTERPRISE}：error connecting to acme.ghe.com` });
+  assert.deepEqual(numbersOf(await readAutoTries()), [[51, "started"]]);
+});
+
+test("a try and a cleanup kept from before there was a second host are of github.com", async () => {
+  const fake = setup({ 51: {}, 52: {}, 53: {} });
+  mkdirSync(DATA, { recursive: true });
+  const old = { at: "2026-12-20T00:00:00.000Z", owner: "Example", repo: "auto" };
+  writeFileSync(TRIES, `${JSON.stringify({ ...old, number: 51, headSha: S.head(51), outcome: "started", reason: null })}\n`);
+  writeFileSync(join(DATA, "cleanups.jsonl"), `${JSON.stringify({ ...old, reason: "manual", numbers: [52], startedAt: old.at, lastUsedAt: old.at, idleDays: 0, idleLimitDays: 14 })}\n`);
+  assert.deepEqual(numbersOf(await startDue(fake.paseo, always(on()))), [[53, "started"]]);
+  assert.equal((await readAutoTries())[0].host, "github.com");
 });

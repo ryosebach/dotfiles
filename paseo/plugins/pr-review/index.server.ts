@@ -37,7 +37,8 @@ import {
 } from "./shared/contracts";
 
 /**
- * Talks to GitHub through the `gh` CLI of the daemon machine, with the account it is logged in to.
+ * Talks to GitHub through the `gh` CLI of the daemon machine, with the accounts it is logged in to:
+ * the one on github.com, and the one on an enterprise's own host.
  * Line comments and replies go to the user's pending review, which only the user sees until it is
  * submitted; only `pr.review.submit`, `pr.merge`, a reply sent `now`, `pr.comment.post` and
  * `pr.thread.resolve` change what others see, and only when the user asks.
@@ -51,7 +52,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(listPrsRpc, ({ refresh }, { paseo }) => {
     auto.wake(paseo);
     sweepSoon(paseo);
-    return listPrs(refresh === true);
+    return listPrs(paseo, refresh === true);
   });
   server.handle(prDetailRpc, ({ refresh, ...ref }) => prDetail(ref, refresh === true));
   server.handle(filePatchRpc, ({ headSha, path, ...ref }) => filePatch(ref, headSha, path));

@@ -1,7 +1,6 @@
 import type { PluginHandlerContext, PluginSettings } from "@getpaseo/plugin/server";
 import {
   mayStartOn,
-  prKey,
   startsOn,
   type AutoSettings,
   type AutoStatus,
@@ -9,9 +8,11 @@ import {
   type ReviewRequest,
   type autoSettings,
 } from "../shared/auto";
+import { GITHUB_HOST, prKey } from "../shared/hosts";
 import { effortFits, modelFamilies } from "../shared/models";
 import { sweepSoon } from "./cleanup";
 import { clonedRepos, findClone } from "./clones";
+import { unreachableText } from "./gh";
 import { reviewRequests } from "./github";
 import { prereviewModels, prereviewRuns, runRefs, runUse, startPrereview } from "./prereview";
 import { readAutoTries, readCleanups, readReviews, recordAutoTry } from "./store";
@@ -48,42 +49,46 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /**
  * Starts a pre-review on each request that is due, in turn, while the limits leave room. The
  * settings and the limits are read again before each start, so a change counts from the next one on.
- * Returns the tries made.
+ * Returns the tries made. When a host could not be asked, it throws why, once the requests of the
+ * others have had their turn.
  */
 export async function startDue(paseo: Paseo, current: Current): Promise<AutoTry[]> {
   const settings = await current();
   if (!settings) return [];
+  const { requests, unreachable } = await reviewRequests();
   const made: AutoTry[] = [];
-  for (const request of await dueRequests(paseo, settings.leftOut)) {
+  for (const request of await dueRequests(paseo, requests, settings.leftOut)) {
     const now = await current();
     if (!now || !(await hasRoom(paseo, now))) break;
     if (!mayStartOn(request, now.leftOut)) continue;
     made.push(await tryStart(paseo, request, now));
   }
+  if (unreachable.length > 0) throw new Error(unreachableText(unreachable));
   return made;
 }
 
 /**
  * The requests a pre-review may start on now: in a repository that is cloned, and on a pull request
  * that has not had one, however that was started. One shows by its workspace, by a review it handed
- * back, or by its cleanup.
+ * back, or by its cleanup. A repository that moves to another host brings its pull requests along,
+ * some under other numbers: there, one shows by the head commit it was for.
  */
-async function dueRequests(paseo: Paseo, leftOut: readonly string[]): Promise<ReviewRequest[]> {
-  const requests = (await reviewRequests()).filter((request) => mayStartOn(request, leftOut));
+async function dueRequests(paseo: Paseo, asked: readonly ReviewRequest[], leftOut: readonly string[]): Promise<ReviewRequest[]> {
+  const requests = asked.filter((request) => mayStartOn(request, leftOut));
   if (requests.length === 0) return [];
   const tries = await readAutoTries();
+  const started = [...tries.filter((entry) => entry.outcome === "started"), ...(await prereviewRuns(paseo)).flatMap(runRefs)];
   const had = new Set([
-    ...tries.filter((entry) => entry.outcome === "started").map(prKey),
-    ...(await readCleanups()).flatMap(({ owner, repo, numbers }) => numbers.map((number) => prKey({ owner, repo, number }))),
-    ...(await prereviewRuns(paseo)).flatMap(runRefs).map(prKey),
+    ...started.map(prKey),
+    ...(await readCleanups()).flatMap(({ host = GITHUB_HOST, owner, repo, numbers }) => numbers.map((number) => prKey({ host, owner, repo, number }))),
   ]);
   const due: ReviewRequest[] = [];
   for (const request of requests) {
     const key = prKey(request);
-    if (had.has(key)) continue;
+    if (had.has(key) || started.some(({ host, headSha }) => host !== request.host && headSha === request.headSha)) continue;
     if (tries.filter((entry) => prKey(entry) === key && entry.headSha === request.headSha).length >= MAX_TRIES) continue;
     if ((await readReviews(request)).length > 0) continue;
-    if (!(await findClone(paseo, request.owner, request.repo))) continue;
+    if (!(await findClone(paseo, request))) continue;
     due.push(request);
   }
   return due;
@@ -97,17 +102,19 @@ async function hasRoom(paseo: Paseo, { atOnce, perDay }: AutoSettings): Promise<
 }
 
 /** Tries one start, on record before it begins, on the family's model of the day. */
-async function tryStart(paseo: Paseo, { owner, repo, number, headSha }: ReviewRequest, settings: AutoSettings): Promise<AutoTry> {
-  const entry: AutoTry = { at: new Date().toISOString(), owner, repo, number, headSha, outcome: "trying", reason: null };
+async function tryStart(paseo: Paseo, { host, owner, repo, number, headSha }: ReviewRequest, settings: AutoSettings): Promise<AutoTry> {
+  const entry: AutoTry = { at: new Date().toISOString(), host, owner, repo, number, headSha, outcome: "trying", reason: null };
   await recordAutoTry(entry);
   const models = await prereviewModels(paseo);
   const model = modelFamilies(models).find(({ family }) => family === settings.family)?.model ?? models[0];
   const effort = effortFits(model, settings.effort) ? settings.effort : null;
-  const outcome: AutoTry = await startPrereview(paseo, { owner, repo, number }, headSha, model.provider, null, effort).then(
+  const outcome: AutoTry = await startPrereview(paseo, { host, owner, repo, number }, headSha, model.provider, null, effort).then(
     () => ({ ...entry, outcome: "started" }),
     (error: unknown) => ({ ...entry, outcome: "failed", reason: messageOf(error) }),
   );
   await recordAutoTry(outcome);
+  if (outcome.outcome === "failed") console.error(`[pr-review] A pre-review could not start on its own: ${outcome.reason}`);
+  else console.log("[pr-review] A pre-review started on its own.");
   return outcome;
 }
 
@@ -143,12 +150,8 @@ export function autoPrereviews(settings: PluginSettings<typeof autoSettings.sche
       // Sweeps ride on the screens' requests, and worktrees would pile up while no screen is open.
       sweepSoon(paseo);
       const at = new Date().toISOString();
-      const made = await startDue(paseo, current);
+      await startDue(paseo, current);
       lastLook = { at, error: null };
-      for (const { outcome, reason } of made) {
-        if (outcome === "failed") console.error(`[pr-review] A pre-review could not start on its own: ${reason}`);
-        else console.log("[pr-review] A pre-review started on its own.");
-      }
     } catch (error) {
       lastLook = { at: new Date().toISOString(), error: messageOf(error) };
       console.error("[pr-review] Could not look for pull requests to pre-review", error);

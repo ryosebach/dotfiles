@@ -18,6 +18,19 @@ test("the door is where the job board looks, and opens the pull request's screen
   assert.deepEqual(opened, [{ screenId: "pr", params: { owner: "example", repo: "app.js", number: "34" } }]);
 });
 
+test("a pull request on an enterprise's host is told by its host too, and github.com may go unsaid", () => {
+  const { opened, door } = setup();
+  door().openPullRequest({ host: "acme.ghe.com", owner: "example", repo: "app.js", number: 34 });
+  door().openPullRequest({ host: "github.com", owner: "example", repo: "app.js", number: 34 });
+  assert.deepEqual(
+    opened.map(({ params }) => params),
+    [
+      { host: "acme.ghe.com", owner: "example", repo: "app.js", number: "34" },
+      { owner: "example", repo: "app.js", number: "34" },
+    ],
+  );
+});
+
 test("the doors of other plugins stay, and a holder that is no object gives way to one", () => {
   const other = { open() {} };
   const { realm } = setup({ __paseoPluginDoors: { "job-board": other } });
@@ -45,6 +58,10 @@ test("what is not a pull request is refused, and nothing opens", () => {
     { owner: "x".repeat(101), repo: "app", number: 1 },
     { owner: "example", number: 1 },
     { owner: 1, repo: "app", number: 1 },
+    { host: "github.example.com", owner: "example", repo: "app", number: 1 },
+    { host: "acme.ghe.com/x", owner: "example", repo: "app", number: 1 },
+    { host: null, owner: "example", repo: "app", number: 1 },
+    { host: "", owner: "example", repo: "app", number: 1 },
     null,
     undefined,
   ]) {

@@ -2,8 +2,9 @@ import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { autoTrySchema, prKey, type AutoTry } from "../shared/auto";
+import { autoTrySchema, type AutoTry } from "../shared/auto";
 import { storedReviewSchema, type PrRef, type StoredReview } from "../shared/contracts";
+import { GITHUB_HOST, prKey } from "../shared/hosts";
 
 /** The plugin's data, on the daemon machine beside Paseo's own. */
 const DATA = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data", "pr-review");
@@ -16,8 +17,10 @@ const ROOT = join(DATA, "prereviews");
 /** Results kept per pull request, newest first. */
 const KEEP = 10;
 
-// owner and repo passed prRefSchema's name check, so they are safe as path parts.
-const fileOf = (ref: PrRef) => join(ROOT, ref.owner.toLowerCase(), ref.repo.toLowerCase(), `${ref.number}.json`);
+// All three passed prRefSchema's checks, so they are safe as path parts. An owner has no dot in its
+// name, so no owner on github.com shares a folder with a host.
+const fileOf = ({ host, owner, repo, number }: PrRef) =>
+  join(ROOT, ...(host === GITHUB_HOST ? [] : [host]), owner.toLowerCase(), repo.toLowerCase(), `${number}.json`);
 
 export async function readReviews(ref: PrRef): Promise<StoredReview[]> {
   try {
@@ -64,6 +67,8 @@ export type CleanupReason = "merged" | "closed" | "idle" | "manual";
 export type CleanupRecord = {
   at: string;
   reason: CleanupReason;
+  /** Left out in the cleanups of before pull requests had one: they were on github.com. */
+  host?: string;
   owner: string;
   repo: string;
   /** The pull requests the run covered: one, or the layers of a stack. */

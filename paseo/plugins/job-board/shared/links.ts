@@ -38,16 +38,37 @@ export function webLink(url: string): string | null {
   return target?.kind === "web" ? target.url : null;
 }
 
-/** owner/name of a repository on GitHub from a git remote's URL, in its https or ssh form. */
+/** Whether `host`, in lower case, is GitHub's: github.com, or the `<name>.ghe.com` of an enterprise with a host of its own. */
+export const isGitHubHost = (host: string): boolean =>
+  host === "github.com" || /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com$/.test(host);
+
+/**
+ * The repository on GitHub that a git remote's URL leads to, in its https or ssh form: `owner/name`,
+ * behind its host when that is an enterprise's (`acme.ghe.com/owner/name`). The ssh user is `git` on
+ * github.com, and the enterprise's name on its own host.
+ */
 export function githubRepoOf(url: string): string | null {
   const match =
-    /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::\d+)?\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
+    /^(?:https?:\/\/(?:[^@/]+@)?([a-z0-9.-]+)\/|ssh:\/\/[^@/]+@([a-z0-9.-]+)(?::\d+)?\/|[^@/:]+@([a-z0-9.-]+):)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
       url.trim(),
     );
-  return match ? `${match[1]}/${match[2]}` : null;
+  if (!match) return null;
+  const host = match[1] ?? match[2] ?? match[3];
+  if (!isGitHubHost(host)) return null;
+  return `${host === "github.com" ? "" : `${host}/`}${match[4]}/${match[5]}`;
 }
 
-/** The page of issue or pull request `number` in `repo` (owner/name). GitHub opens a pull request there too. */
+/**
+ * The repository that `owner/name` stands for on the board of a workspace whose own one is `repo`,
+ * both named as `githubRepoOf` names them: beside `repo` when they share the owner, on github.com
+ * otherwise. An enterprise's host holds no repositories but the enterprise's.
+ */
+export function repoBeside(repo: string | null, owner: string, name: string): string {
+  const own = repo?.split("/") ?? [];
+  return own.length === 3 && own[1].toLowerCase() === owner.toLowerCase() ? `${own[0]}/${owner}/${name}` : `${owner}/${name}`;
+}
+
+/** The page of issue or pull request `number` in `repo`, named as `githubRepoOf` names it. GitHub opens a pull request there too. */
 export function issueUrl(repo: string, number: string): string {
-  return `https://github.com/${repo}/issues/${number}`;
+  return `https://${repo.split("/").length === 3 ? repo : `github.com/${repo}`}/issues/${number}`;
 }

@@ -171,7 +171,7 @@ export const answerJobRpc = defineRpc({
   output: z.object({ agentId: z.string() }),
 });
 
-/** The GitHub repository (owner/name) of the workspace's checkout, which a bare `#123` refers to. */
+/** The GitHub repository of the workspace's checkout, which a bare `#123` refers to, named as `githubRepoOf` names it. */
 export const workspaceRepoRpc = defineRpc({
   name: "workspace.repo",
   input: z.object({ workspaceId: z.string().min(1) }),

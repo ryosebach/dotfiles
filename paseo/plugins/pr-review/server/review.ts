@@ -1,4 +1,5 @@
 import { HEAD_MOVED_MESSAGE, type MergeMethod, type PrRef, type ReviewEvent, type Thread } from "../shared/contracts";
+import { prName } from "../shared/hosts";
 import { imageSourcesOf } from "../shared/images";
 import { graphql } from "./gh";
 import { forgetList } from "./github";
@@ -204,23 +205,20 @@ type RawComment = {
   } | null;
 };
 
-function key(ref: PrRef): string {
-  return `${ref.owner}/${ref.repo}#${ref.number}`;
-}
-
 /** Writes to one pull request run one at a time, so two comments never start two pending reviews. */
 const queues = new Map<string, Promise<unknown>>();
 
 function serialized<Result>(ref: PrRef, work: () => Promise<Result>): Promise<Result> {
-  const previous = queues.get(key(ref)) ?? Promise.resolve();
+  const key = prName(ref);
+  const previous = queues.get(key) ?? Promise.resolve();
   const next = previous.then(work, work);
   const settled = next.then(
     () => undefined,
     () => undefined,
   );
-  queues.set(key(ref), settled);
+  queues.set(key, settled);
   void settled.then(() => {
-    if (queues.get(key(ref)) === settled) queues.delete(key(ref));
+    if (queues.get(key) === settled) queues.delete(key);
   });
   return next;
 }
@@ -232,14 +230,14 @@ mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
 
 /** With `threadId`, a thread that is not on this pull request is refused, so a reply goes nowhere else. */
 export async function writeContext(ref: PrRef, headSha: string, threadId?: string) {
-  const data = await graphql<RawWriteContext>(threadId === undefined ? WRITE_CONTEXT_QUERY : REPLY_CONTEXT_QUERY, {
+  const data = await graphql<RawWriteContext>(ref.host, threadId === undefined ? WRITE_CONTEXT_QUERY : REPLY_CONTEXT_QUERY, {
     owner: ref.owner,
     repo: ref.repo,
     number: ref.number,
     thread: threadId,
   });
   const pr = data.repository?.pullRequest;
-  if (!pr) throw new Error(`${key(ref)} が見つかりません。`);
+  if (!pr) throw new Error(`${prName(ref)} が見つかりません。`);
   if (pr.headRefOid !== headSha) throw new Error(HEAD_MOVED_MESSAGE);
   if (threadId !== undefined && data.node?.pullRequest?.id !== pr.id) throw new Error(OTHER_THREAD_MESSAGE);
   const pending = (pr.reviews.nodes ?? []).find((review) => review?.viewerDidAuthor);
@@ -247,8 +245,8 @@ export async function writeContext(ref: PrRef, headSha: string, threadId?: strin
 }
 
 /** Starts the user's pending review, pinned to the head commit the user looked at, so line numbers mean what the user saw. */
-async function startReview(pullRequestId: string, headSha: string): Promise<string> {
-  const started = await graphql<{ addPullRequestReview: { pullRequestReview: { id: string } } }>(START_REVIEW, {
+async function startReview(ref: PrRef, pullRequestId: string, headSha: string): Promise<string> {
+  const started = await graphql<{ addPullRequestReview: { pullRequestReview: { id: string } } }>(ref.host, START_REVIEW, {
     id: pullRequestId,
     sha: headSha,
   });
@@ -257,16 +255,16 @@ async function startReview(pullRequestId: string, headSha: string): Promise<stri
 
 /** Refuses a comment that is not the user's own, not pending, or on another pull request. */
 async function assertPendingMine(ref: PrRef, commentId: string): Promise<void> {
-  const { node } = await graphql<RawComment>(COMMENT_QUERY, { id: commentId });
+  const { node } = await graphql<RawComment>(ref.host, COMMENT_QUERY, { id: commentId });
   const pr = node?.pullRequest;
   const samePr = pr?.number === ref.number && pr.repository.name === ref.repo && pr.repository.owner.login === ref.owner;
   if (!node || !samePr || node.state !== "PENDING" || node.viewerDidAuthor !== true) throw new Error(NOT_PENDING_MESSAGE);
 }
 
 export async function prThreads(ref: PrRef): Promise<{ threads: Thread[]; truncated: boolean }> {
-  const data = await graphql<RawThreads>(THREADS_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
+  const data = await graphql<RawThreads>(ref.host, THREADS_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
   const result = data.repository?.pullRequest?.reviewThreads;
-  if (!result) throw new Error(`${key(ref)} が見つかりません。`);
+  if (!result) throw new Error(`${prName(ref)} が見つかりません。`);
   const threads: Thread[] = (result.nodes ?? [])
     .filter((thread): thread is NonNullable<typeof thread> => thread !== null)
     .map((thread) => ({
@@ -299,7 +297,7 @@ export async function prThreads(ref: PrRef): Promise<{ threads: Thread[]; trunca
 export function setViewed(ref: PrRef, headSha: string, path: string, viewed: boolean): Promise<void> {
   return serialized(ref, async () => {
     const { id } = await writeContext(ref, headSha);
-    await graphql(viewed ? MARK_VIEWED : UNMARK_VIEWED, { id, path });
+    await graphql(ref.host, viewed ? MARK_VIEWED : UNMARK_VIEWED, { id, path });
   });
 }
 
@@ -314,8 +312,8 @@ export function addComment(
   return serialized(ref, async () => {
     const context = await writeContext(ref, headSha);
     const startedHere = context.pendingReviewId === null;
-    const reviewId = context.pendingReviewId ?? (await startReview(context.id, headSha));
-    const added = await graphql<{ addPullRequestReviewThread: { thread: { id: string } | null } }>(ADD_THREAD, {
+    const reviewId = context.pendingReviewId ?? (await startReview(ref, context.id, headSha));
+    const added = await graphql<{ addPullRequestReviewThread: { thread: { id: string } | null } }>(ref.host, ADD_THREAD, {
       reviewId,
       path: comment.path,
       line: comment.line,
@@ -327,7 +325,7 @@ export function addComment(
     });
     if (!added.addPullRequestReviewThread.thread) {
       // Leave no empty pending review behind when this comment was the reason to start it.
-      if (startedHere) await graphql(DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
+      if (startedHere) await graphql(ref.host, DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
       throw new Error(LINE_OUTSIDE_DIFF_MESSAGE);
     }
   });
@@ -344,7 +342,7 @@ export function replyToThread(ref: PrRef, headSha: string, threadId: string, bod
     const context = await writeContext(ref, headSha, threadId);
     if (mode === "now") {
       if (context.pendingReviewId) throw new Error(PENDING_REVIEW_EXISTS_MESSAGE);
-      const data = await graphql<RawReply>(REPLY_NOW, { threadId, body });
+      const data = await graphql<RawReply>(ref.host, REPLY_NOW, { threadId, body });
       const comment = data.addPullRequestReviewThreadReply?.comment;
       if (!comment) throw new Error(REPLY_REFUSED_MESSAGE);
       // The review GitHub made for the reply shows in the list's review state.
@@ -352,15 +350,15 @@ export function replyToThread(ref: PrRef, headSha: string, threadId: string, bod
       return { pending: comment.state === "PENDING" };
     }
     const startedHere = context.pendingReviewId === null;
-    const reviewId = context.pendingReviewId ?? (await startReview(context.id, headSha));
+    const reviewId = context.pendingReviewId ?? (await startReview(ref, context.id, headSha));
     try {
-      const data = await graphql<RawReply>(REPLY_IN_REVIEW, { threadId, reviewId, body });
+      const data = await graphql<RawReply>(ref.host, REPLY_IN_REVIEW, { threadId, reviewId, body });
       const comment = data.addPullRequestReviewThreadReply?.comment;
       if (!comment) throw new Error(REPLY_REFUSED_MESSAGE);
       return { pending: comment.state === "PENDING" };
     } catch (error) {
       // Leave no empty pending review behind when this reply was the reason to start it.
-      if (startedHere) await graphql(DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
+      if (startedHere) await graphql(ref.host, DELETE_REVIEW, { id: reviewId }).catch(() => undefined);
       throw error;
     }
   });
@@ -385,16 +383,16 @@ type RawResolved = {
  */
 export function setThreadResolved(ref: PrRef, threadId: string, resolved: boolean): Promise<{ resolved: boolean }> {
   return serialized(ref, async () => {
-    const data = await graphql<RawThreadState>(THREAD_STATE_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number, thread: threadId });
+    const data = await graphql<RawThreadState>(ref.host, THREAD_STATE_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number, thread: threadId });
     const pr = data.repository?.pullRequest;
-    if (!pr) throw new Error(`${key(ref)} が見つかりません。`);
+    if (!pr) throw new Error(`${prName(ref)} が見つかりません。`);
     const thread = data.node;
     if (!thread || thread.pullRequest?.id !== pr.id) throw new Error(OTHER_THREAD_MESSAGE);
     if (thread.isResolved === resolved) return { resolved };
     if (resolved ? thread.viewerCanResolve !== true : thread.viewerCanUnresolve !== true) {
       throw new Error(resolved ? CANNOT_RESOLVE_MESSAGE : CANNOT_UNRESOLVE_MESSAGE);
     }
-    const result = await graphql<RawResolved>(resolved ? RESOLVE_THREAD : UNRESOLVE_THREAD, { thread: threadId });
+    const result = await graphql<RawResolved>(ref.host, resolved ? RESOLVE_THREAD : UNRESOLVE_THREAD, { thread: threadId });
     const after = (resolved ? result.resolveReviewThread : result.unresolveReviewThread)?.thread?.isResolved;
     if (after !== resolved) throw new Error(RESOLVE_REFUSED_MESSAGE);
     return { resolved: after };
@@ -408,14 +406,14 @@ export function setThreadResolved(ref: PrRef, threadId: string, resolved: boolea
  */
 export function postComment(ref: PrRef, body: string): Promise<{ url: string | null }> {
   return serialized(ref, async () => {
-    const data = await graphql<{ repository: { pullRequest: { id: string } | null } | null }>(PR_ID_QUERY, {
+    const data = await graphql<{ repository: { pullRequest: { id: string } | null } | null }>(ref.host, PR_ID_QUERY, {
       owner: ref.owner,
       repo: ref.repo,
       number: ref.number,
     });
     const id = data.repository?.pullRequest?.id;
-    if (!id) throw new Error(`${key(ref)} が見つかりません。`);
-    const posted = await graphql<{ addComment: { commentEdge: { node: { url: string } | null } | null } | null }>(ADD_PR_COMMENT, { id, body });
+    if (!id) throw new Error(`${prName(ref)} が見つかりません。`);
+    const posted = await graphql<{ addComment: { commentEdge: { node: { url: string } | null } | null } | null }>(ref.host, ADD_PR_COMMENT, { id, body });
     return { url: posted.addComment?.commentEdge?.node?.url ?? null };
   });
 }
@@ -423,14 +421,14 @@ export function postComment(ref: PrRef, body: string): Promise<{ url: string | n
 export function editComment(ref: PrRef, commentId: string, body: string): Promise<void> {
   return serialized(ref, async () => {
     await assertPendingMine(ref, commentId);
-    await graphql(EDIT_COMMENT, { id: commentId, body });
+    await graphql(ref.host, EDIT_COMMENT, { id: commentId, body });
   });
 }
 
 export function deleteComment(ref: PrRef, commentId: string): Promise<void> {
   return serialized(ref, async () => {
     await assertPendingMine(ref, commentId);
-    await graphql(DELETE_COMMENT, { id: commentId });
+    await graphql(ref.host, DELETE_COMMENT, { id: commentId });
   });
 }
 
@@ -452,14 +450,14 @@ export function submitReview(
     const text = body.trim() === "" ? undefined : body;
     let url: string | null;
     if (context.pendingReviewId) {
-      const data = await graphql<{ submitPullRequestReview: { pullRequestReview: { url: string } | null } }>(SUBMIT_PENDING, {
+      const data = await graphql<{ submitPullRequestReview: { pullRequestReview: { url: string } | null } }>(ref.host, SUBMIT_PENDING, {
         reviewId: context.pendingReviewId,
         event,
         body: text,
       });
       url = data.submitPullRequestReview.pullRequestReview?.url ?? null;
     } else {
-      const data = await graphql<{ addPullRequestReview: { pullRequestReview: { url: string } | null } }>(SUBMIT_NEW, {
+      const data = await graphql<{ addPullRequestReview: { pullRequestReview: { url: string } | null } }>(ref.host, SUBMIT_NEW, {
         id: context.id,
         sha: headSha,
         event,
@@ -480,7 +478,7 @@ export function submitReview(
 export function mergePr(ref: PrRef, headSha: string, method: MergeMethod): Promise<void> {
   return serialized(ref, async () => {
     const { id } = await writeContext(ref, headSha);
-    const result = await graphql<{ mergePullRequest: { pullRequest: { merged: boolean } | null } | null }>(MERGE_PR, {
+    const result = await graphql<{ mergePullRequest: { pullRequest: { merged: boolean } | null } | null }>(ref.host, MERGE_PR, {
       id,
       head: headSha,
       method,

@@ -9,12 +9,13 @@
  *   the code blocks are. Paseo's Markdown draws no HTML.
  * - An image becomes a link to the image, which opens in the browser instead of loading.
  * - `#123` and `owner/repo#123`, GitHub's references to an issue or a pull request, become links,
- *   `#123` to the repository of the workspace's checkout when it is on GitHub.
+ *   `#123` to the repository of the workspace's checkout when it is on GitHub, github.com or an
+ *   enterprise's own host.
  *
  * This module imports nothing but the board's link rules, so that the tests can load it.
  */
 
-import { issueUrl, webLink } from "../shared/links";
+import { issueUrl, repoBeside, webLink } from "../shared/links";
 
 const ZWSP = "\u200b";
 
@@ -49,7 +50,7 @@ function referenceUrl(
   const before = text[at - 1] ?? "";
   const after = text[at + length] ?? "";
   if (STUCK_AFTER.test(after) || (ref.owner ? STUCK_BEFORE_REPO : STUCK_BEFORE).test(before)) return null;
-  const target = ref.owner ? `${ref.owner}/${ref.name}` : repo;
+  const target = ref.owner && ref.name ? repoBeside(repo, ref.owner, ref.name) : repo;
   return target ? issueUrl(target, ref.number) : null;
 }
 
@@ -227,8 +228,8 @@ function linkReferences(line: string, repo: string | null): string {
 
 /**
  * A job's detail made ready for Paseo's Markdown view: links that do not lead to a web page broken,
- * images made links, and references to GitHub linked. `repo` (owner/name) is the repository a bare
- * `#123` belongs to; without it, `#123` stays text.
+ * images made links, and references to GitHub linked. `repo` is the repository a bare `#123` belongs
+ * to, named as `githubRepoOf` names it; without it, `#123` stays text.
  */
 export function cleanDetail(markdown: string, repo: string | null): string {
   const lines = safeLinks(markdown.replace(/\r\n?/g, "\n")).split("\n");
