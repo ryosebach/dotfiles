@@ -86,10 +86,12 @@ export type AgentRecord = z.infer<typeof agentSchema>;
 export const historySchema = z.object({
   state: z.enum(JOB_STATES),
   at: z.string(),
-  /** The id of the agent that set the state, or null when the user did: ticked the job done, or replied. */
+  /** The id of the agent that set the state, or null when the user did: ticked the job done, took that back, or replied. */
   by: z.string().nullable(),
   /** True when the user's reply from the board set the state. */
   answered: z.boolean().optional().catch(undefined),
+  /** True when the user took back ticking the job done, which put it back in the state. */
+  undone: z.boolean().optional().catch(undefined),
 });
 export type HistoryEntry = z.infer<typeof historySchema>;
 
@@ -116,6 +118,9 @@ export const jobSchema = z.object({
 });
 export type Job = z.infer<typeof jobSchema>;
 
+/** True for a job that is done because the user ticked it, which the user can take back. */
+export const tickedByUser = (job: Pick<Job, "state" | "checkedByUser">) => job.state === "done" && job.checkedByUser;
+
 export const boardSchema = z.object({
   /** Number for the next new job. Never reused, even after old done jobs are dropped. */
   nextId: z.number().int().positive(),
@@ -131,14 +136,36 @@ export function parseBoard(raw: unknown): Board {
   return parsed.success ? parsed.data : EMPTY_BOARD;
 }
 
-/** Marks jobs done on behalf of the user, from the board. */
+/** Marks jobs done on behalf of the user, from the board. Returns the jobs that were not done yet. */
 export const tickJobsRpc = defineRpc({
   name: "jobs.tick",
   input: z.object({
     workspaceId: z.string().min(1),
     ids: z.array(z.number().int().positive()).min(1).max(LIMITS.openJobs),
   }),
-  output: z.object({ ticked: z.number().int() }),
+  output: z.object({ ticked: z.array(z.number().int()) }),
+});
+
+/** What came of taking back the user's ticks. */
+export const untickResultSchema = z.object({
+  /** The jobs put back, each with the state it is in again. */
+  restored: z.array(z.object({ id: z.number().int(), state: z.enum(JOB_STATES) })),
+  /**
+   * The jobs left as they are, because an agent changed them since the tick, each with the state it
+   * is in now, or null when it is gone from the board.
+   */
+  kept: z.array(z.object({ id: z.number().int(), state: z.enum(JOB_STATES).nullable() })),
+});
+export type UntickResult = z.infer<typeof untickResultSchema>;
+
+/** Takes back the user's ticks: puts jobs the user marked done back in the state they had before. */
+export const untickJobsRpc = defineRpc({
+  name: "jobs.untick",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    ids: z.array(z.number().int().positive()).min(1).max(LIMITS.openJobs),
+  }),
+  output: untickResultSchema,
 });
 
 /**

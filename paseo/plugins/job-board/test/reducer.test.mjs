@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EMPTY_BOARD, LIMITS } from "../shared/board.ts";
-import { answerJob, answerMessage, answerTarget, applyChanges, boardBytes, boardText, checkItem, tickJobs } from "../server/reducer.ts";
+import { answerJob, answerMessage, answerTarget, applyChanges, boardBytes, boardText, checkItem, tickJobs, untickJobs } from "../server/reducer.ts";
 
 const T1 = "2026-12-22T01:00:00.000Z";
 const T2 = "2026-12-22T02:00:00.000Z";
@@ -116,9 +116,9 @@ test("a link the board would not open fails the call and changes nothing", () =>
 });
 
 test("ticking a job done records the user in its history", () => {
-  const board = applyChanges(EMPTY_BOARD, [{ title: "Job", state: "to-check" }], T1, alice);
-  const { board: ticked, ticked: count } = tickJobs(board, [1, 9], T2);
-  assert.equal(count, 1);
+  const board = applyChanges(EMPTY_BOARD, [{ title: "Job", state: "to-check" }, { title: "Finished", state: "done" }], T1, alice);
+  const { board: ticked, ticked: ids } = tickJobs(board, [1, 2, 9], T2);
+  assert.deepEqual(ids, [1], "a job already done and one not on the board are not the user's to put back");
   assert.equal(ticked.jobs[0].state, "done");
   assert.equal(ticked.jobs[0].checkedByUser, true);
   assert.deepEqual(ticked.jobs[0].history.at(-1), { state: "done", at: T2, by: null });
@@ -239,4 +239,136 @@ test("a reply changes nothing when the job moved on or went meanwhile", () => {
   board = applyChanges(board, [{ id: 1, state: "done" }], T2, alice);
   assert.equal(answerJob(board, 1, T3), board, "the same board comes back, so the store saves nothing");
   assert.equal(answerJob(board, 9, T3), board);
+});
+
+/** A board with one job per state, the user's tick on those named, at T2. */
+function tickedBoard(states, ids = states.map((_, index) => index + 1)) {
+  const board = applyChanges(EMPTY_BOARD, states.map((state, index) => ({ title: `Job ${index + 1}`, state })), T1, alice);
+  return tickJobs(board, ids, T2).board;
+}
+
+test("a job the user ticked goes back to the state it had, with that in its history", () => {
+  const board = tickedBoard(["needs-you", "to-check"]);
+  const before = structuredClone(board);
+  const { board: back, restored, kept } = untickJobs(board, [1], T3);
+  assert.deepEqual(restored, [{ id: 1, state: "needs-you" }]);
+  assert.deepEqual(kept, []);
+  const [job, other] = back.jobs;
+  assert.equal(job.state, "needs-you");
+  assert.equal(job.checkedByUser, false);
+  assert.equal(job.updatedAt, T3);
+  assert.deepEqual(job.history, [
+    { state: "needs-you", at: T1, by: "agent-a" },
+    { state: "done", at: T2, by: null },
+    { state: "needs-you", at: T3, by: null, undone: true },
+  ]);
+  assert.deepEqual(job.agent, alice, "the agent in charge stays, so a reply still reaches it");
+  assert.equal(other, board.jobs[1], "other jobs stay as they were");
+  assert.deepEqual(board, before, "the board given is left as it was");
+});
+
+test("jobs ticked at once go back at once, each to its own state", () => {
+  const { board, restored, kept } = untickJobs(tickedBoard(["to-check", "needs-you", "to-check"]), [1, 2, 3, 3], T3);
+  assert.deepEqual(restored, [
+    { id: 1, state: "to-check" },
+    { id: 2, state: "needs-you" },
+    { id: 3, state: "to-check" },
+  ]);
+  assert.deepEqual(kept, []);
+  assert.deepEqual(board.jobs.map((job) => job.state), ["to-check", "needs-you", "to-check"]);
+});
+
+test("a job an agent took up as the user ticked it goes back to being worked on", () => {
+  // The user saw the job as one to check; the tick arrived after the agent had moved it on.
+  const board = applyChanges(tickedBoard(["to-check"], []), [{ id: 1, state: "running" }], T2, alice);
+  const { restored } = untickJobs(tickJobs(board, [1], T3).board, [1], T3);
+  assert.deepEqual(restored, [{ id: 1, state: "running" }]);
+});
+
+test("a job ticked before jobs had a history goes back to be checked", () => {
+  const saved = { nextId: 2, jobs: [{ id: 1, title: "Old", state: "done", note: "", checkedByUser: true, updatedAt: T1 }] };
+  const { board, restored } = untickJobs(saved, [1], T3);
+  assert.deepEqual(restored, [{ id: 1, state: "to-check" }]);
+  assert.deepEqual(board.jobs[0].history, [{ state: "to-check", at: T3, by: null, undone: true }]);
+});
+
+test("only the user's own tick is taken back", () => {
+  let board = applyChanges(EMPTY_BOARD, [{ title: "The agent's", state: "done" }, { title: "Open" }], T1, alice);
+  let result = untickJobs(board, [1, 2, 9], T3);
+  assert.equal(result.board, board, "the same board comes back, so the store saves nothing");
+  assert.deepEqual(result.restored, []);
+  assert.deepEqual(result.kept, [
+    { id: 1, state: "done" },
+    { id: 2, state: "running" },
+    { id: 9, state: null },
+  ]);
+  // An agent that marks a job done again makes it the agent's.
+  board = applyChanges(tickedBoard(["to-check"]), [{ id: 1, state: "done" }], T3, alice);
+  result = untickJobs(board, [1], T3);
+  assert.equal(result.board, board);
+  assert.deepEqual(result.kept, [{ id: 1, state: "done" }]);
+});
+
+test("a job an agent changed since the tick stays, and the others go back", () => {
+  const board = applyChanges(tickedBoard(["to-check", "to-check", "needs-you"]), [{ id: 2, state: "running" }], T3, bob);
+  const { board: back, restored, kept } = untickJobs(board, [1, 2, 3], T3);
+  assert.deepEqual(restored, [{ id: 1, state: "to-check" }, { id: 3, state: "needs-you" }]);
+  assert.deepEqual(kept, [{ id: 2, state: "running" }]);
+  assert.equal(back.jobs[1], board.jobs[1]);
+});
+
+test("a note an agent added since the tick does not hold the job back", () => {
+  const board = applyChanges(tickedBoard(["needs-you"]), [{ id: 1, note: "merged" }], T3, bob);
+  const { board: back, restored } = untickJobs(board, [1], T3);
+  assert.deepEqual(restored, [{ id: 1, state: "needs-you" }]);
+  assert.equal(back.jobs[0].note, "merged");
+});
+
+test("taking a tick back twice does no harm", () => {
+  const { board } = untickJobs(tickedBoard(["needs-you"]), [1], T3);
+  const again = untickJobs(board, [1], T3);
+  assert.deepEqual(again.restored, [{ id: 1, state: "needs-you" }]);
+  assert.deepEqual(again.kept, []);
+  assert.equal(again.board, board, "the same board comes back, so the store saves nothing");
+});
+
+test("a job ticked and put back many times keeps its state and a short history", () => {
+  let board = applyChanges(EMPTY_BOARD, [{ title: "Job", state: "needs-you" }], T1, alice);
+  for (let round = 0; round < 4; round += 1) {
+    board = untickJobs(tickJobs(board, [1], T2).board, [1], T3).board;
+    assert.equal(board.jobs[0].state, "needs-you");
+    assert.ok(board.jobs[0].history.length <= LIMITS.history);
+  }
+  assert.deepEqual(board.jobs[0].history.map((entry) => entry.state), ["needs-you", "done", "needs-you", "done", "needs-you"]);
+});
+
+test("a tick is not taken back when the board has no room for another open job", () => {
+  let board = tickedBoard(["to-check", "to-check"]);
+  const open = Array.from({ length: LIMITS.openJobs - 1 }, (_, index) => ({ title: `Open ${index + 1}` }));
+  board = applyChanges(board, open, T3, alice);
+  const before = structuredClone(board);
+  assert.throws(() => untickJobs(board, [1, 2], T3), /未完了のジョブは 50 件まで/);
+  assert.deepEqual(board, before);
+  assert.deepEqual(untickJobs(board, [1], T3).restored, [{ id: 1, state: "to-check" }], "one still fits");
+});
+
+test("a job put back in a full board takes the room of the oldest done job", () => {
+  let board = applyChanges(EMPTY_BOARD, [{ title: "Old", state: "done" }, { title: "Ticked", state: "to-check" }, { title: "Filler" }], T1, alice);
+  board = tickJobs(board, [2], T2).board;
+  // Fill the board to the byte, so that the entry the job gets in its history no longer fits.
+  board.jobs[2].detail = "";
+  board.jobs[2].detail = "x".repeat(LIMITS.boardBytes - boardBytes(board));
+  assert.equal(boardBytes(board), LIMITS.boardBytes);
+  const { board: back } = untickJobs(board, [2], T3);
+  assert.deepEqual(back.jobs.map((job) => job.title), ["Ticked", "Filler"]);
+  assert.ok(boardBytes(back) <= LIMITS.boardBytes);
+});
+
+test("the agent's text says that the user put a job back, until its state changes", () => {
+  let { board } = untickJobs(tickedBoard(["to-check", "to-check"]), [1], T3);
+  assert.equal(boardText(board), "#1 [to-check] Job 1 [the user ticked it done, then took that back]\nDone: #2 Job 2 [ticked by the user]");
+  board = applyChanges(board, [{ id: 1, note: "look again" }], T3, alice);
+  assert.match(boardText(board), /^#1 \[to-check\] Job 1 \(look again\) \[the user ticked it done, then took that back\]$/m);
+  board = applyChanges(board, [{ id: 1, state: "running" }], T3, alice);
+  assert.match(boardText(board), /^#1 \[running\] Job 1 \(look again\)$/m);
 });

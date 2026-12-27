@@ -2,12 +2,12 @@ import { useWorkspace, type PluginScreenProps, type WorkspaceRef } from "@getpas
 import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { memo, useMemo } from "react";
 import { Text, View } from "react-native";
-import { waitsOnUser, type JobState } from "../shared/board";
+import { tickedByUser, waitsOnUser, type JobState } from "../shared/board";
 import { boardColumns, boardOfWorkspace, mentionsReference, type Column, type Grouping, type JobEntry } from "./board-data";
 import { JobCard } from "./job-card";
 import { useRepo, type Navigation } from "./links";
 import { STATE_STYLES, stateTone } from "./palette";
-import { useTick } from "./use-board";
+import { useTick, type Ticked } from "./use-board";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -34,6 +34,7 @@ export function KanbanBoard({
   theme,
   navigation,
   onOpen,
+  onTicked,
 }: {
   entries: readonly JobEntry[];
   workspaces: ReadonlyMap<string, WorkspaceRef>;
@@ -45,6 +46,8 @@ export function KanbanBoard({
   theme: Theme;
   navigation: Navigation;
   onOpen: (workspaceId: string, id: number, answer: boolean) => void;
+  /** Told the jobs the user ticked done on the board. */
+  onTicked: (ticked: Ticked) => void;
 }) {
   const columns = useMemo(
     () => boardColumns(entries, showDone ? [...OPEN_STATES, "done"] : OPEN_STATES, grouping, order, DONE_LIMIT),
@@ -59,6 +62,7 @@ export function KanbanBoard({
       theme={theme}
       navigation={navigation}
       onOpen={onOpen}
+      onTicked={onTicked}
       style={compact ? undefined : { flex: 1, minWidth: 260, maxWidth: 440 }}
     />
   ));
@@ -77,6 +81,7 @@ const ColumnView = memo(function ColumnView({
   theme,
   navigation,
   onOpen,
+  onTicked,
   style,
 }: {
   column: Column;
@@ -85,6 +90,7 @@ const ColumnView = memo(function ColumnView({
   theme: Theme;
   navigation: Navigation;
   onOpen: (workspaceId: string, id: number, answer: boolean) => void;
+  onTicked: (ticked: Ticked) => void;
   style?: { flex: number; minWidth: number; maxWidth: number };
 }) {
   const tone = useMemo(() => stateTone(column.state, theme.colors), [column.state, theme]);
@@ -127,6 +133,7 @@ const ColumnView = memo(function ColumnView({
                 theme={theme}
                 navigation={navigation}
                 onOpen={onOpen}
+                onTicked={onTicked}
               />
             ) : null;
           })}
@@ -165,7 +172,7 @@ function ProjectLaneTitle({ name, theme }: { name: string; theme: Theme }) {
   );
 }
 
-/** A job on the board, read from its own workspace's board; it ticks done and opens there too. */
+/** A job on the board, read from its own workspace's board; it ticks done, goes back and opens there too. */
 const KanbanCard = memo(function KanbanCard({
   entry,
   workspace,
@@ -173,6 +180,7 @@ const KanbanCard = memo(function KanbanCard({
   theme,
   navigation,
   onOpen,
+  onTicked,
 }: {
   entry: JobEntry;
   workspace: WorkspaceRef;
@@ -180,11 +188,12 @@ const KanbanCard = memo(function KanbanCard({
   theme: Theme;
   navigation: Navigation;
   onOpen: (workspaceId: string, id: number, answer: boolean) => void;
+  onTicked: (ticked: Ticked) => void;
 }) {
   const job = useWorkspace(workspace, (snapshot) => boardOfWorkspace(snapshot).jobs.find((candidate) => candidate.id === entry.id) ?? null);
   const place = useWorkspace(workspace, (snapshot) => snapshot.title || snapshot.name);
   const repo = useRepo(entry.workspaceId, job ? mentionsReference([job]) : false);
-  const tick = useTick(entry.workspaceId);
+  const tick = useTick(entry.workspaceId, onTicked);
   if (!job) return null;
   return (
     <JobCard
@@ -195,6 +204,7 @@ const KanbanCard = memo(function KanbanCard({
       pending={tick.pending.includes(job.id)}
       onOpen={(id, answer) => onOpen(entry.workspaceId, id, answer)}
       onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
+      onUndo={tickedByUser(job) ? () => tick.undo([job.id]) : undefined}
       place={showPlace ? (place ?? undefined) : undefined}
     />
   );
