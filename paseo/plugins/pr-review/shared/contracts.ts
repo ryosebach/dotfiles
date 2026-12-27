@@ -205,6 +205,8 @@ export type ThreadComment = z.infer<typeof threadCommentSchema>;
 export const threadSchema = z.object({
   id: z.string(),
   path: z.string(),
+  /** Whether it is on the file as a whole, and so on no line. */
+  wholeFile: z.boolean().default(false),
   /** The last commented line. Null when the lines are no longer in the diff. */
   line: z.number().int().nullable(),
   /** LEFT (the old file) or RIGHT (the new file). */

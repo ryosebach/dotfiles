@@ -27,16 +27,17 @@ export function filterFiles<File extends FilterableFile>(files: readonly File[],
 
 /**
  * Whether the diff of a file waits among all the files until the user asks for it, as on GitHub: a
- * generated file's does, unless there is something to read on it, such as a comment.
+ * generated file's does, unless there is something to read in it, such as a comment on a line.
  */
 export const isHeldBack = (file: { generated: boolean; hasPatch: boolean }, discussed: boolean): boolean => file.generated && file.hasPatch && !discussed;
 
 /**
- * The files with something to read on them: a comment that is not resolved, or a suggestion. A file
- * that was among them stays, so that settling the last one does not take away the diff being read.
+ * The files with something to read in their diffs: a comment on a line that is not resolved, or a
+ * suggestion. A comment on a file as a whole can be read without the diff. A file that was among them
+ * stays, so that settling the last one does not take away the diff being read.
  */
-export function discussedFiles(before: ReadonlySet<string>, threads: readonly { path: string; resolved: boolean }[], suggestions: readonly { path: string }[]): ReadonlySet<string> {
-  const paths = [...threads.filter((thread) => !thread.resolved), ...suggestions].map(({ path }) => path);
+export function discussedFiles(before: ReadonlySet<string>, threads: readonly { path: string; wholeFile: boolean; resolved: boolean }[], suggestions: readonly { path: string }[]): ReadonlySet<string> {
+  const paths = [...threads.filter((thread) => !thread.resolved && !thread.wholeFile), ...suggestions].map(({ path }) => path);
   return paths.every((path) => before.has(path)) ? before : new Set([...before, ...paths]);
 }
 

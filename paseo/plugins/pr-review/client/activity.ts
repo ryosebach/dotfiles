@@ -94,7 +94,7 @@ function lineText(kind: Kind, who: string, details: string[]): string {
       return `${who} がレビュー${times}`;
     case "line-comment": {
       const files = [...new Set(details)];
-      return `${who} が ${files.length === 1 ? files[0] : `${files.length} ファイル`} に行コメント${times}`;
+      return `${who} が ${files.length === 1 ? files[0] : `${files.length} ファイル`} にコメント${times}`;
     }
   }
 }

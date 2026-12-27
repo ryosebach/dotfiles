@@ -6,6 +6,7 @@
 
 export type PlaceableThread = {
   path: string;
+  wholeFile: boolean;
   line: number | null;
   side: string;
   outdated: boolean;
@@ -18,18 +19,24 @@ export function lineKey(side: string, line: number): string {
 }
 
 /**
- * Splits the threads of one file into those that sit on a line of the current diff and those that
- * do not, such as outdated threads and threads on lines the diff no longer shows.
+ * Splits the threads of one file into those on the file as a whole, those that sit on a line of the
+ * current diff, and those that do not, such as outdated threads and threads on lines the diff no
+ * longer shows.
  */
 export function placeThreads<Thread extends PlaceableThread>(
   threads: readonly Thread[],
   path: string,
   diffLines: ReadonlySet<string>,
-): { byLine: Map<string, Thread[]>; elsewhere: Thread[] } {
+): { wholeFile: Thread[]; byLine: Map<string, Thread[]>; elsewhere: Thread[] } {
+  const wholeFile: Thread[] = [];
   const byLine = new Map<string, Thread[]>();
   const elsewhere: Thread[] = [];
   for (const thread of threads) {
     if (thread.path !== path) continue;
+    if (thread.wholeFile) {
+      wholeFile.push(thread);
+      continue;
+    }
     const key = thread.line === null ? null : lineKey(thread.side, thread.line);
     if (thread.outdated || key === null || !diffLines.has(key)) {
       elsewhere.push(thread);
@@ -39,7 +46,7 @@ export function placeThreads<Thread extends PlaceableThread>(
     if (placed) placed.push(thread);
     else byLine.set(key, [thread]);
   }
-  return { byLine, elsewhere };
+  return { wholeFile, byLine, elsewhere };
 }
 
 /** Comments in the user's review that has not been submitted yet. */

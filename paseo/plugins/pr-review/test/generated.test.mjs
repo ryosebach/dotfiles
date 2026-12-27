@@ -115,8 +115,8 @@ test("the screen gets them marked, and holds their diffs back unless there is so
   assert.equal(isHeldBack({ ...client, hasPatch: false }, false), false);
 });
 
-test("a comment or a suggestion makes a file one to read, and settling the last one does not take that back", () => {
-  const thread = (path, resolved = false) => ({ path, resolved });
+test("a comment on a line or a suggestion makes a file one to read, and settling the last one does not take that back", () => {
+  const thread = (path, resolved = false) => ({ path, wholeFile: false, resolved });
   const none = new Set();
   const before = discussedFiles(none, [thread("go.sum"), thread("web/pnpm-lock.yaml", true)], [{ path: "api/client.ts" }]);
   assert.deepEqual([...before], ["go.sum", "api/client.ts"]);
@@ -126,4 +126,6 @@ test("a comment or a suggestion makes a file one to read, and settling the last 
   assert.equal(discussedFiles(before, [thread("go.sum")], [{ path: "api/client.ts" }]), before);
   // One more file with a comment.
   assert.deepEqual([...discussedFiles(before, [thread("package-lock.json")], [])], ["go.sum", "api/client.ts", "package-lock.json"]);
+  // One on the file as a whole is shown above the diff, and so above what stands in for that.
+  assert.equal(discussedFiles(before, [{ ...thread("uv.lock"), wholeFile: true }], []), before);
 });

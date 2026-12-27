@@ -11,7 +11,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
       reviewThreads(first: 100) {
         totalCount
         nodes {
-          id path line diffSide startLine startDiffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
+          id path subjectType line diffSide startLine startDiffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
           comments(first: 50) { nodes { id body bodyHTML createdAt state viewerDidAuthor author { login avatarUrl(size: 64) } } }
         }
       }
@@ -158,6 +158,7 @@ type RawThreads = {
         nodes: ({
           id: string;
           path: string;
+          subjectType: "LINE" | "FILE";
           line: number | null;
           diffSide: string;
           startLine: number | null;
@@ -270,7 +271,9 @@ export async function prThreads(ref: PrRef): Promise<{ threads: Thread[]; trunca
     .map((thread) => ({
       id: thread.id,
       path: thread.path,
-      line: thread.line,
+      wholeFile: thread.subjectType === "FILE",
+      // GitHub gives line 1 to a thread on a file as a whole.
+      line: thread.subjectType === "FILE" ? null : thread.line,
       side: thread.diffSide,
       startLine: thread.startLine,
       startSide: thread.startDiffSide,

@@ -1,4 +1,4 @@
-import { FlatList, Icon, Loading } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, ScrollView } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
@@ -602,6 +602,8 @@ export function DiffPane({
   const fileSuggestions = useMemo(() => suggestionsByLine(suggestions, file.path), [suggestions, file.path]);
 
   const message = patchMessage(theme, file, patch, stale);
+  const onFile =
+    comments.placed.wholeFile.length > 0 ? <WholeFileThreads theme={theme} threads={comments.placed.wholeFile} state={comments.threadState} /> : null;
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
       <View style={{ borderBottomWidth: 1, borderColor: theme.colors.border }}>
@@ -612,7 +614,17 @@ export function DiffPane({
           </View>
         ) : null}
       </View>
-      {message ?? (
+      {message ? (
+        // A file that GitHub gives no diff of, such as an image, can have comments all the same.
+        onFile ? (
+          <ScrollView style={{ flex: 1 }}>
+            {onFile}
+            {message}
+          </ScrollView>
+        ) : (
+          message
+        )
+      ) : (
         <FlatList
           ref={keyScroll.listRef}
           {...keyScroll.listProps}
@@ -624,9 +636,12 @@ export function DiffPane({
           // While a drag is on, the text under the pointer is not selected.
           style={comments.dragging ? NO_SELECT : undefined}
           ListHeaderComponent={
-            comments.placed.elsewhere.length > 0 ? (
-              <ElsewhereThreads theme={theme} threads={comments.placed.elsewhere} state={comments.threadState} />
-            ) : null
+            <>
+              {onFile}
+              {comments.placed.elsewhere.length > 0 ? (
+                <ElsewhereThreads theme={theme} threads={comments.placed.elsewhere} state={comments.threadState} />
+              ) : null}
+            </>
           }
           renderItem={({ item, index }) => (
             <RowItem
@@ -951,6 +966,9 @@ function FileSection({
       <FileHeader theme={theme} file={file} onToggleViewed={onToggleViewed} collapsed={collapsed} onToggleCollapsed={onToggleCollapsed} />
       {collapsed ? null : (
         <View style={{ borderTopWidth: 1, borderColor: theme.colors.border }}>
+          {comments.placed.wholeFile.length > 0 ? (
+            <WholeFileThreads theme={theme} threads={comments.placed.wholeFile} state={comments.threadState} />
+          ) : null}
           {instead ?? (
             <>
               {comments.placed.elsewhere.length > 0 ? (
@@ -1155,6 +1173,17 @@ const DiffLine = memo(function DiffLine({
   );
 });
 
+/** Comments on the file as a whole, above its diff or what stands in for that, as on GitHub. */
+function WholeFileThreads({ theme, threads, state }: { theme: Theme; threads: Thread[]; state: ThreadState }) {
+  return (
+    <View style={{ paddingHorizontal: 10, paddingVertical: 4, borderBottomWidth: 1, borderColor: theme.colors.border }}>
+      {threads.map((thread) => (
+        <ThreadCard key={thread.id} theme={theme} thread={thread} state={state} indent={0} />
+      ))}
+    </View>
+  );
+}
+
 function ElsewhereThreads({ theme, threads, state }: { theme: Theme; threads: Thread[]; state: ThreadState }) {
   const [open, setOpen] = useState(false);
   return (
@@ -1183,8 +1212,8 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
   const range = threadRange(thread);
   // What a suggested change in a comment of the thread would replace: the new file's lines it is on.
   const suggestionBase = useMemo(() => (range ? suggestedLinesOf(state.rows, range) : null), [state.rows, thread.line, thread.startLine, thread.side, thread.startSide]);
-  // Inline threads sit under their last line, so only a range or a thread elsewhere needs a label.
-  const label = range && (indent === 0 || !isSingleLine(range)) ? rangeLabel(range) : null;
+  // Inline threads sit under their last line, so only a range or a thread that is not inline needs a label.
+  const label = thread.wholeFile ? "ファイル全体へのコメント" : range && (indent === 0 || !isSingleLine(range)) ? rangeLabel(range) : null;
   // "引用して返信" puts the quote in the reply field, which then takes the focus.
   const [quoteRequest, setQuoteRequest] = useState(0);
   const quote = (body: string) => {
@@ -1195,7 +1224,8 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
     <View
       style={{
         marginLeft: indent,
-        marginRight: 8,
+        // Without an indent the card is in a box that keeps it off both edges.
+        marginRight: indent === 0 ? 0 : 8,
         marginVertical: 6,
         padding: 10,
         gap: 10,

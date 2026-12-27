@@ -652,6 +652,7 @@ const ThreadEntry = memo(function ThreadEntry({
             {place}
           </Text>
           <Text style={muted}>
+            {thread.wholeFile ? "ファイル全体  ·  " : ""}
             {thread.resolved ? "解決済み  ·  " : ""}
             {thread.outdated ? "古い差分  ·  " : ""}
             {timeAgo(at)}
