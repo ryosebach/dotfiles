@@ -11,7 +11,7 @@ import { Composer, QuoteButton, ResolveButton, ThreadReply } from "./composer";
 import { appendToDraft, draftLines, draftRevision, dropDraft, editDraft, newCommentDraft, replyDraft } from "./drafts";
 import { SuggestionCard, markHandled, type PlacedSuggestion } from "./prereview";
 import { ViewedToggle } from "./file-list";
-import { discussedFiles, startsFolded } from "./filter";
+import { discussedFiles, isHeldBack } from "./filter";
 import { GENERATED_BADGE, fileStatus, timeAgo } from "./labels";
 import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
 import { Avatar, Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
@@ -655,9 +655,9 @@ export type Jump = { path: string | null; token: number };
 
 /**
  * Every file in one scrolling list, as in GitHub's "Files changed". A viewed file starts folded,
- * and folds or unfolds when its Viewed check changes; a generated one starts folded too. The chevron
- * folds any file by hand. The file at the top of the view becomes the selected file, so the file list
- * follows the scroll.
+ * and folds or unfolds when its Viewed check changes; the chevron folds any file by hand. A generated
+ * file says so in place of its diff, until the user asks for the diff. The file at the top of the view
+ * becomes the selected file, so the file list follows the scroll.
  */
 export function AllFilesView({
   theme,
@@ -708,7 +708,9 @@ export function AllFilesView({
   const withDiscussed = (before: ReadonlySet<string>) => discussedFiles(before, threads, suggestions.map((placed) => placed.suggestion));
   const [discussed, setDiscussed] = useState(() => withDiscussed(new Set()));
   useEffect(() => setDiscussed(withDiscussed), [threads, suggestions]);
-  const isFolded = (file: PrFile) => folded.get(file.path) ?? startsFolded(file, discussed.has(file.path));
+  const isFolded = (file: PrFile) => folded.get(file.path) ?? file.viewedState === "VIEWED";
+  // Files whose diff the user asked for. Kept here, as a file far out of view is not drawn and forgets.
+  const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set());
 
   const { listRef, listProps } = useKeyScroll<PrFile>(scrollRef);
   const filesRef = useRef(files);
@@ -818,7 +820,7 @@ export function AllFilesView({
       ref={listRef}
       {...listProps}
       data={files}
-      extraData={{ folded, discussed, selected, threads, suggestions, ask, adding: actions.addComment.isPending }}
+      extraData={{ folded, discussed, shown, selected, threads, suggestions, ask, adding: actions.addComment.isPending }}
       keyExtractor={(file) => file.path}
       initialNumToRender={4}
       maxToRenderPerBatch={3}
@@ -854,6 +856,9 @@ export function AllFilesView({
           selected={item.path === selected}
           collapsed={isFolded(item)}
           onToggleCollapsed={() => setFolded((current) => new Map(current).set(item.path, !isFolded(item)))}
+          heldBack={!shown.has(item.path) && isHeldBack(item, discussed.has(item.path))}
+          shown={shown.has(item.path)}
+          onShow={() => setShown((current) => new Set(current).add(item.path))}
           onToggleViewed={onToggleViewed}
           onStale={onStale}
           suggestions={suggestions}
@@ -876,6 +881,9 @@ function FileSection({
   selected,
   collapsed,
   onToggleCollapsed,
+  heldBack,
+  shown,
+  onShow,
   onToggleViewed,
   onStale,
   suggestions,
@@ -894,13 +902,18 @@ function FileSection({
   selected: boolean;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  /** Whether the diff waits until the user asks for it, whatever its length. */
+  heldBack: boolean;
+  /** Whether the user asked for the diff. */
+  shown: boolean;
+  onShow: () => void;
   onToggleViewed: (file: PrFile) => void;
   onStale: () => void;
   suggestions: readonly PlacedSuggestion[];
   ask: AskAgent;
 }) {
-  // A folded file does not load its diff until it is opened.
-  const patch = useFilePatch(prRef, pr.headSha, file.path, file.hasPatch && !collapsed);
+  // A folded file does not load its diff until it is opened, nor one held back until it is asked for.
+  const patch = useFilePatch(prRef, pr.headSha, file.path, file.hasPatch && !collapsed && !heldBack);
   const rows = useMemo(() => (patch.data?.patch ? parsePatch(patch.data.patch) : []), [patch.data]);
   const stale = patch.data?.stale === true;
   useEffect(() => {
@@ -911,11 +924,16 @@ function FileSection({
   const tokens = useMemo(() => highlightRows(expansion.display, grammarFor(file.path)), [expansion.display, file.path]);
   const fileSuggestions = useMemo(() => suggestionsByLine(suggestions, file.path), [suggestions, file.path]);
   // A long diff is drawn only when asked, as GitHub does, so the list of all files stays fast.
-  const [showLarge, setShowLarge] = useState(false);
+  const long = rows.length > LARGE_DIFF_ROWS && !shown;
   // Fetching its first diff: once it comes, the section grows.
   const loading = patch.isFetching && patch.data === undefined;
   useEffect(() => onLoading(file.path, loading), [file.path, loading, onLoading]);
   useEffect(() => () => onLoading(file.path, false), [file.path, onLoading]);
+  const instead = heldBack ? (
+    <HeldBackDiff theme={theme} text="生成されたファイルなので、差分を表示していません。" onShow={onShow} />
+  ) : (
+    patchMessage(theme, file, patch, stale)
+  );
 
   return (
     <View
@@ -933,20 +951,13 @@ function FileSection({
       <FileHeader theme={theme} file={file} onToggleViewed={onToggleViewed} collapsed={collapsed} onToggleCollapsed={onToggleCollapsed} />
       {collapsed ? null : (
         <View style={{ borderTopWidth: 1, borderColor: theme.colors.border }}>
-          {patchMessage(theme, file, patch, stale) ?? (
+          {instead ?? (
             <>
               {comments.placed.elsewhere.length > 0 ? (
                 <ElsewhereThreads theme={theme} threads={comments.placed.elsewhere} state={comments.threadState} />
               ) : null}
-              {rows.length > LARGE_DIFF_ROWS && !showLarge ? (
-                <View style={{ padding: 10, gap: 8, alignItems: "flex-start" }}>
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
-                    {`差分が ${rows.length} 行あるので、まだ表示していません。`}
-                  </Text>
-                  <Button theme={theme} icon="FileDiff" label="差分を表示" onPress={() => setShowLarge(true)} />
-                </View>
-              ) : null}
-              {(rows.length > LARGE_DIFF_ROWS && !showLarge ? [] : expansion.display).map((row, index) => (
+              {long ? <HeldBackDiff theme={theme} text={`差分が ${rows.length} 行あるので、表示していません。`} onShow={onShow} /> : null}
+              {(long ? [] : expansion.display).map((row, index) => (
                 <RowItem
                   key={rowKey(row, index)}
                   theme={theme}
@@ -966,6 +977,16 @@ function FileSection({
           )}
         </View>
       )}
+    </View>
+  );
+}
+
+/** In place of a diff that is not shown until the user asks, as GitHub's "Load diff": a button for it, and why. */
+function HeldBackDiff({ theme, text, onShow }: { theme: Theme; text: string; onShow: () => void }) {
+  return (
+    <View style={{ alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 20 }}>
+      <Button theme={theme} icon="FileDiff" label="差分を表示" onPress={onShow} />
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14, lineHeight: 20, textAlign: "center" }}>{text}</Text>
     </View>
   );
 }

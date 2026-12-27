@@ -26,15 +26,14 @@ export function filterFiles<File extends FilterableFile>(files: readonly File[],
 }
 
 /**
- * Whether a file starts folded among all the files: one the user has viewed, and a generated one
- * unless there is something to read on it, such as a comment.
+ * Whether the diff of a file waits among all the files until the user asks for it, as on GitHub: a
+ * generated file's does, unless there is something to read on it, such as a comment.
  */
-export const startsFolded = (file: { viewedState: string | null; generated: boolean }, discussed: boolean): boolean =>
-  file.viewedState === "VIEWED" || (file.generated && !discussed);
+export const isHeldBack = (file: { generated: boolean; hasPatch: boolean }, discussed: boolean): boolean => file.generated && file.hasPatch && !discussed;
 
 /**
  * The files with something to read on them: a comment that is not resolved, or a suggestion. A file
- * that was among them stays, so that settling the last one does not fold the file being read.
+ * that was among them stays, so that settling the last one does not take away the diff being read.
  */
 export function discussedFiles(before: ReadonlySet<string>, threads: readonly { path: string; resolved: boolean }[], suggestions: readonly { path: string }[]): ReadonlySet<string> {
   const paths = [...threads.filter((thread) => !thread.resolved), ...suggestions].map(({ path }) => path);
