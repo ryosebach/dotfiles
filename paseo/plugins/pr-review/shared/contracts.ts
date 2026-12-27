@@ -84,6 +84,8 @@ export const prFileSchema = z.object({
   viewedState: z.string().nullable(),
   /** False for binary files and for diffs too large for GitHub to return. */
   hasPatch: z.boolean(),
+  /** A lock file, or code that a tool writes (server/generated.ts). It starts folded, and a pre-review agent gets no diff of it. */
+  generated: z.boolean(),
   /** The file in the "Files changed" tab of the pull request on GitHub. */
   githubUrl: z.string(),
 });

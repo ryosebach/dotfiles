@@ -54,7 +54,7 @@ export default function contribute(server: PluginServerContext) {
     sweepSoon(paseo);
     return listPrs(paseo, refresh === true);
   });
-  server.handle(prDetailRpc, ({ refresh, ...ref }) => prDetail(ref, refresh === true));
+  server.handle(prDetailRpc, ({ refresh, ...ref }, { paseo }) => prDetail(paseo, ref, refresh === true));
   server.handle(filePatchRpc, ({ headSha, path, ...ref }) => filePatch(ref, headSha, path));
   server.handle(fileTextRpc, ({ headSha, path, ...ref }) => fileText(ref, headSha, path));
   server.handle(prThreadsRpc, (ref) => prThreads(ref));

@@ -4,6 +4,7 @@ import type { ReviewRequest } from "../shared/auto";
 import type { LinkPreview, PrDetail, PrFile, PrList, PrRef, PrSummary } from "../shared/contracts";
 import { GITHUB_HOST, prName } from "../shared/hosts";
 import { movedClone } from "./clones";
+import { generatedAmong } from "./generated";
 import { askEveryHost, gh, graphql, restList, type Unreachable } from "./gh";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -254,8 +255,8 @@ async function restFiles(ref: PrRef, headSha: string, refresh: boolean): Promise
   return files;
 }
 
-/** Title, branches and files of a pull request, with the viewer's Viewed state of each file. */
-export async function prDetail(ref: PrRef, refresh: boolean): Promise<PrDetail> {
+/** Title, branches and files of a pull request, with the viewer's Viewed state of each file and whether it is generated. */
+export async function prDetail(paseo: Paseo, ref: PrRef, refresh: boolean): Promise<PrDetail> {
   const viewed = new Map<string, string | null>();
   let pr: NonNullable<NonNullable<RawDetail["repository"]>["pullRequest"]> | null = null;
   let after: string | undefined;
@@ -273,6 +274,7 @@ export async function prDetail(ref: PrRef, refresh: boolean): Promise<PrDetail> 
   if (!pr) throw new Error(`${prName(ref)} が見つかりません。`);
 
   const rest = await restFiles(ref, pr.headRefOid, refresh);
+  const generated = await generatedAmong(paseo, ref, rest.map((file) => file.filename));
   const files: PrFile[] = rest.map((file) => ({
     path: file.filename,
     previousPath: file.previous_filename ?? null,
@@ -281,6 +283,7 @@ export async function prDetail(ref: PrRef, refresh: boolean): Promise<PrDetail> 
     deletions: file.deletions,
     viewedState: viewed.get(file.filename) ?? null,
     hasPatch: typeof file.patch === "string" && file.patch.length > 0,
+    generated: generated.has(file.filename),
     // GitHub anchors each file in "Files changed" with the SHA-256 of its path.
     githubUrl: `${pr.url}/files#diff-${createHash("sha256").update(file.filename).digest("hex")}`,
   }));

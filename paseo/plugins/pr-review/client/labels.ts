@@ -68,6 +68,9 @@ export function fileStatus(status: string): BadgeSpec {
   }
 }
 
+/** On a generated file, beside how it changed. */
+export const GENERATED_BADGE: BadgeSpec = { tone: "muted", icon: "FileCog", label: "生成物" };
+
 /** "3 分前" style time, falling back to the date for anything older than a month. */
 export function timeAgo(iso: string, now: number = Date.now()): string {
   const time = Date.parse(iso);
