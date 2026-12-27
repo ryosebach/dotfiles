@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, beforeEach, mock, test } from "node:test";
-import { answers, calls, client, leaveAndReturn, open, provide, settle, taken } from "./helpers/screens.mjs";
+import { answers, calls, client, leaveAndReturn, open, openAtOnce, provide, settle, taken } from "./helpers/screens.mjs";
 
 const { InFront, useIsInFront } = await import("../client/front.ts");
 const queries = await import("../client/queries.ts");
@@ -21,22 +21,26 @@ const put = (hooks, options) => {
   screens.push(screen);
   return screen;
 };
-const pullRequest = (number) =>
-  put(() => {
-    provide(InFront, useIsInFront());
-    return {
-      detail: queries.usePrDetail(ref(number)),
-      threads: queries.useThreads(ref(number)),
-      stack: queries.usePrStack(ref(number)),
-      overview: queries.usePrOverview(ref(number), true),
-      prereview: queries.usePrereview(ref(number)),
-    };
-  });
-const list = () =>
-  put(() => {
-    provide(InFront, useIsInFront());
-    return queries.usePrList();
-  });
+/** The hooks of a pull request's screen, and of the list's. `front` is the plugin's front.ts, as it is loaded. */
+const prHooks = (number, front = { useIsInFront }) => () => {
+  provide(InFront, front.useIsInFront());
+  return {
+    detail: queries.usePrDetail(ref(number)),
+    threads: queries.useThreads(ref(number)),
+    stack: queries.usePrStack(ref(number)),
+    overview: queries.usePrOverview(ref(number), true),
+    prereview: queries.usePrereview(ref(number)),
+  };
+};
+const listHooks = (front = { useIsInFront }) => () => {
+  provide(InFront, front.useIsInFront());
+  return queries.usePrList();
+};
+const pullRequest = (number) => put(prHooks(number));
+const list = () => put(listHooks());
+/** Loads front.ts again, as Paseo does with the whole plugin. */
+let loads = 0;
+const loadAgain = () => import(`../client/front.ts?load=${(loads += 1)}`);
 
 beforeEach(() => {
   mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: Date.parse("2026-12-28T00:00:00Z") });
@@ -152,18 +156,44 @@ test("a list behind does not read, with no row in the sidebar either", async () 
   assert.deepEqual(taken(), []);
 });
 
-test("a screen is in front until Paseo has once said that it is, so one that never hears reads as well", async () => {
+test("a screen the user opens is in front from its first draw, also where Paseo never says so", async () => {
   const said = [];
   const screen = put(() => said.push(useIsInFront()));
-  assert.deepEqual(said.splice(0), [true, true, true], "from its first draw");
+  assert.deepEqual(said.splice(0), [true, true, true]);
   await screen.put("behind");
   assert.equal(said.at(-1), false);
   await screen.put("in front");
   assert.equal(said.at(-1), true);
 
-  const unheard = put(() => said.push(useIsInFront()), { inFront: false });
+  put(() => said.push(useIsInFront()), { inFront: false });
   assert.equal(said.at(-1), true);
-  assert.ok(unheard);
+});
+
+test("when the plugin is loaded again, only the screen in front reads, and those behind once the user is back on them", async () => {
+  const front = await loadAgain();
+  const built = openAtOnce([prHooks(1, front), { inFront: false }], [listHooks(front), { inFront: false }], [prHooks(2, front)], [prHooks(3, front), { inFront: false }]);
+  screens.push(...built);
+  await settle();
+  assert.deepEqual(taken(), readsOf(2));
+  await pass(20_000);
+  assert.deepEqual(new Set(taken()), new Set(["pr.prereview.status 2"]));
+  mock.timers.setTime(Date.now() + MINUTE);
+  await leaveAndReturn();
+  assert.deepEqual(taken(), readsOf(2));
+
+  assert.equal(built[0].result.detail.isPending, true, "it has nothing to show, and says so");
+  await built[0].put("in front");
+  assert.deepEqual(taken(), readsOf(1));
+  assert.equal(built[0].result.detail.isPending, false);
+});
+
+test("what the user opens after the plugin is loaded again does not wait", async () => {
+  const front = await loadAgain();
+  const said = [];
+  put(() => said.push(front.useIsInFront()));
+  assert.deepEqual(said.splice(0), [false, true], "it may be one that is built again");
+  put(() => said.push(front.useIsInFront()));
+  assert.equal(said[0], true);
 });
 
 test("a query that waits for something still waits, in front", async () => {

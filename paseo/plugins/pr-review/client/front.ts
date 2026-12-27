@@ -1,6 +1,6 @@
 import { useActionScope } from "@getpaseo/plugin/client";
 import { useQuery, type DefaultError, type QueryKey, type UseQueryOptions, type UseQueryResult } from "@tanstack/react-query";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { SCOPES } from "./actions";
 
 /**
@@ -13,15 +13,23 @@ import { SCOPES } from "./actions";
  */
 export const InFront = createContext(true);
 
+/** Whether the screens that were open when the plugin was loaded are built again. Paseo does that in one go. */
+let rebuilt = false;
+
 /** Whether the screen that calls this is in front. The screen hands it down as `InFront`. */
 export function useIsInFront(): boolean {
   // Paseo gives a screen its scopes only while it is in front. No key is bound to this one. An open
   // dialog leaves them alone, though the SDK says it may not: then the reads wait until it closes.
   const active = useActionScope(SCOPES.screen) !== null;
-  // The scope comes a moment after the screen itself, which counts as in front until then.
-  const [had, setHad] = useState(false);
-  if (active && !had) setHad(true);
-  return active || !had;
+  // The scope comes after Paseo has gone through every screen behind. One the user has just opened
+  // counts as in front until then, so that its first read does not wait. One that is built again
+  // with the plugin may be behind another, so it does.
+  const [opening, setOpening] = useState(rebuilt);
+  if (active && opening) setOpening(false);
+  useEffect(() => {
+    rebuilt = true;
+  }, []);
+  return active || opening;
 }
 
 /**
