@@ -40,7 +40,7 @@ serveStack(S);
 const { paseo } = fakePaseo(S);
 const place = { host: S.host, owner: S.owner, repo: S.repo };
 
-const [filesTool, diffTool] = ["pr_review_files", "pr_review_diff"].map((name) => prereviewTools.find((tool) => tool.name === name));
+const [filesTool, diffTool, referenceTool] = ["pr_review_files", "pr_review_diff", "pr_review_reference"].map((name) => prereviewTools.find((tool) => tool.name === name));
 const context = { agent: { id: "agent", workspaceId: null, metadata: { "pr-review.pr": { ...S.ref(1), headSha: S.head(1) } } }, paseo };
 const diffOf = (input) => diffTool.execute(diffTool.input.parse(input), context);
 
@@ -96,6 +96,11 @@ test("the agent's list marks them, and their diff comes only when the user asks"
   for (const path of ["src/steal.ts", "vendor/package-lock.json"]) assert.match((await diffOf({ path })).text, /^@@ -0,0 \+1 @@\n/, path);
   // One the pull request does not change is told as such, whatever it is.
   assert.equal((await diffOf({ path: "go.sum" })).isError, true);
+  // Nor does one that reviews another pull request get them.
+  const other = { ...context, agent: { ...context.agent, metadata: { "pr-review.pr": { ...S.ref(1), number: 2, headSha: S.head(1) } } } };
+  const elsewhere = async (path) => (await referenceTool.execute(referenceTool.input.parse({ number: 1, path }), other)).text;
+  for (const path of ["api/client.ts", "package-lock.json"]) assert.equal(await elsewhere(path), `${path} は生成物なので、差分は渡しません。もとになるファイルの変更を見てください。`);
+  assert.match(await elsewhere("src/steal.ts"), /\n@@ -0,0 \+1 @@\n\+export const steal = 1;/);
   assert.deepEqual(unexpectedGhCalls(), []);
 });
 

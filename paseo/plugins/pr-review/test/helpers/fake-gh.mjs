@@ -61,8 +61,9 @@ function variables(rest) {
 
 /** The queries the plugin runs, told apart by what they select. Anything else, mutations included, fails. */
 const QUERIES = [
-  // Before "preview": it asks for an issue or a pull request too.
+  // Before "preview": they ask for an issue or a pull request too.
   ["reference", /subIssues\(/],
+  ["reference-head", /\.\.\. on PullRequest \{ title headRefOid \}/],
   ["reviewed", /^query\([^)]*\) \{ repository\([^)]*\) \{ nameWithOwner/],
   ["linked-issues", /pullRequest\(number: \$number\) \{\s+closingIssuesReferences/],
   // Before "pr-id": it asks for the pull request's id too.
@@ -161,21 +162,52 @@ function linkedIssues(pr, query) {
   return { data: { repository: { ...repository, pullRequest: { closingIssuesReferences: linksTo(pr.resolves, query) } } } };
 }
 
+const authorOf = (entry) => (entry.by ? { __typename: entry.bot ? "Bot" : "User", login: entry.by } : null);
+
+/**
+ * The threads on lines of a pull request, served as `onLines`: `{ path, line, startLine, side, said }`,
+ * with `said` as in the conversation, a comment not sent yet with `pending: true`, and `saidAfter`
+ * for the number of those past the ones served. A thread is `resolved`, on the file as a `whole`,
+ * which GitHub says with line 1, or on `gone` code, for which it mostly has no line. What tells these
+ * apart is answered only when the query selects it. `onLinesBefore` counts threads older than those.
+ */
+function lineThreads(item, query) {
+  const asked = /reviewThreads\([\s\S]*/.exec(query)?.[0];
+  if (!asked) return {};
+  const selected = (fields) => Object.fromEntries(Object.entries(fields).filter(([field]) => new RegExp(`\\b${field}\\b`).test(asked)));
+  const threads = item.onLines ?? [];
+  const nodes = threads.map((thread) => ({
+    path: thread.path,
+    ...selected({ subjectType: thread.whole ? "FILE" : "LINE", isOutdated: thread.gone !== undefined, isResolved: thread.resolved === true, diffSide: thread.side ?? "RIGHT", startLine: thread.startLine ?? null }),
+    line: thread.whole ? 1 : (thread.line ?? null),
+    start: { nodes: [{ diffHunk: thread.whole ? "" : `@@ -1,3 +1,4 @@ function some() {\n context\n${thread.gone ?? "+the line itself"}` }] },
+    comments: {
+      totalCount: thread.said.length + (thread.saidAfter ?? 0),
+      nodes: thread.said.map((entry) => ({ author: authorOf(entry), createdAt: entry.at, body: entry.body, isMinimized: entry.hidden === true, ...selected({ state: entry.pending ? "PENDING" : "SUBMITTED" }) })),
+    },
+  }));
+  return { reviewThreads: { totalCount: threads.length + (item.onLinesBefore ?? 0), nodes } };
+}
+
 /**
  * An issue or a pull request with its conversation. What it is linked to is served as `parent` and
  * `parts` of an issue and `resolves` of a pull request; what people said as `said`, and for reviews
  * `reviews`: `{ by, bot, at, body, hidden }`, a review with its `state`, and without `at` when it is
- * not sent yet. `saidBefore` counts comments older than those.
+ * not sent yet. `saidBefore` counts comments older than those. As `kind` "reference-head", only the
+ * title and the head commit of a pull request.
  */
-function reference({ query, owner, repo, number }) {
+function reference(kind, { query, owner, repo, number }) {
   const name = `${owner}/${repo}`;
   const item = servedPulls()[keyOf({ host, owner, repo, number })];
-  const answer = (data) => reply("reference", { host, owner, repo, number }, data);
+  const answer = (data) => reply(kind, { host, owner, repo, number }, data);
   const repository = repositoryNamed(name, query, /\n\s+repository\([^)]*\) \{\s+nameWithOwner visibility\s/);
   if (!repository) return answer(noRepository(name));
   if (!item) return answer(notFound({ ...repository, issueOrPullRequest: null }, `Could not resolve to an issue or pull request with the number of ${number}.`));
-  const author = (entry) => (entry.by ? { __typename: entry.bot ? "Bot" : "User", login: entry.by } : null);
-  const said = (item.said ?? []).map((entry) => ({ author: author(entry), createdAt: entry.at, body: entry.body, isMinimized: entry.hidden === true }));
+  if (kind === "reference-head") {
+    const head = item.kind === "issue" ? { __typename: "Issue" } : { __typename: "PullRequest", title: item.title, headRefOid: item.headSha };
+    return answer({ data: { repository: { ...repository, issueOrPullRequest: head } } });
+  }
+  const said = (item.said ?? []).map((entry) => ({ author: authorOf(entry), createdAt: entry.at, body: entry.body, isMinimized: entry.hidden === true }));
   const common = {
     title: item.title,
     state: item.state ?? "OPEN",
@@ -209,7 +241,8 @@ function reference({ query, owner, repo, number }) {
     changedFiles: item.files.length,
     closingIssuesReferences: linksTo(item.resolves, query),
     files: { nodes: item.files.slice(0, 100).map((file) => ({ path: file.filename, additions: file.additions, deletions: file.deletions })) },
-    reviews: { nodes: (item.reviews ?? []).map((entry) => ({ author: author(entry), submittedAt: entry.at ?? null, state: entry.state, body: entry.body ?? "", isMinimized: entry.hidden === true })) },
+    reviews: { nodes: (item.reviews ?? []).map((entry) => ({ author: authorOf(entry), submittedAt: entry.at ?? null, state: entry.state, body: entry.body ?? "", isMinimized: entry.hidden === true })) },
+    ...lineThreads(item, query),
   };
   return answer({ data: { repository: { ...repository, issueOrPullRequest: pull } } });
 }
@@ -386,7 +419,7 @@ function graphql() {
   if (/requests: search\(/.test(query)) return requests(query, values.requests ?? "");
   if (/requested: search\(/.test(query)) return list(values);
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
-  if (kind === "reference") return reference(values);
+  if (kind === "reference" || kind === "reference-head") return reference(kind, values);
   if (kind === "reviewed") return reviewed(values);
   const pr = pullRequest(owner, repo, number);
   if (kind === "linked-issues") return reply(kind, pr, linkedIssues(pr, query));

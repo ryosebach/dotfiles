@@ -160,6 +160,7 @@ test("the run's own agent is idle and its session small: it goes on, in its work
   assert.ok(sent.text.split("\n").includes(CHANGED), sent.text);
   assert.match(sent.text, /run summary/);
   assert.match(sent.text, /earlier point/);
+  assert.match(sent.text, /The user may have posted some of them since, and the author may have answered: read what is on the pull request now with pr_review_reference, leave out what was posted/);
   assert.deepEqual(unexpectedGhCalls(), []);
 });
 
@@ -198,6 +199,7 @@ test("an agent that is gone starts over: stop, unlock, archive, create, lock, ag
   assert.equal(created.mode, "default");
   assert.match(created.prompt, new RegExp(`An earlier pre-review saw commit ${old.slice(0, 7)}`));
   assert.match(created.prompt, /run summary/);
+  assert.match(created.prompt, /The user may have posted some of them since, and the author may have answered: read what is on the pull request now with pr_review_reference, leave out what was posted/);
   assert.doesNotMatch(created.prompt, /older summary/);
   assert.ok(created.prompt.split("\n").includes(CHANGED), created.prompt);
   assert.match(created.prompt, /Greets people by name\./);

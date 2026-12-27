@@ -61,7 +61,7 @@ export function serveStack(stack, changes = {}) {
 
 /**
  * Every call so far: `{ kind, pr }`, kind being detail, head, state, overview, stack, files, preview,
- * reference, linked-issues, write (the context of a write), pr-id or unexpected. A write also has its
+ * reference, reference-head, linked-issues, write (the context of a write), pr-id or unexpected. A write also has its
  * `variables`: start-review, reply, delete-review and comment. Calls about no one pull request have
  * their `host` instead: list, requests, reviewed, with its `repo`, and refused, for one to a host
  * that does not answer. Reading the hosts is `{ kind: "hosts" }`.
