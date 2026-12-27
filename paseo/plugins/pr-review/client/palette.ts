@@ -84,19 +84,21 @@ export function diffColors(colors: PaletteColors) {
   };
 }
 
-export type Tone = "success" | "warning" | "danger" | "muted";
+/** GitHub's purple for what is merged (Primer's `fgColor-done`). The plugin theme has no color for it. */
+const MERGED_PURPLE = { dark: "#ab7df8", light: "#8250df" };
+
+export type Tone = "success" | "warning" | "danger" | "merged" | "muted";
 
 /** Text color, background and border of a small status badge. */
 export function badgeColors(colors: PaletteColors, tone: Tone) {
-  const base =
-    tone === "success"
-      ? colors.statusSuccess
-      : tone === "warning"
-        ? colors.statusWarning
-        : tone === "danger"
-          ? colors.statusDanger
-          : colors.foregroundMuted;
   const dark = isDarkBackground(colors.surface0);
+  const base = {
+    success: colors.statusSuccess,
+    warning: colors.statusWarning,
+    danger: colors.statusDanger,
+    merged: MERGED_PURPLE[dark ? "dark" : "light"],
+    muted: colors.foregroundMuted,
+  }[tone];
   return {
     text: base,
     background: withAlpha(base, dark ? 0.14 : 0.1, colors.surface1),

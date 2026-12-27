@@ -1,10 +1,12 @@
 /**
  * Japanese labels, icons and tones for values that come from GitHub.
  *
- * This module has no imports so that it can run outside the Paseo bundle as well.
+ * This module has only type imports so that it can run outside the Paseo bundle as well.
  */
 
-export type BadgeSpec = { tone: "success" | "warning" | "danger" | "muted"; icon: string; label: string };
+import type { Tone } from "./palette";
+
+export type BadgeSpec = { tone: Tone; icon: string; label: string };
 
 /** The combined status of the checks on the head commit. */
 export function checksBadge(state: string | null): BadgeSpec | null {
@@ -22,9 +24,11 @@ export function checksBadge(state: string | null): BadgeSpec | null {
   }
 }
 
+export const MERGED_BADGE: BadgeSpec = { tone: "merged", icon: "GitMerge", label: "マージ済み" };
+
 /** Whether a pull request is open, a draft, merged or closed. */
 export function prStateBadge(state: string, isDraft: boolean): BadgeSpec {
-  if (state === "MERGED") return { tone: "muted", icon: "GitMerge", label: "マージ済み" };
+  if (state === "MERGED") return MERGED_BADGE;
   if (state === "CLOSED") return { tone: "danger", icon: "GitPullRequestClosed", label: "クローズ" };
   if (isDraft) return { tone: "muted", icon: "GitPullRequestDraft", label: "ドラフト" };
   return { tone: "success", icon: "GitPullRequest", label: "オープン" };

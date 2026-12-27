@@ -6,9 +6,10 @@
  */
 
 import type { Check, MergeInfo } from "../shared/contracts";
+import type { Tone } from "./palette";
 
 export type Readiness = {
-  tone: "success" | "warning" | "danger" | "muted";
+  tone: Tone;
   icon: string;
   headline: string;
   /** What to do before merging, or what to know when merging anyway. */
@@ -39,7 +40,7 @@ export function readiness(merge: MergeInfo, checks: readonly Check[], reviewedSh
     canMerge: false,
     method,
   });
-  if (merge.state === "MERGED") return no("success", "GitMerge", "マージ済みです");
+  if (merge.state === "MERGED") return no("merged", "GitMerge", "マージ済みです");
   if (merge.state === "CLOSED") return no("danger", "CircleX", "クローズされています");
   if (merge.isDraft) return no("muted", "PencilLine", "下書きのため、まだマージできません", ["GitHub でレビュー可能にすると、マージできるようになります。"]);
   if (merge.mergeQueue) return no("muted", "ListOrdered", "このブランチはマージキューでマージします", ["GitHub でマージキューに追加してください。"]);
