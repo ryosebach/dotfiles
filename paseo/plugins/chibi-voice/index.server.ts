@@ -4,9 +4,10 @@ import { stopPlayback } from "./server/player";
 import { postReadout } from "./server/readout";
 import { releaseAllHeldRows, releaseHeldRows } from "./server/rows";
 import { offerReadAloudTool } from "./server/tool";
-import { listVoices, synthesize, warmUp } from "./server/voice";
+import { checkWord, listVoices, synthesize, warmUp } from "./server/voice";
 import {
   autoplayStatusRpc,
+  checkWordRpc,
   currentPlaceRpc,
   listVoicesRpc,
   postSpeechRpc,
@@ -49,6 +50,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(listVoicesRpc, async () => ({ voices: await listVoices().catch(logged("listing the voices")) }));
+
+  server.handle(checkWordRpc, async (word) => await checkWord(word).catch(logged("checking a word")));
 
   server.handle(currentPlaceRpc, async () => ({ router: await currentRouter().catch(logged("reading the router")) }));
 

@@ -3,17 +3,19 @@ import {
   SettingsAction,
   SettingsCard,
   SettingsInput,
+  type SettingsInputHandle,
   SettingsRow,
   SettingsSection,
   SettingsSelect,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Text, View } from "react-native";
 import {
   AUTOPLAY_MODES,
   type AutoplayMode,
   autoplayStatusRpc,
+  checkWordRpc,
   currentPlaceRpc,
   DEFAULT_VOICE,
   listVoicesRpc,
@@ -22,6 +24,7 @@ import {
   synthesizeRpc,
   type VoiceSettings,
   voiceSettings,
+  type Word,
 } from "../shared/speech";
 
 type Speed = (typeof SPEEDS)[number];
@@ -79,8 +82,9 @@ function ListSetting({
   );
 }
 
-/** Speaks the sample sentence on this device in the saved voice and speed, for choosing a voice by ear. */
+/** Speaks a sentence on this device with the saved settings, for choosing a voice and checking readings by ear. */
 function TrySample({ client, disabled }: { client: PluginClientContext; disabled: boolean }) {
+  const [text, setText] = useState(SAMPLE_TEXT);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -88,7 +92,7 @@ function TrySample({ client, disabled }: { client: PluginClientContext; disabled
     setPlaying(true);
     setError(null);
     try {
-      const { base64, mimeType } = await client.rpc(synthesizeRpc, { text: SAMPLE_TEXT });
+      const { base64, mimeType } = await client.rpc(synthesizeRpc, { text });
       await client.playAudio({ base64, mimeType });
     } catch (failure) {
       setError(`鳴らせませんでした：${failure instanceof Error ? failure.message : String(failure)}`);
@@ -98,14 +102,92 @@ function TrySample({ client, disabled }: { client: PluginClientContext; disabled
   }
 
   return (
-    <SettingsAction
-      label="試し聞き"
-      hint="いまの声と速さで、試しの文をこの端末で鳴らします。"
-      actionLabel={playing ? "再生中" : "聞く"}
-      disabled={disabled || playing}
-      onPress={() => void play()}
-      error={error}
-    />
+    <>
+      <SettingsInput label="試しの文" initialValue={SAMPLE_TEXT} onChangeText={setText} disabled={disabled} />
+      <SettingsAction
+        label="試し聞き"
+        hint="いまの声、速さ、登録した読みで、試しの文をこの端末で鳴らします。"
+        actionLabel={playing ? "再生中" : "聞く"}
+        disabled={disabled || playing || !text.trim()}
+        onPress={() => void play()}
+        error={error}
+      />
+    </>
+  );
+}
+
+/** The registered words with their readings, and inputs to register one more. */
+function WordsSection({
+  words,
+  disabled,
+  onSave,
+}: {
+  words: readonly Word[];
+  disabled: boolean;
+  onSave: (words: Word[]) => Promise<boolean>;
+}) {
+  const check = useRpc(checkWordRpc);
+  const wordInput = useRef<SettingsInputHandle>(null);
+  const readingInput = useRef<SettingsInputHandle>(null);
+  const [word, setWord] = useState("");
+  const [reading, setReading] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function register() {
+    setError(null);
+    try {
+      const { error: refusal, ...entry } = await check({ word, reading });
+      if (refusal) throw new Error(`ひらがなかカタカナで書いてください（${refusal}）`);
+      const saved = await onSave([...words.filter((other) => other.word !== entry.word), entry]);
+      if (!saved) throw new Error("設定を保存できませんでした");
+      wordInput.current?.replaceText("");
+      readingInput.current?.replaceText("");
+      setWord("");
+      setReading("");
+    } catch (failure) {
+      setError(`登録できませんでした：${failure instanceof Error ? failure.message : String(failure)}`);
+    }
+  }
+
+  return (
+    <SettingsSection title="読みの登録">
+      <SettingsCard>
+        <SettingsInput
+          ref={wordInput}
+          label="語"
+          hint="読み間違える語を、文章に出てくるとおりに書きます。"
+          placeholder="通って"
+          onChangeText={setWord}
+          disabled={disabled}
+        />
+        <SettingsInput
+          ref={readingInput}
+          label="読み"
+          hint="ひらがなかカタカナで書きます。伸ばす音は「ー」です（トーキョー）。音が下がる直前の字の後に ' を入れると、アクセントも決まります（フカ'ツ）。"
+          placeholder="とおって"
+          onChangeText={setReading}
+          disabled={disabled}
+        />
+        <SettingsAction
+          label="この読みを登録"
+          hint="同じ語をもう一度登録すると、読みが入れ替わります。"
+          actionLabel="登録"
+          disabled={disabled || !word.trim() || !reading.trim()}
+          onPress={() => void register()}
+          error={error}
+        />
+        {words.map((entry) => (
+          <SettingsAction
+            key={entry.word}
+            label={entry.word}
+            hint={entry.reading}
+            actionLabel="消す"
+            disabled={disabled}
+            onPress={() => void onSave(words.filter((other) => other !== entry))}
+          />
+        ))}
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
@@ -204,6 +286,8 @@ function VoiceSettingsForm({ theme, client }: PluginSurfaceProps & { client: Plu
           />
         </SettingsCard>
       </SettingsSection>
+
+      <WordsSection words={values.words} disabled={saving} onSave={(words) => save({ words })} />
 
       <SettingsSection title="自動再生（daemon の Mac）">
         <SettingsCard>

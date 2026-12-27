@@ -29,6 +29,6 @@
     "zod": "^4.4.3"
   },
   "dependencies": {
-    "chibi-runtime": "0.2.0"
+    "chibi-runtime": "0.6.0"
   }
 }

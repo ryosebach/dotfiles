@@ -4,7 +4,9 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DEFAULT_VOICE, type VoiceSettings } from "../shared/speech";
+import type { Speaker } from "chibi-runtime/tts";
+import { DEFAULT_VOICE, type VoiceSettings, type Word } from "../shared/speech";
+import { katakana, usableWords } from "./words";
 
 /**
  * chibi-tts, run from this plugin's own node_modules.
@@ -16,7 +18,6 @@ import { DEFAULT_VOICE, type VoiceSettings } from "../shared/speech";
 
 type ChibiIndex = typeof import("chibi-runtime");
 type ChibiTts = typeof import("chibi-runtime/tts");
-type Speaker = Awaited<ReturnType<ChibiTts["load"]>>;
 
 const PLUGIN_ID = "chibi-voice";
 /** The folder under models/ for voice files that are not chibi-tts's own, such as those made with its add-voice. */
@@ -226,14 +227,28 @@ export function wavFile(audio: Float32Array, sampleRate: number): Buffer {
   return Buffer.concat([header, data]);
 }
 
-/** `text` in the voice and at the speed set in Settings, as a WAV file. A voice whose file is gone gives way to mio. */
+/** A word to register, as it is to be saved, with the reason chibi-yomi cannot use it, or null where it can. */
+export async function checkWord({ word, reading }: Word): Promise<Word & { error: string | null }> {
+  const { speaker } = await chibi();
+  const typed = { word: word.trim(), reading: katakana(reading) };
+  return { ...typed, error: speaker.reader.word_error(typed.word, typed.reading) ?? null };
+}
+
+/**
+ * `text` in the voice, at the speed and with the readings set in Settings, as a WAV file. A voice whose file is gone
+ * gives way to mio.
+ */
 export async function synthesize(
   text: string,
-  { voice, speed }: Pick<VoiceSettings, "voice" | "speed">,
+  { voice, speed, words }: Pick<VoiceSettings, "voice" | "speed" | "words">,
 ): Promise<{ wav: Buffer; seconds: number }> {
   const own = (await chibi()).speaker;
   const chosen = voice === DEFAULT_VOICE ? own : (await voices()).get(voice);
   if (!chosen) console.error(`[chibi-voice] there is no voice ${voice}; speaking with ${DEFAULT_VOICE}`);
-  const { audio, sampleRate } = (chosen ?? own).speak(text, { voice: chosen ? voice : DEFAULT_VOICE, speed: Number(speed) });
+  const { audio, sampleRate } = (chosen ?? own).speak(text, {
+    voice: chosen ? voice : DEFAULT_VOICE,
+    speed: Number(speed),
+    words: usableWords(own.reader, words),
+  });
   return { wav: wavFile(audio, sampleRate), seconds: audio.length / sampleRate };
 }
