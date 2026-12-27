@@ -6,9 +6,9 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { BOARD_KEY, JOB_STATES, waitsOnUser, type JobState } from "../shared/board";
+import { BOARD_KEY, JOB_STATES, tickedByUser, waitsOnUser, type JobState } from "../shared/board";
 import {
   boardOf,
   boardOfWorkspace,
@@ -29,7 +29,8 @@ import { KanbanBoard } from "./kanban";
 import { useRepo, type Navigation } from "./links";
 import { useOverviewPrefs, type OverviewPrefs } from "./overview-prefs";
 import { STATE_STYLES, stateTone } from "./palette";
-import { useBoard, useJobEntries, useJobTotals, useTick } from "./use-board";
+import { UndoBar } from "./undo-bar";
+import { useBoard, useJobEntries, useJobTotals, useTick, type Ticked } from "./use-board";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -59,9 +60,10 @@ function sameFields<Value extends Record<string, unknown>>(left: Value | null, r
  * column per state. The list shows the jobs that wait on the user, or every open job; the board
  * shows every open job, grouped in its columns by workspace or project, and the latest done ones
  * when asked. Both can be narrowed to one project and to the child workspaces of one workspace.
- * Pressing a job opens the same detail view as on its board. Helpers' workspaces and those being
- * archived are left out; archived ones are not in the app's list. The list or the board, the
- * board's grouping and its done column are kept on this device.
+ * Pressing a job opens the same detail view as on its board, and a job ticked done can be put back
+ * from a bar under the page for a while. Helpers' workspaces and those being archived are left out;
+ * archived ones are not in the app's list. The list or the board, the board's grouping and its done
+ * column are kept on this device.
  */
 export function OverviewScreen({ theme, layout, params, navigation }: PluginScreenProps) {
   const [prefs, setPrefs] = useOverviewPrefs();
@@ -75,6 +77,8 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
     setParent(next.parent);
   }, [params.filter, params.parent]);
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [ticked, setTicked] = useState<Ticked | null>(null);
+  const forgetTicked = useCallback(() => setTicked(null), []);
   const totals = useJobTotals();
   const boardView = prefs.view === "board";
   const underParent = (workspace: { parentWorkspace: WorkspaceRef | null }) => parent === null || workspace.parentWorkspace?.id === parent;
@@ -98,9 +102,9 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
   const onOpen = (workspaceId: string, id: number, answer: boolean) => setOpened({ workspaceId, id, answer });
   const padding = layout.compact ? 12 : 20;
   return (
-    <>
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <ScrollView
-        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        style={{ flex: 1 }}
         contentContainerStyle={{ padding, gap: 14, width: "100%", ...(boardView ? {} : { maxWidth: 960, alignSelf: "center" as const }) }}
       >
         <Toolbar
@@ -127,6 +131,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
             theme={theme}
             navigation={navigation}
             onOpen={onOpen}
+            onTicked={setTicked}
           />
         ) : workspaces.length === 0 ? (
           <Empty
@@ -145,15 +150,24 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
               theme={theme}
               navigation={navigation}
               onOpen={(id, answer) => onOpen(workspace.id, id, answer)}
+              onTicked={setTicked}
               onShowChildren={setParent}
             />
           ))
         )}
       </ScrollView>
+      {ticked ? <UndoBar ticked={ticked} theme={theme} padding={padding} onClose={forgetTicked} /> : null}
       {opened ? (
-        <OpenedJob opened={opened} theme={theme} compact={layout.compact} navigation={navigation} onClose={() => setOpened(null)} />
+        <OpenedJob
+          opened={opened}
+          theme={theme}
+          compact={layout.compact}
+          navigation={navigation}
+          onTicked={setTicked}
+          onClose={() => setOpened(null)}
+        />
       ) : null}
-    </>
+    </View>
   );
 }
 
@@ -390,6 +404,7 @@ const WorkspaceSection = memo(function WorkspaceSection({
   theme,
   navigation,
   onOpen,
+  onTicked,
   onShowChildren,
 }: {
   workspace: WorkspaceRef;
@@ -397,6 +412,7 @@ const WorkspaceSection = memo(function WorkspaceSection({
   theme: Theme;
   navigation: Navigation;
   onOpen: (id: number, answer: boolean) => void;
+  onTicked: (ticked: Ticked) => void;
   onShowChildren: (workspaceId: string) => void;
 }) {
   const info = useWorkspace(
@@ -419,7 +435,7 @@ const WorkspaceSection = memo(function WorkspaceSection({
   const jobs = useMemo(() => byState(shownJobs(board, filter)), [board, filter]);
   const counts = useMemo(() => countStates(jobs), [jobs]);
   const repo = useRepo(workspace.id, useMemo(() => mentionsReference(jobs), [jobs]));
-  const tick = useTick(workspace.id);
+  const tick = useTick(workspace.id, onTicked);
   if (!info || jobs.length === 0) return null;
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
@@ -525,18 +541,20 @@ function OpenedJob({
   theme,
   compact,
   navigation,
+  onTicked,
   onClose,
 }: {
   opened: Opened;
   theme: Theme;
   compact: boolean;
   navigation: Navigation;
+  onTicked: (ticked: Ticked) => void;
   onClose: () => void;
 }) {
   const board = useBoard(opened.workspaceId);
   const job = board.jobs.find((candidate) => candidate.id === opened.id);
   const repo = useRepo(opened.workspaceId, job ? mentionsReference([job]) : false);
-  const tick = useTick(opened.workspaceId);
+  const tick = useTick(opened.workspaceId, onTicked);
   if (!job) return null;
   return (
     <JobDetail
@@ -549,6 +567,7 @@ function OpenedJob({
       theme={theme}
       navigation={navigation}
       onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
+      onUndo={tickedByUser(job) ? () => tick.undo([job.id]) : undefined}
     />
   );
 }

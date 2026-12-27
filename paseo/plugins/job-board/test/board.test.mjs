@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EMPTY_BOARD, parseBoard } from "../shared/board.ts";
+import { EMPTY_BOARD, parseBoard, tickedByUser } from "../shared/board.ts";
 import { linkTarget } from "../shared/links.ts";
 
 /** A board as the plugin saved it before jobs had details, checklists, links and history. */
@@ -90,6 +90,19 @@ test("a link to anything else is refused", () => {
   ]) {
     assert.equal(linkTarget(url), null, url);
   }
+});
+
+test("a history entry records that the user put the job back, and a bad mark on it is left out", () => {
+  const job = { ...savedBefore.jobs[0], history: [{ state: "to-check", at: "x", by: null, undone: true }, { state: "to-check", at: "y", by: null, undone: 1 }] };
+  const [read] = parseBoard({ nextId: 2, jobs: [job] }).jobs;
+  assert.deepEqual(read.history[0], { state: "to-check", at: "x", by: null, undone: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(read.history[1])), { state: "to-check", at: "y", by: null });
+});
+
+test("only a job the user ticked done can be put back by the user", () => {
+  assert.deepEqual(savedBefore.jobs.map(tickedByUser), [false, true, false]);
+  assert.equal(tickedByUser({ state: "done", checkedByUser: false }), false, "an agent's done job is the agent's");
+  assert.equal(tickedByUser({ state: "running", checkedByUser: true }), false, "a job that is not done has no tick to take back");
 });
 
 test("a history entry records a reply from the user, and a bad mark on it is left out", () => {

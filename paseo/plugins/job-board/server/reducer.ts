@@ -8,6 +8,8 @@ import {
   type Job,
   type JobState,
   type Link,
+  type UntickResult,
+  tickedByUser,
   waitsOnUser,
 } from "../shared/board";
 import { linkTarget } from "../shared/links";
@@ -136,12 +138,12 @@ function withEntry(history: readonly HistoryEntry[] | undefined, entry: HistoryE
   return [...(history ?? []), entry].slice(-LIMITS.history);
 }
 
-/** Marks the given jobs done for the user. Unknown and already finished jobs are skipped. */
-export function tickJobs(board: Board, ids: readonly number[], now: string): { board: Board; ticked: number } {
-  let ticked = 0;
+/** Marks the given jobs done for the user, and returns which. Unknown and already finished jobs are skipped. */
+export function tickJobs(board: Board, ids: readonly number[], now: string): { board: Board; ticked: number[] } {
+  const ticked: number[] = [];
   const jobs = board.jobs.map((job) => {
     if (!ids.includes(job.id) || job.state === "done") return job;
-    ticked += 1;
+    ticked.push(job.id);
     return {
       ...job,
       state: "done" as const,
@@ -151,6 +153,51 @@ export function tickJobs(board: Board, ids: readonly number[], now: string): { b
     };
   });
   return { board: fitSize({ nextId: board.nextId, jobs: trimDone(jobs) }).board, ticked };
+}
+
+/**
+ * The state a job had before the user ticked it done, from its history. A job ticked before jobs
+ * had a history does not tell, and goes to be checked, so that the user looks at it again.
+ */
+function stateBeforeTick(job: Job): JobState {
+  return job.history?.findLast((entry) => entry.state !== "done")?.state ?? "to-check";
+}
+
+/**
+ * Takes back the user's ticks: puts the given jobs back in the state they had before, and records
+ * that in their history. Only a job that is still done because the user ticked it goes back; one an
+ * agent changed since stays as it is and is returned in `kept`. A job already put back counts as
+ * restored, so that asking twice does no harm. When nothing goes back, the same board comes back,
+ * so that nothing is saved. The message is for the user, who sees it in the app.
+ */
+export function untickJobs(board: Board, ids: readonly number[], now: string): UntickResult & { board: Board } {
+  const restored: UntickResult["restored"] = [];
+  const kept: UntickResult["kept"] = [];
+  const back = new Map<Job, Job>();
+  for (const id of new Set(ids)) {
+    const job = board.jobs.find((candidate) => candidate.id === id);
+    if (job && tickedByUser(job)) {
+      const state = stateBeforeTick(job);
+      back.set(job, {
+        ...job,
+        state,
+        checkedByUser: false,
+        updatedAt: now,
+        history: withEntry(job.history, { state, at: now, by: null, undone: true }),
+      });
+      restored.push({ id, state });
+    } else if (job?.history?.at(-1)?.undone) {
+      restored.push({ id, state: job.state });
+    } else {
+      kept.push({ id, state: job?.state ?? null });
+    }
+  }
+  if (back.size === 0) return { board, restored, kept };
+  const jobs = board.jobs.map((job) => back.get(job) ?? job);
+  if (jobs.filter((job) => job.state !== "done").length > LIMITS.openJobs) {
+    throw new Error(`未完了のジョブは ${LIMITS.openJobs} 件までなので、戻せません。`);
+  }
+  return { board: fitSize({ nextId: board.nextId, jobs }).board, restored, kept };
 }
 
 /**
@@ -254,14 +301,21 @@ function fitSize(board: Board): { board: Board; bytes: number } {
   return { board: { nextId: board.nextId, jobs }, bytes };
 }
 
-/** The board as text for the agent: open jobs in state order, then the latest done jobs. */
+/**
+ * The board as text for the agent: open jobs in state order, then the latest done jobs. An open job
+ * the user had ticked done and put back says so until its state changes, as the agent may have taken
+ * it for finished.
+ */
 export function boardText(board: Board): string {
   if (board.jobs.length === 0) return "The job board is empty.";
   const rank = (state: JobState) => JOB_STATES.indexOf(state);
   const lines = board.jobs
     .filter((job) => job.state !== "done")
     .sort((a, b) => rank(a.state) - rank(b.state) || a.id - b.id)
-    .flatMap((job) => [`#${job.id} [${job.state}] ${job.title}${job.note ? ` (${job.note})` : ""}`, ...extraLines(job)]);
+    .flatMap((job) => [
+      `#${job.id} [${job.state}] ${job.title}${job.note ? ` (${job.note})` : ""}${job.history?.at(-1)?.undone ? " [the user ticked it done, then took that back]" : ""}`,
+      ...extraLines(job),
+    ]);
   const done = board.jobs.filter((job) => job.state === "done").sort(latestFirst);
   if (done.length > 0) {
     const shown = done

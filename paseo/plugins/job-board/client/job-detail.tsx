@@ -23,7 +23,7 @@ import {
 } from "../shared/board";
 import { AGENT_STATUS_LABELS, shortTime } from "./format";
 import { LinkRows, NoteText, openableLinks, type Navigation } from "./links";
-import { STATE_STYLES, stateTone } from "./palette";
+import { STATE_STYLES, stateTone, type Tone } from "./palette";
 import { cleanDetail } from "./safe-text";
 import { widenDialog } from "./web";
 
@@ -35,7 +35,8 @@ type Theme = PluginWorkspacePanelProps["theme"];
 /**
  * The detail view of a job, opened from its card: the note, the detail as Markdown, the checklist
  * the user ticks, the links, a field to reply to the agent while the job waits on the user, the
- * agent in charge with a button to open its chat, and the latest state changes.
+ * agent in charge with a button to open its chat, the latest state changes, and a button that marks
+ * the job done, or takes that back.
  */
 export function JobDetail({
   job,
@@ -47,6 +48,7 @@ export function JobDetail({
   theme,
   navigation,
   onTick,
+  onUndo,
 }: {
   job: Job;
   onClose: () => void;
@@ -60,6 +62,8 @@ export function JobDetail({
   navigation: Navigation;
   /** Marks the job done; given only while it waits on the user. */
   onTick?: () => void;
+  /** Puts the job back as it was before the user ticked it done; given only for such a job. */
+  onUndo?: () => void;
 }) {
   const tone = useMemo(() => stateTone(job.state, theme.colors), [job.state, theme]);
   const { label, icon } = STATE_STYLES[job.state];
@@ -161,33 +165,74 @@ export function JobDetail({
           </Section>
         ) : null}
         {onTick ? (
-          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`ジョブ ${job.id} を完了にする`}
-              onPress={() => {
-                onTick();
-                onClose();
-              }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: tone.border,
-                backgroundColor: tone.background,
-              }}
-            >
-              <Icon name="CircleCheck" size={16} color={tone.label} />
-              <Text style={{ color: tone.label, fontSize: base, fontWeight: "600" }}>完了にする</Text>
-            </Pressable>
-          </View>
+          <FootButton
+            icon="CircleCheck"
+            label="完了にする"
+            accessibilityLabel={`ジョブ ${job.id} を完了にする`}
+            tone={tone}
+            fontSize={base}
+            onPress={() => {
+              onTick();
+              onClose();
+            }}
+          />
+        ) : null}
+        {onUndo ? (
+          <FootButton
+            icon="Undo2"
+            label="完了を取り消す"
+            accessibilityLabel={`ジョブ ${job.id} の完了を取り消す`}
+            tone={tone}
+            fontSize={base}
+            onPress={() => {
+              onUndo();
+              onClose();
+            }}
+          />
         ) : null}
       </Modal.Content>
     </Modal>
+  );
+}
+
+/** The button at the foot of the detail view, in the color of the job's state. */
+function FootButton({
+  icon,
+  label,
+  accessibilityLabel,
+  tone,
+  fontSize,
+  onPress,
+}: {
+  icon: string;
+  label: string;
+  accessibilityLabel: string;
+  tone: Tone;
+  fontSize: number;
+  onPress: () => void;
+}) {
+  return (
+    <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        onPress={onPress}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: tone.border,
+          backgroundColor: tone.background,
+        }}
+      >
+        <Icon name={icon} size={16} color={tone.label} />
+        <Text style={{ color: tone.label, fontSize, fontWeight: "600" }}>{label}</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -356,7 +401,7 @@ function HistoryLine({ entry, owner, theme }: { entry: HistoryEntry; owner: Agen
         <Text style={{ color: tone.label, fontSize: small, fontWeight: "600" }}>{label}</Text>
       </View>
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: small }}>
-        {entry.answered ? `${who}（返事を送った）` : who}
+        {entry.answered ? `${who}（返事を送った）` : entry.undone ? `${who}（完了を取り消した）` : who}
       </Text>
     </View>
   );

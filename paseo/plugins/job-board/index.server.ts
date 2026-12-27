@@ -2,10 +2,10 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { sendAnswer } from "./server/answer";
 import { childJobsNote } from "./server/children";
-import { applyChanges, boardText, checkItem, tickJobs } from "./server/reducer";
+import { applyChanges, boardText, checkItem, tickJobs, untickJobs } from "./server/reducer";
 import { workspaceRepo } from "./server/repo";
 import { readBoard, updateBoard } from "./server/store";
-import { JOB_STATES, LIMITS, answerJobRpc, checkItemRpc, tickJobsRpc, workspaceRepoRpc } from "./shared/board";
+import { JOB_STATES, LIMITS, answerJobRpc, checkItemRpc, tickJobsRpc, untickJobsRpc, workspaceRepoRpc } from "./shared/board";
 
 const TOOL_NAME = "job_board";
 
@@ -102,6 +102,12 @@ export default function contribute(server: PluginServerContext) {
     const now = new Date().toISOString();
     const { ticked } = await updateBoard(paseo, workspaceId, (board) => tickJobs(board, ids, now));
     return { ticked };
+  });
+
+  server.handle(untickJobsRpc, async ({ workspaceId, ids }, { paseo }) => {
+    const now = new Date().toISOString();
+    const { restored, kept } = await updateBoard(paseo, workspaceId, (board) => untickJobs(board, ids, now));
+    return { restored, kept };
   });
 
   server.handle(checkItemRpc, async ({ workspaceId, ...input }, { paseo }) => {

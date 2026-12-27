@@ -11,10 +11,11 @@ type Theme = PluginWorkspacePanelProps["theme"];
 
 /**
  * A job's card, on the board and on the overview: everything about the job sits inside it, its links
- * and its tick too, and the reply button of a job that waits on the user's decision. Pressing the
- * card anywhere but on those buttons, or on an address in its note, opens the detail view. The card
- * lights up while the pointer is over any part of it. `showState` puts the job's state on the card,
- * for a list that mixes states, and `place` the workspace it belongs to, for one that mixes those.
+ * and its tick too, and the reply button of a job that waits on the user's decision. A job the user
+ * ticked done has a button that takes that back where the tick was. Pressing the card anywhere but on
+ * those buttons, or on an address in its note, opens the detail view. The card lights up while the
+ * pointer is over any part of it. `showState` puts the job's state on the card, for a list that mixes
+ * states, and `place` the workspace it belongs to, for one that mixes those.
  */
 export const JobCard = memo(function JobCard({
   job,
@@ -24,6 +25,7 @@ export const JobCard = memo(function JobCard({
   pending,
   onOpen,
   onTick,
+  onUndo,
   showState = false,
   place,
 }: {
@@ -34,7 +36,10 @@ export const JobCard = memo(function JobCard({
   pending: boolean;
   /** Opens the job's detail view; `answer` focuses its reply field. */
   onOpen: (id: number, answer: boolean) => void;
+  /** Marks the job done; given only while it waits on the user. */
   onTick?: () => void;
+  /** Puts the job back as it was before the user ticked it done; given only for such a job. */
+  onUndo?: () => void;
   showState?: boolean;
   /** The name of the job's workspace. */
   place?: string;
@@ -132,6 +137,18 @@ export const JobCard = memo(function JobCard({
             style={{ paddingTop: 1 }}
           >
             <Icon name="CircleCheck" size={18} color={muted} />
+          </Pressable>
+        ) : null}
+        {onUndo ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`ジョブ ${job.id} の完了を取り消す`}
+            disabled={pending}
+            onPress={onUndo}
+            hitSlop={8}
+            style={{ paddingTop: 1 }}
+          >
+            <Icon name="Undo2" size={18} color={muted} />
           </Pressable>
         ) : null}
       </View>
