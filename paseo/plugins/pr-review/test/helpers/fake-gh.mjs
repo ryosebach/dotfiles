@@ -73,6 +73,7 @@ const QUERIES = [
   ["overview", /timelineItems/],
   ["head", /pullRequest\(number: \$number\) \{ headRefOid \}/],
   ["state", /pullRequest\(number: \$number\) \{ state \}/],
+  ["threads", /reviewThreads\(first: 100\)/],
   ["preview", /issueOrPullRequest\(number: \$number\)/],
   ["stack", /entries\(first: 100\) \{ nodes \{ position pullRequest/],
 ];
@@ -244,6 +245,26 @@ function threadState(pr, thread) {
   };
 }
 
+/**
+ * The threads the screen shows, served as `shownThreads` with the fields GitHub gives them: here a
+ * line alone, unless they say more. `subjectType` is answered only when the query selects it, as a
+ * thread on a file as a whole comes with line 1.
+ */
+function shownThreads(pr, query) {
+  const nodes = (pr.shownThreads ?? []).map(({ subjectType = "LINE", said = [], ...thread }, index) => ({
+    id: `T${index}`,
+    diffSide: "RIGHT",
+    startLine: null,
+    startDiffSide: null,
+    isOutdated: false,
+    isResolved: false,
+    ...thread,
+    ...(/\bsubjectType\b/.test(query) ? { subjectType } : {}),
+    comments: { nodes: said.map((body, at) => ({ id: `T${index}C${at}`, body, createdAt: "2026-12-01T00:00:00Z", state: "SUBMITTED", viewerDidAuthor: false, author: { login: "ana" } })) },
+  }));
+  return { data: { repository: { pullRequest: { reviewThreads: { totalCount: nodes.length, nodes } } } } };
+}
+
 /** The writes of replies, of resolving threads and of comments on the conversation, told apart by their mutation. */
 const MUTATIONS = [
   ["start-review", /addPullRequestReview\(input: \{ pullRequestId: \$id, commitOID: \$sha \}\)/],
@@ -374,6 +395,7 @@ function graphql() {
   if (kind === "pr-id") return reply(kind, pr, { data: { repository: { pullRequest: { id: nodeIdOf(pr) } } } });
   if (kind === "head") return reply(kind, pr, { data: { repository: { pullRequest: { headRefOid: pr.headSha } } } });
   if (kind === "state") return reply(kind, pr, { data: { repository: { pullRequest: { state: pr.state ?? "OPEN" } } } });
+  if (kind === "threads") return reply(kind, pr, shownThreads(pr, query));
   if (kind === "stack") return reply(kind, pr, { data: { repository: { pullRequest: stackOf(pr, query) } } });
   // An item served with kind "issue" answers as an issue; anything else as a pull request.
   if (kind === "preview") {
