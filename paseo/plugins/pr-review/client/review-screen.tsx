@@ -1,9 +1,9 @@
 import { useActionHandler, useActionScope, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Loading, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type TextInput as NativeTextInput } from "react-native";
 import { z } from "zod";
-import { prRefSchema, type PrDetail, type PrFile, type PrRef, type ReviewEvent, type Stack, type Thread } from "../shared/contracts";
+import { prRefSchema, type PrDetail, type PrFile, type PrList, type PrRef, type ReviewEvent, type Stack, type Thread } from "../shared/contracts";
 import { prName, prParams, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
@@ -13,14 +13,14 @@ import { filterFiles } from "./filter";
 import { InFront, useIsInFront } from "./front";
 import { PrLinkCards } from "./link-preview";
 import { OverviewPane, type OverviewControl } from "./overview";
-import { rememberViewed } from "./last-viewed";
+import { sectionOf, startViewing } from "./last-viewed";
 import { usePaneLayout } from "./layout";
 import { PrereviewPanel, preferredEffort, preferredModel, preferredModelLabel, suggestionKey, useHandledSuggestions, type PlacedSuggestion } from "./prereview";
 import { Splitter } from "./splitter";
 import { MONOSPACE } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useQueryClient } from "@tanstack/react-query";
-import { stackKey, useHardRefresh, usePrDetail, usePrStack, usePrefetchPr, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
+import { listKey, stackKey, useHardRefresh, usePrDetail, usePrStack, usePrefetchPr, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
 import { StackBar } from "./stack-bar";
 import { stackLayer, stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
@@ -114,9 +114,14 @@ function Review({
   const { refreshing, refreshDetail } = useHardRefresh();
   // Kept here rather than in LoadedReview, so new commits do not take the user out of the overview.
   const prKey = prName(prRef);
-  // The list puts its cursor here when the user goes back to it.
+  // The list puts its cursor here when the user goes back to it, with the row in view as long as it
+  // is in the section it was in when this screen was opened. A review takes it to another.
+  const inFront = useContext(InFront);
+  const queryClient = useQueryClient();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once per pull request
-  useEffect(() => rememberViewed(prRef), [prKey]);
+  const section = useMemo(() => sectionOf(prRef, queryClient.getQueryData<PrList>(listKey)), [prKey]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the rest comes from `prKey`
+  useEffect(() => (inFront ? startViewing(prRef, section) : undefined), [inFront, prKey]);
   const [mode, setModeState] = useState<ViewMode>(() => modeByPr.get(prKey) ?? "overview");
   const setMode = useCallback(
     (next: ViewMode) => {

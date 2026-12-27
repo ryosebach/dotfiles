@@ -1,46 +1,45 @@
 import { useActionHandler, useActionScope, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, Shortcut } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-native";
+import { memo, useCallback, useMemo, useRef, type Ref } from "react";
+import { Pressable, Text, View } from "react-native";
 import type { PrList, PrSummary } from "../shared/contracts";
-import { GITHUB_HOST, prKey, prName, prParams, repoKey, repoName } from "../shared/hosts";
+import { GITHUB_HOST, prName, prParams, repoKey, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { InFront, useIsInFront } from "./front";
 import { checksBadge, reviewBadge, timeAgo } from "./labels";
-import { useLastViewed } from "./last-viewed";
+import { SECTIONS, type Section } from "./last-viewed";
+import { useListCursor } from "./list-cursor";
 import { focusRingColor } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useHardRefresh, usePrList } from "./queries";
 import { withStacks, type StackPlace } from "./stacks";
 
-const SECTIONS: { key: "reviewRequested" | "reviewedByMe" | "mine"; title: string; empty: string }[] = [
-  { key: "reviewRequested", title: "レビュー依頼", empty: "レビューを依頼されている PR はありません。" },
-  { key: "reviewedByMe", title: "レビューした PR", empty: "レビューしたあと、まだ開いている PR はありません。" },
-  { key: "mine", title: "自分の PR", empty: "開いている自分の PR はありません。" },
-];
+const TEXTS: Record<Section, { title: string; empty: string }> = {
+  reviewRequested: { title: "レビュー依頼", empty: "レビューを依頼されている PR はありません。" },
+  reviewedByMe: { title: "レビューした PR", empty: "レビューしたあと、まだ開いている PR はありません。" },
+  mine: { title: "自分の PR", empty: "開いている自分の PR はありません。" },
+};
 
 type Item =
   | { type: "header"; key: string; title: string; count: number }
   | { type: "empty"; key: string; text: string }
-  | { type: "pr"; key: string; pr: PrSummary; repo: string; position: number; stack: StackPlace | null };
+  | { type: "pr"; key: string; section: Section; pr: PrSummary; repo: string; stack: StackPlace | null };
 
 /** The sections as one list, so a keyboard cursor can move through every pull request in order. */
 function toItems(list: PrList): Item[] {
   const items: Item[] = [];
-  let position = 0;
   // A repository can be on two hosts at once, as before the user's clone follows a move. Only then
   // does a row say which host its pull request is on.
-  const all = SECTIONS.flatMap((section) => list[section.key]);
+  const all = SECTIONS.flatMap((section) => list[section]);
   const onTwoHosts = (pr: PrSummary) => all.some((other) => other.host !== pr.host && repoKey({ ...other, host: pr.host }) === repoKey(pr));
   for (const section of SECTIONS) {
-    const prs = list[section.key];
-    items.push({ type: "header", key: `h:${section.key}`, title: section.title, count: prs.length });
-    if (prs.length === 0) items.push({ type: "empty", key: `e:${section.key}`, text: section.empty });
+    const prs = list[section];
+    items.push({ type: "header", key: `h:${section}`, title: TEXTS[section].title, count: prs.length });
+    if (prs.length === 0) items.push({ type: "empty", key: `e:${section}`, text: TEXTS[section].empty });
     // A stack's pull requests sit together, from the bottom layer up, in the order to review them.
     for (const { pr, stack } of withStacks(prs)) {
       const repo = onTwoHosts(pr) ? repoName(pr) : `${pr.owner}/${pr.repo}`;
-      items.push({ type: "pr", key: `${section.key}:${prName(pr)}`, pr, repo, position, stack });
-      position += 1;
+      items.push({ type: "pr", key: `${section}:${prName(pr)}`, section, pr, repo, stack });
     }
   }
   return items;
@@ -61,10 +60,7 @@ function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
   const { refreshing, refreshList } = useHardRefresh();
   const items = useMemo(() => (list.data ? toItems(list.data) : []), [list.data]);
   const prItems = useMemo(() => items.filter((item): item is Extract<Item, { type: "pr" }> => item.type === "pr"), [items]);
-  const [cursor, setCursor] = useState(0);
-  const listRef = useRef<NativeFlatList<Item>>(null);
-  // Only a key press, or coming back from a pull request, scrolls the list; opening it leaves it at the top.
-  const movedByKey = useRef(false);
+  const { current, press, move, rowRef, listProps } = useListCursor(items, prItems);
   const padding = layout.compact ? 12 : 20;
 
   // Enter on a row that still has focus from a click can press the row as well as run the key, so
@@ -81,34 +77,7 @@ function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
   );
   const refresh = useCallback(() => void refreshList().catch(() => undefined), [refreshList]);
 
-  // Back from a pull request, the cursor is on it (the one opened, or the one a stack step went
-  // to), scrolled into view. Once per pull request viewed, so J and K move freely afterwards; it
-  // waits for the list to load, and lets a pull request that is not in the list go.
-  const viewed = useLastViewed();
-  const placed = useRef<string | null>(null);
-  useEffect(() => {
-    if (!viewed || placed.current === viewed || prItems.length === 0) return;
-    placed.current = viewed;
-    const index = prItems.findIndex((item) => prKey(item.pr) === viewed);
-    if (index < 0) return;
-    movedByKey.current = true;
-    setCursor(index);
-  }, [viewed, prItems]);
-
-  // Keep the cursor on a pull request when the list changes size.
-  const current = prItems.length === 0 ? null : prItems[Math.min(cursor, prItems.length - 1)];
-  useEffect(() => {
-    if (!current || !movedByKey.current) return;
-    movedByKey.current = false;
-    const index = items.indexOf(current);
-    if (index >= 0) listRef.current?.scrollToIndex({ index, viewPosition: 0.4, animated: true });
-  }, [current, items]);
-
   const scope = useActionScope(SCOPES.list);
-  const move = (step: number) => {
-    movedByKey.current = true;
-    setCursor((value) => Math.max(0, Math.min(prItems.length - 1, Math.min(value, prItems.length - 1) + step)));
-  };
   useActionHandler(ACTIONS.listNext.id, () => move(1), { scope });
   useActionHandler(ACTIONS.listPrevious.id, () => move(-1), { scope });
   useActionHandler(ACTIONS.listOpen.id, () => (current ? open(current.pr) : undefined), { scope });
@@ -140,14 +109,11 @@ function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
         <Message theme={theme} text={`PR を取得できませんでした。${errorText(list.error)}`} />
       ) : (
         <FlatList
-          ref={listRef}
+          {...listProps}
           data={items}
           extraData={current}
           keyExtractor={(item) => item.key}
           contentContainerStyle={{ paddingHorizontal: padding, paddingBottom: padding, gap: 6 }}
-          onScrollToIndexFailed={({ index, averageItemLength }) =>
-            listRef.current?.scrollToOffset({ offset: Math.max(0, averageItemLength * index - 120), animated: true })
-          }
           ListFooterComponent={<KeyHelp theme={theme} />}
           renderItem={({ item }) => {
             if (item.type === "header") {
@@ -163,13 +129,14 @@ function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
             }
             return (
               <PrRow
+                rowRef={current === item ? rowRef : undefined}
                 theme={theme}
                 pr={item.pr}
                 repo={item.repo}
                 stack={item.stack}
                 focused={current === item}
                 onOpen={(pr) => {
-                  setCursor(item.position);
+                  press(item);
                   open(pr);
                 }}
               />
@@ -216,6 +183,7 @@ function StackRail({ theme, stack }: { theme: Theme; stack: StackPlace }) {
 }
 
 const PrRow = memo(function PrRow({
+  rowRef,
   theme,
   pr,
   repo,
@@ -223,6 +191,7 @@ const PrRow = memo(function PrRow({
   focused,
   onOpen,
 }: {
+  rowRef: Ref<View> | undefined;
   theme: Theme;
   pr: PrSummary;
   /** The repository's name, with the host when it is on two. */
@@ -235,7 +204,7 @@ const PrRow = memo(function PrRow({
   const checks = checksBadge(pr.checks);
   const review = reviewBadge(pr.reviewDecision);
   return (
-    <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+    <View ref={rowRef} style={{ flexDirection: "row", alignItems: "stretch" }}>
       {stack ? <StackRail theme={theme} stack={stack} /> : null}
       <View
         style={{
