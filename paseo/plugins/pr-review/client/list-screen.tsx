@@ -5,6 +5,7 @@ import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-na
 import type { PrList, PrSummary } from "../shared/contracts";
 import { GITHUB_HOST, prKey, prName, prParams, repoKey, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
+import { InFront, useIsInFront } from "./front";
 import { checksBadge, reviewBadge, timeAgo } from "./labels";
 import { useLastViewed } from "./last-viewed";
 import { focusRingColor } from "./palette";
@@ -46,7 +47,16 @@ function toItems(list: PrList): Item[] {
 }
 
 /** Open pull requests that ask for the user's review, that the user reviewed, and that the user opened. */
-export function PrListScreen({ theme, layout, openScreen }: PluginScreenProps) {
+export function PrListScreen(props: PluginScreenProps) {
+  const inFront = useIsInFront();
+  return (
+    <InFront.Provider value={inFront}>
+      <PrSections {...props} />
+    </InFront.Provider>
+  );
+}
+
+function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
   const list = usePrList();
   const { refreshing, refreshList } = useHardRefresh();
   const items = useMemo(() => (list.data ? toItems(list.data) : []), [list.data]);

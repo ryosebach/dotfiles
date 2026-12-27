@@ -1,11 +1,11 @@
 import { useActionHandler, useActionScope, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Image, Modal as WindowModal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { imageBytesRpc } from "../shared/contracts";
 import { imageKeyOf, imageTypeOf, type ImageSources } from "../shared/images";
 import { ACTIONS, SCOPES } from "./actions";
+import { useScreenQuery } from "./front";
 import { cleanMarkdown, imageLabel, loadsOnOpen, markdownBlocks, type ImageRef, type MarkdownBlock } from "./markdown";
 import { MONOSPACE, diffColors } from "./palette";
 import { changeLinesOf } from "./suggestion";
@@ -266,7 +266,7 @@ function useImageUrl(image: ImageRef, source: string | null): { url: string | nu
   const readImage = useRpc(imageBytesRpc);
   const latest = useRef(source);
   latest.current = source;
-  const query = useQuery({
+  const query = useScreenQuery({
     queryKey: ["pr-image", image.src],
     queryFn: () => readImage({ url: latest.current ?? "" }),
     enabled: viaDaemon,
