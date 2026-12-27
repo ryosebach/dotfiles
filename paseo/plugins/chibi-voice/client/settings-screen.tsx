@@ -1,4 +1,4 @@
-import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { type PluginClientContext, type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
@@ -15,7 +15,11 @@ import {
   type AutoplayMode,
   autoplayStatusRpc,
   currentPlaceRpc,
+  DEFAULT_VOICE,
+  listVoicesRpc,
+  SAMPLE_TEXT,
   SPEEDS,
+  synthesizeRpc,
   type VoiceSettings,
   voiceSettings,
 } from "../shared/speech";
@@ -75,11 +79,50 @@ function ListSetting({
   );
 }
 
-export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
+/** Speaks the sample sentence on this device in the saved voice and speed, for choosing a voice by ear. */
+function TrySample({ client, disabled }: { client: PluginClientContext; disabled: boolean }) {
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function play() {
+    setPlaying(true);
+    setError(null);
+    try {
+      const { base64, mimeType } = await client.rpc(synthesizeRpc, { text: SAMPLE_TEXT });
+      await client.playAudio({ base64, mimeType });
+    } catch (failure) {
+      setError(`鳴らせませんでした：${failure instanceof Error ? failure.message : String(failure)}`);
+    } finally {
+      setPlaying(false);
+    }
+  }
+
+  return (
+    <SettingsAction
+      label="試し聞き"
+      hint="いまの声と速さで、試しの文をこの端末で鳴らします。"
+      actionLabel={playing ? "再生中" : "聞く"}
+      disabled={disabled || playing}
+      onPress={() => void play()}
+      error={error}
+    />
+  );
+}
+
+/** The settings screen. It is made from the client context because playAudio lives there, not in a hook. */
+export function makeVoiceSettingsScreen(client: PluginClientContext) {
+  return function VoiceSettingsScreen(props: PluginSurfaceProps) {
+    return <VoiceSettingsForm {...props} client={client} />;
+  };
+}
+
+function VoiceSettingsForm({ theme, client }: PluginSurfaceProps & { client: PluginClientContext }) {
   const settings = useSettings(voiceSettings);
+  const fetchVoices = useRpc(listVoicesRpc);
   const fetchStatus = useRpc(autoplayStatusRpc);
   const fetchPlace = useRpc(currentPlaceRpc);
   const status = useQuery({ queryKey: ["chibi-voice", "autoplay-status"], queryFn: () => fetchStatus({}) });
+  const voices = useQuery({ queryKey: ["chibi-voice", "voices"], queryFn: () => fetchVoices({}) });
   const [notice, setNotice] = useState<string | null>(null);
 
   if (settings.status !== "ready") {
@@ -115,6 +158,14 @@ export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
     }
   }
 
+  const voiceOptions = (voices.data?.voices ?? []).map((name) => ({
+    value: name,
+    label: name === DEFAULT_VOICE ? `${name}（内蔵）` : name,
+  }));
+  if (!voiceOptions.some(({ value }) => value === values.voice)) {
+    voiceOptions.unshift({ value: values.voice, label: voices.data ? `${values.voice}（ファイルがありません）` : values.voice });
+  }
+
   const now = status.data;
   const output = now?.output ? `${now.output.name}（${TRANSPORT_LABELS[now.output.transport] ?? now.output.transport}）` : "不明";
   const home = now?.atHome === null || now?.atHome === undefined ? "家が未登録" : now.atHome ? "家にいる" : "家ではない";
@@ -125,9 +176,19 @@ export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
     <View style={{ gap: 16 }}>
       <SettingsSection title="読み上げ">
         <SettingsCard>
+          <SettingsSelect
+            label="声"
+            hint={`プラグインのフォルダの models/voices/ に chibi-tts の声のファイル（.gguf）を置くと、ここに出ます。ファイルがなくなった声を選んでいるときは ${DEFAULT_VOICE} で読みます。`}
+            value={values.voice}
+            options={voiceOptions}
+            disabled={saving}
+            error={voices.error ? `声の一覧を読めませんでした：${voices.error.message}` : null}
+            onValueChange={(voice) => void save({ voice })}
+          />
+          <TrySample client={client} disabled={saving} />
           <SettingsSelect<Speed>
             label="話す速さ"
-            hint="chibi-tts の mio の声で読む速さです。1.2 で約 16% 短くなります。"
+            hint="1.2 で約 16% 短くなります。"
             value={values.speed}
             options={SPEED_OPTIONS}
             disabled={saving}
