@@ -1,9 +1,9 @@
 // Generated files: how they are told, by the marks of the default branch and the names of lock files,
-// that they start folded on the screen, and that a pre-review agent gets no diff of them unless the
+// that the screen holds their diffs back, and that a pre-review agent gets none of them unless the
 // user asks. GitHub is the fake gh, Paseo a fake over a real clone.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discussedFiles, startsFolded } from "../client/filter.ts";
+import { discussedFiles, isHeldBack } from "../client/filter.ts";
 import { forgetClones } from "../server/clones.ts";
 import { generatedAmong } from "../server/generated.ts";
 import { prDetail } from "../server/github.ts";
@@ -99,26 +99,20 @@ test("the agent's list marks them, and their diff comes only when the user asks"
   assert.deepEqual(unexpectedGhCalls(), []);
 });
 
-test("the screen gets them marked, and starts them folded unless there is something to read on them", async () => {
+test("the screen gets them marked, and holds their diffs back unless there is something to read on them", async () => {
   forgetClones();
   const { files } = await prDetail(paseo, S.ref(1), false);
   assert.deepEqual(
     files.filter((file) => file.generated).map((file) => file.path),
     ["api/client.ts", "package-lock.json"],
   );
-  const file = (viewedState, generated) => ({ viewedState, generated });
-  for (const [given, discussed, folded] of [
-    [file("UNVIEWED", false), false, false],
-    [file("UNVIEWED", true), false, true],
-    [file(null, true), false, true],
-    // Changed since the user viewed it.
-    [file("DISMISSED", true), false, true],
-    [file("UNVIEWED", true), true, false],
-    [file("VIEWED", false), false, true],
-    [file("VIEWED", true), true, true],
-  ]) {
-    assert.equal(startsFolded(given, discussed), folded, JSON.stringify([given, discussed]));
-  }
+  const [marks, client] = files;
+  assert.deepEqual([marks.path, client.path], [".gitattributes", "api/client.ts"]);
+  assert.equal(isHeldBack(marks, false), false);
+  assert.equal(isHeldBack(client, false), true);
+  assert.equal(isHeldBack(client, true), false);
+  // GitHub sends no diff of it, so there is none to ask for, and the screen says why.
+  assert.equal(isHeldBack({ ...client, hasPatch: false }, false), false);
 });
 
 test("a comment or a suggestion makes a file one to read, and settling the last one does not take that back", () => {
