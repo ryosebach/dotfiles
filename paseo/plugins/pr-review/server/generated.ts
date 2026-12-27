@@ -5,7 +5,7 @@ import { defaultBranch, git } from "./git";
 
 /**
  * Generated files: lock files and code that tools write, and machines rather than reviewers check.
- * The screen folds them, and a pre-review agent gets no diff of them.
+ * The screen holds their diffs back until asked, and a pre-review agent gets none of them.
  */
 
 /** What package managers write down of the versions they chose. */

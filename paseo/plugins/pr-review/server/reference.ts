@@ -1,5 +1,8 @@
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PrRef } from "../shared/contracts";
+import { generatedAmong } from "./generated";
 import { graphql } from "./gh";
+import { filePatch } from "./github";
 
 /**
  * Issues and pull requests a pre-review agent looks up, such as the issue the pull request under
@@ -11,6 +14,15 @@ import { graphql } from "./gh";
 const REPOSITORY = "nameWithOwner visibility";
 const LINK = `number title state repository { ${REPOSITORY} }`;
 const COMMENTS = "comments(last: 30) { totalCount nodes { author { __typename login } createdAt body isMinimized } }";
+/** Oldest first, as GitHub lists them. */
+const THREADS = `reviewThreads(last: 50) {
+          totalCount
+          nodes {
+            path subjectType line startLine diffSide isResolved isOutdated
+            start: comments(first: 1) { nodes { diffHunk } }
+            comments(first: 20) { totalCount nodes { author { __typename login } createdAt state body isMinimized } }
+          }
+        }`;
 
 const REFERENCE_QUERY = `
 query($owner: String!, $repo: String!, $number: Int!) {
@@ -35,8 +47,18 @@ query($owner: String!, $repo: String!, $number: Int!) {
         files(first: 100) { nodes { path additions deletions } }
         ${COMMENTS}
         reviews(last: 30) { nodes { author { __typename login } submittedAt state body isMinimized } }
+        ${THREADS}
       }
     }
+  }
+}`;
+
+/** What it takes to read the diff of one file of a pull request. */
+const HEAD_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    ${REPOSITORY}
+    issueOrPullRequest(number: $number) { __typename ... on PullRequest { title headRefOid } }
   }
 }`;
 
@@ -56,6 +78,19 @@ type Nodes<Item> = { nodes?: (Item | null)[] | null } | null;
 type RawRepository = { nameWithOwner: string; visibility: "PUBLIC" | "INTERNAL" | "PRIVATE" };
 type RawLink = { number: number; title: string; state: string; repository: RawRepository };
 type RawAuthor = { __typename?: string; login: string } | null;
+type RawComment = { author: RawAuthor; createdAt: string; body: string; isMinimized: boolean };
+type RawThread = {
+  path: string;
+  /** FILE for a thread on a file as a whole, to which GitHub gives line 1 all the same. */
+  subjectType: "LINE" | "FILE";
+  line: number | null;
+  startLine: number | null;
+  diffSide: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  start: Nodes<{ diffHunk: string }>;
+  comments: { totalCount: number } & NonNullable<Nodes<RawComment & { state: string }>>;
+};
 type RawItem = {
   __typename: "Issue" | "PullRequest";
   title: string;
@@ -76,30 +111,39 @@ type RawItem = {
   deletions?: number;
   changedFiles?: number;
   files?: Nodes<{ path: string; additions: number; deletions: number }>;
-  comments: { totalCount: number } & NonNullable<Nodes<{ author: RawAuthor; createdAt: string; body: string; isMinimized: boolean }>>;
+  comments: { totalCount: number } & NonNullable<Nodes<RawComment>>;
+  reviewThreads?: { totalCount: number } & NonNullable<Nodes<RawThread>>;
   reviews?: Nodes<{ author: RawAuthor; submittedAt: string | null; state: string; body: string; isMinimized: boolean }>;
 };
-type RawReference = { repository: (RawRepository & { issueOrPullRequest: RawItem | null }) | null };
 
 /**
  * In characters. Claude Code puts a tool's answer of more than 25,000 tokens into a file, which a
- * pre-review agent may not read. A Japanese character is about a token, so the description and the
- * conversation together stay below that.
+ * pre-review agent may not read. A Japanese character is about a token, so the description and what
+ * people said, or a diff, stay below that.
  */
 const MAX_BODY = 10_000;
-/** For the conversation as a whole; the latest comments are kept. */
+const MAX_PATCH = 20_000;
+/** For the conversation and the comments on lines together. The latest are kept. */
 const MAX_CONVERSATION = 12_000;
+/** What the comments on lines may take of it, and the least room worth starting on one more thread. */
+const MAX_LINE_COMMENTS = 6_000;
+const MIN_THREAD = 300;
 const MAX_COMMENT = 3_000;
 /** Bots post long reports, whose start says what they are. */
 const MAX_BOT_COMMENT = 600;
 
 const nodesOf = <Item>(list: Nodes<Item> | undefined): Item[] => (list?.nodes ?? []).filter((item): item is Item => item !== null) as Item[];
 
+const cut = (text: string, max: number, mark = "\n…") => (text.length > max ? `${text.slice(0, max)}${mark}` : text);
+
 /** A text of GitHub's without its HTML comments, which templates leave and readers do not see, cut to `max` characters. */
-export function described(body: string, max: number): string {
-  const text = body.replace(/<!--[\s\S]*?-->/g, "").trim();
-  return text.length > max ? `${text.slice(0, max)}\n…` : text;
-}
+export const described = (body: string, max: number) => cut(body.replace(/<!--[\s\S]*?-->/g, "").trim(), max);
+
+/** What someone wrote, as the agent gets it. Empty for what GitHub hides. */
+const wordsOf = ({ author, body, isMinimized }: Omit<RawComment, "createdAt">) =>
+  isMinimized ? "" : described(body, author?.__typename === "Bot" ? MAX_BOT_COMMENT : MAX_COMMENT);
+
+const entryOf = (author: RawAuthor, did: string, at: string, words: string) => `--- ${author?.login ?? "someone"} ${did} on ${at.slice(0, 10)}:\n${words}`;
 
 const ownerOf = ({ nameWithOwner }: RawRepository) => nameWithOwner.split("/")[0];
 
@@ -134,21 +178,62 @@ function stateOf({ __typename, state, stateReason, isDraft }: RawItem): string {
 
 const VERDICTS: Readonly<Record<string, string>> = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "reviewed", DISMISSED: "reviewed, since dismissed" };
 
-/** Comments and the reviews that say something, oldest first, the latest that fit; and whether any are left out. */
-function conversationOf(item: RawItem): { entries: string[]; more: boolean } {
+/** Where a thread is, by the lines pr_review_diff shows, and whether it is settled. */
+function headingOf({ path, subjectType, line, startLine, diffSide, isResolved, isOutdated, start }: RawThread): string {
+  const settled = isResolved ? "resolved" : "open";
+  if (subjectType === "FILE") return `=== ${path}, on the file as a whole (${settled})`;
+  if (line !== null && !isOutdated) return `=== ${path}:${startLine === null || startLine === line ? "" : `${startLine}-`}${line} ${diffSide} (${settled})`;
+  // The hunk GitHub keeps with a comment ends with the line it was made on.
+  const was = nodesOf(start)[0]?.diffHunk.trimEnd().split("\n").at(-1) ?? "";
+  return `=== ${path}, on a line that has changed since (${settled}):\n> ${cut(was, 200, "…")}`;
+}
+
+/**
+ * The comments on lines, a thread each, oldest first: those that fit into `room` characters, the
+ * open threads before the resolved ones and the later before the earlier; and how many are left out.
+ */
+function lineCommentsOf(item: RawItem, room: number): { threads: string[]; more: number } {
+  const listed = nodesOf(item.reviewThreads);
+  const said = listed.flatMap((thread) => {
+    const comments = nodesOf(thread.comments);
+    // A comment not sent yet is the user's own draft.
+    const entries = comments.flatMap((comment) => {
+      const words = comment.state === "PENDING" ? "" : wordsOf(comment);
+      return words === "" ? [] : [entryOf(comment.author, "wrote", comment.createdAt, words)];
+    });
+    const rest = thread.comments.totalCount - comments.length;
+    return entries.length === 0 ? [] : [{ thread, text: [headingOf(thread), ...entries, ...(rest > 0 ? [`(and ${rest} more replies)`] : [])].join("\n") }];
+  });
+  const shown = new Map<RawThread, string>();
+  let left = room;
+  for (const { thread, text } of [...said].reverse().sort((a, b) => Number(a.thread.isResolved) - Number(b.thread.isResolved))) {
+    if (left < MIN_THREAD) break;
+    shown.set(thread, cut(text, left));
+    left -= text.length;
+  }
+  return {
+    threads: listed.flatMap((thread) => shown.get(thread) ?? []),
+    more: said.length - shown.size + ((item.reviewThreads?.totalCount ?? 0) - listed.length),
+  };
+}
+
+/**
+ * Comments and the reviews that say something, oldest first, the latest that fit into `room`
+ * characters; and whether any are left out.
+ */
+function conversationOf(item: RawItem, room: number): { entries: string[]; more: boolean } {
   const said = [
     ...nodesOf(item.comments).map((comment) => ({ ...comment, at: comment.createdAt, did: "wrote" })),
     // A review not sent yet is the user's own draft, and has no time.
     ...nodesOf(item.reviews).flatMap((review) => (review.submittedAt && VERDICTS[review.state] ? [{ ...review, at: review.submittedAt, did: VERDICTS[review.state] }] : [])),
   ]
-    .filter((entry) => !entry.isMinimized)
-    .map((entry) => ({ ...entry, text: described(entry.body, entry.author?.__typename === "Bot" ? MAX_BOT_COMMENT : MAX_COMMENT) }))
-    .filter((entry) => entry.text !== "")
+    .map((entry) => ({ ...entry, words: wordsOf(entry) }))
+    .filter((entry) => entry.words !== "")
     .sort((a, b) => a.at.localeCompare(b.at));
   const entries: string[] = [];
-  let left = MAX_CONVERSATION;
-  for (const { author, at, did, text } of said.reverse()) {
-    const entry = `--- ${author?.login ?? "someone"} ${did} on ${at.slice(0, 10)}:\n${text}`;
+  let left = room;
+  for (const { author, at, did, words } of said.reverse()) {
+    const entry = entryOf(author, did, at, words);
     if (entry.length > left) break;
     left -= entry.length;
     entries.unshift(entry);
@@ -159,14 +244,16 @@ function conversationOf(item: RawItem): { entries: string[]; more: boolean } {
 const section = (title: string, lines: readonly string[]) => (lines.length > 0 ? ["", title, ...lines] : []);
 
 /**
- * An issue or a pull request as text for the agent that reviews `pr`. Refuses what the agent may not
- * read. Another host is not told what is under review.
+ * What `query` selects of an issue or a pull request, for the agent that reviews `pr`: the item, its
+ * name, and what linkTexts needs for the names of others. Refuses what the agent may not read.
+ * Another host is not told what is under review.
  */
-export async function readReference(pr: PrRef, target: PrRef): Promise<string> {
+async function lookUp<Item>(pr: PrRef, target: PrRef, query: string): Promise<{ item: Item; name: string; reviewed: RawRepository | null; before: string }> {
+  type Raw = { repository: (RawRepository & { issueOrPullRequest: Item | null }) | null };
   const sameHost = pr.host === target.host;
   const [reviewed, { repository }] = await Promise.all([
     sameHost ? graphql<{ repository: RawRepository | null }>(pr.host, REVIEWED_QUERY, { owner: pr.owner, repo: pr.repo }).then((data) => data.repository) : null,
-    graphql<RawReference>(target.host, REFERENCE_QUERY, { owner: target.owner, repo: target.repo, number: target.number }),
+    graphql<Raw>(target.host, query, { owner: target.owner, repo: target.repo, number: target.number }),
   ]);
   // Names as the agent passes them to the tool: without a host for the one of the pull request under review.
   const before = sameHost ? "" : `${target.host}/`;
@@ -178,12 +265,19 @@ export async function readReference(pr: PrRef, target: PrRef): Promise<string> {
       `${asked} は公開のリポジトリではないので、読めません。公開でないもので読めるのは、レビュー中の PR のリポジトリと同じホストの同じ持ち主で、それより閉じていないものだけです。`,
     );
   }
+  return { item, name: `${before}${repository.nameWithOwner}#${target.number}`, reviewed, before };
+}
+
+/** An issue or a pull request as text for the agent that reviews `pr`. */
+export async function readReference(pr: PrRef, target: PrRef): Promise<string> {
+  const { item, name, reviewed, before } = await lookUp<RawItem>(pr, target, REFERENCE_QUERY);
   const isPr = item.__typename === "PullRequest";
   const labels = nodesOf(item.labels).map((label) => label.name);
   const files = nodesOf(item.files);
-  const { entries, more } = conversationOf(item);
+  const onLines = lineCommentsOf(item, MAX_LINE_COMMENTS);
+  const { entries, more } = conversationOf(item, MAX_CONVERSATION - onLines.threads.join("").length);
   return [
-    `${isPr ? "Pull request" : "Issue"} ${before}${repository.nameWithOwner}#${target.number}: ${item.title}`,
+    `${isPr ? "Pull request" : "Issue"} ${name}: ${item.title}`,
     `${stateOf(item)}, opened by ${item.author?.login ?? "someone"} on ${item.createdAt.slice(0, 10)}${labels.length > 0 ? `, labels: ${labels.join(", ")}` : ""}`,
     ...(isPr ? [`${item.baseRefName} <- ${item.headRefName}, ${item.changedFiles} files, +${item.additions} -${item.deletions}`] : []),
     ...section("Part of:", linkTexts(reviewed, item.parent ? [item.parent] : [], before)),
@@ -201,7 +295,22 @@ export async function readReference(pr: PrRef, target: PrRef): Promise<string> {
     described(item.body, MAX_BODY) || "(no description)",
     ">>>",
     ...section(`Conversation${more ? " (the latest; earlier comments are left out)" : ""}:`, entries),
+    ...section(`Comments on its lines${onLines.more > 0 ? ` (${onLines.more} more threads are left out)` : ""}:`, onLines.threads),
   ].join("\n");
+}
+
+/**
+ * What a pull request other than the one under review, `pr`, changes in one file. Its lines come
+ * without numbers, as the agent's comments go on the lines of the pull request under review.
+ */
+export async function readPatch(paseo: PluginHandlerContext["paseo"], pr: PrRef, target: PrRef, path: string): Promise<string> {
+  const { item, name } = await lookUp<{ title?: string; headRefOid?: string }>(pr, target, HEAD_QUERY);
+  if (!item.headRefOid) throw new Error(`${name} は Issue なので、差分はありません。`);
+  const { patch, stale } = await filePatch(target, item.headRefOid, path);
+  if (stale) throw new Error(`${name} に、いま新しいコミットが push されました。もう一度読んでください。`);
+  if (patch === null) throw new Error(`${path} の差分はありません（バイナリか大きすぎるファイル、または ${name} が変えていないファイルです）。`);
+  if ((await generatedAmong(paseo, target, [path])).has(path)) return `${path} は生成物なので、差分は渡しません。もとになるファイルの変更を見てください。`;
+  return [`What ${name} "${item.title}" changes in ${path}. It is not under review, so its lines take no comments of yours.`, "", cut(patch, MAX_PATCH, "\n… (the rest of the diff is left out)")].join("\n");
 }
 
 /** The issues a pull request is linked to as resolving, a line each. None when GitHub cannot say, as a review does without. */
