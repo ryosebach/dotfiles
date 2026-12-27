@@ -108,7 +108,10 @@ test("an agent that came up and stops: it stops while the locks are still on, th
   const parsed = JSON.parse(created.settings);
   assert.equal(parsed.disableAllHooks, true);
   assert.equal(parsed.permissions.defaultMode, "default");
-  assert.deepEqual(parsed.permissions.allow, ["mcp__paseo__pr_review_files", "mcp__paseo__pr_review_diff", "mcp__paseo__pr_review_submit"]);
+  assert.deepEqual(
+    parsed.permissions.allow,
+    ["files", "diff", "reference", "submit"].map((name) => `mcp__paseo__pr_review_${name}`),
+  );
   assert.equal(parsed.disableClaudeAiConnectors, true);
   assert.equal(parsed.permissions.deny.some((name) => name.startsWith("mcp__paseo__pr_review")), false, "the plugin's own tools stay allowed");
   for (const name of [

@@ -34,7 +34,8 @@ export const serveHosts = (hosts) => writeFileSync(HOSTS, JSON.stringify(hosts))
  * has its `host`. A pull request in a stack also has `stack: { number, position }`, and `state` when
  * it is not OPEN (MERGED or CLOSED); the stack query is answered from the pull requests served with
  * the same stack number. An issue is served the same way, with `kind: "issue"` and its
- * `stateReason`, `comments` and `labels`.
+ * `stateReason`, `comments` and `labels`. What an agent reads of an issue or a pull request
+ * (`private`, links, conversation) is in fake-gh.mjs, at `reference`.
  *
  * Replies and comments are answered only for a pull request served with `writable: true`. Its review threads
  * are the ids in `threads`, the user's pending review is `pendingReview: { id, comments }`, and
@@ -59,10 +60,11 @@ export function serveStack(stack, changes = {}) {
 }
 
 /**
- * Every call so far: `{ kind, pr }`, kind being detail, head, state, overview, stack, files, write
- * (the context of a write), pr-id or unexpected. A write also has its `variables`: start-review,
- * reply, delete-review and comment. Calls about no one pull request have their `host` instead: list,
- * requests, and refused, for one to a host that does not answer. Reading the hosts is `{ kind: "hosts" }`.
+ * Every call so far: `{ kind, pr }`, kind being detail, head, state, overview, stack, files, preview,
+ * reference, linked-issues, write (the context of a write), pr-id or unexpected. A write also has its
+ * `variables`: start-review, reply, delete-review and comment. Calls about no one pull request have
+ * their `host` instead: list, requests, reviewed, with its `repo`, and refused, for one to a host
+ * that does not answer. Reading the hosts is `{ kind: "hosts" }`.
  */
 export function ghCalls() {
   const file = `${STATE}.calls`;
