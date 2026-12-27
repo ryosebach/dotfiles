@@ -58,7 +58,7 @@ async function playOnMac(
       }
       await postSpeechRow(paseo, agentId, text, playedNote(decision.output), id);
     }
-    const { wav } = await synthesize(text, Number(values.speed));
+    const { wav } = await synthesize(text, values);
     await play(wav);
   } catch (error) {
     console.error(`[chibi-voice] auto-play failed: ${error instanceof Error ? error.stack : String(error)}`);

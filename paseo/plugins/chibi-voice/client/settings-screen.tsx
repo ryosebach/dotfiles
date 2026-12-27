@@ -1,23 +1,30 @@
-import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { type PluginClientContext, type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
   SettingsInput,
+  type SettingsInputHandle,
   SettingsRow,
   SettingsSection,
   SettingsSelect,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Text, View } from "react-native";
 import {
   AUTOPLAY_MODES,
   type AutoplayMode,
   autoplayStatusRpc,
+  checkWordRpc,
   currentPlaceRpc,
+  DEFAULT_VOICE,
+  listVoicesRpc,
+  SAMPLE_TEXT,
   SPEEDS,
+  synthesizeRpc,
   type VoiceSettings,
   voiceSettings,
+  type Word,
 } from "../shared/speech";
 
 type Speed = (typeof SPEEDS)[number];
@@ -75,11 +82,129 @@ function ListSetting({
   );
 }
 
-export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
+/** Speaks a sentence on this device with the saved settings, for choosing a voice and checking readings by ear. */
+function TrySample({ client, disabled }: { client: PluginClientContext; disabled: boolean }) {
+  const [text, setText] = useState(SAMPLE_TEXT);
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function play() {
+    setPlaying(true);
+    setError(null);
+    try {
+      const { base64, mimeType } = await client.rpc(synthesizeRpc, { text });
+      await client.playAudio({ base64, mimeType });
+    } catch (failure) {
+      setError(`鳴らせませんでした：${failure instanceof Error ? failure.message : String(failure)}`);
+    } finally {
+      setPlaying(false);
+    }
+  }
+
+  return (
+    <>
+      <SettingsInput label="試しの文" initialValue={SAMPLE_TEXT} onChangeText={setText} disabled={disabled} />
+      <SettingsAction
+        label="試し聞き"
+        hint="いまの声、速さ、登録した読みで、試しの文をこの端末で鳴らします。"
+        actionLabel={playing ? "再生中" : "聞く"}
+        disabled={disabled || playing || !text.trim()}
+        onPress={() => void play()}
+        error={error}
+      />
+    </>
+  );
+}
+
+/** The registered words with their readings, and inputs to register one more. */
+function WordsSection({
+  words,
+  disabled,
+  onSave,
+}: {
+  words: readonly Word[];
+  disabled: boolean;
+  onSave: (words: Word[]) => Promise<boolean>;
+}) {
+  const check = useRpc(checkWordRpc);
+  const wordInput = useRef<SettingsInputHandle>(null);
+  const readingInput = useRef<SettingsInputHandle>(null);
+  const [word, setWord] = useState("");
+  const [reading, setReading] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function register() {
+    setError(null);
+    try {
+      const { error: refusal, ...entry } = await check({ word, reading });
+      if (refusal) throw new Error(`ひらがなかカタカナで書いてください（${refusal}）`);
+      const saved = await onSave([...words.filter((other) => other.word !== entry.word), entry]);
+      if (!saved) throw new Error("設定を保存できませんでした");
+      wordInput.current?.replaceText("");
+      readingInput.current?.replaceText("");
+      setWord("");
+      setReading("");
+    } catch (failure) {
+      setError(`登録できませんでした：${failure instanceof Error ? failure.message : String(failure)}`);
+    }
+  }
+
+  return (
+    <SettingsSection title="読みの登録">
+      <SettingsCard>
+        <SettingsInput
+          ref={wordInput}
+          label="語"
+          hint="読み間違える語を、文章に出てくるとおりに書きます。"
+          placeholder="通って"
+          onChangeText={setWord}
+          disabled={disabled}
+        />
+        <SettingsInput
+          ref={readingInput}
+          label="読み"
+          hint="ひらがなかカタカナで書きます。伸ばす音は「ー」です（トーキョー）。音が下がる直前の字の後に ' を入れると、アクセントも決まります（フカ'ツ）。"
+          placeholder="とおって"
+          onChangeText={setReading}
+          disabled={disabled}
+        />
+        <SettingsAction
+          label="この読みを登録"
+          hint="同じ語をもう一度登録すると、読みが入れ替わります。"
+          actionLabel="登録"
+          disabled={disabled || !word.trim() || !reading.trim()}
+          onPress={() => void register()}
+          error={error}
+        />
+        {words.map((entry) => (
+          <SettingsAction
+            key={entry.word}
+            label={entry.word}
+            hint={entry.reading}
+            actionLabel="消す"
+            disabled={disabled}
+            onPress={() => void onSave(words.filter((other) => other !== entry))}
+          />
+        ))}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+/** The settings screen. It is made from the client context because playAudio lives there, not in a hook. */
+export function makeVoiceSettingsScreen(client: PluginClientContext) {
+  return function VoiceSettingsScreen(props: PluginSurfaceProps) {
+    return <VoiceSettingsForm {...props} client={client} />;
+  };
+}
+
+function VoiceSettingsForm({ theme, client }: PluginSurfaceProps & { client: PluginClientContext }) {
   const settings = useSettings(voiceSettings);
+  const fetchVoices = useRpc(listVoicesRpc);
   const fetchStatus = useRpc(autoplayStatusRpc);
   const fetchPlace = useRpc(currentPlaceRpc);
   const status = useQuery({ queryKey: ["chibi-voice", "autoplay-status"], queryFn: () => fetchStatus({}) });
+  const voices = useQuery({ queryKey: ["chibi-voice", "voices"], queryFn: () => fetchVoices({}) });
   const [notice, setNotice] = useState<string | null>(null);
 
   if (settings.status !== "ready") {
@@ -115,6 +240,14 @@ export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
     }
   }
 
+  const voiceOptions = (voices.data?.voices ?? []).map((name) => ({
+    value: name,
+    label: name === DEFAULT_VOICE ? `${name}（内蔵）` : name,
+  }));
+  if (!voiceOptions.some(({ value }) => value === values.voice)) {
+    voiceOptions.unshift({ value: values.voice, label: voices.data ? `${values.voice}（ファイルがありません）` : values.voice });
+  }
+
   const now = status.data;
   const output = now?.output ? `${now.output.name}（${TRANSPORT_LABELS[now.output.transport] ?? now.output.transport}）` : "不明";
   const home = now?.atHome === null || now?.atHome === undefined ? "家が未登録" : now.atHome ? "家にいる" : "家ではない";
@@ -125,9 +258,19 @@ export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
     <View style={{ gap: 16 }}>
       <SettingsSection title="読み上げ">
         <SettingsCard>
+          <SettingsSelect
+            label="声"
+            hint={`プラグインのフォルダの models/voices/ に chibi-tts の声のファイル（.gguf）を置くと、ここに出ます。ファイルがなくなった声を選んでいるときは ${DEFAULT_VOICE} で読みます。`}
+            value={values.voice}
+            options={voiceOptions}
+            disabled={saving}
+            error={voices.error ? `声の一覧を読めませんでした：${voices.error.message}` : null}
+            onValueChange={(voice) => void save({ voice })}
+          />
+          <TrySample client={client} disabled={saving} />
           <SettingsSelect<Speed>
             label="話す速さ"
-            hint="chibi-tts の mio の声で読む速さです。1.2 で約 16% 短くなります。"
+            hint="1.2 で約 16% 短くなります。"
             value={values.speed}
             options={SPEED_OPTIONS}
             disabled={saving}
@@ -143,6 +286,8 @@ export function VoiceSettingsScreen({ theme }: PluginSurfaceProps) {
           />
         </SettingsCard>
       </SettingsSection>
+
+      <WordsSection words={values.words} disabled={saving} onSave={(words) => save({ words })} />
 
       <SettingsSection title="自動再生（daemon の Mac）">
         <SettingsCard>

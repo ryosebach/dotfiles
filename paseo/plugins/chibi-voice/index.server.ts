@@ -4,10 +4,12 @@ import { stopPlayback } from "./server/player";
 import { postReadout } from "./server/readout";
 import { releaseAllHeldRows, releaseHeldRows } from "./server/rows";
 import { offerReadAloudTool } from "./server/tool";
-import { synthesize, warmUp } from "./server/voice";
+import { checkWord, listVoices, synthesize, warmUp } from "./server/voice";
 import {
   autoplayStatusRpc,
+  checkWordRpc,
   currentPlaceRpc,
+  listVoicesRpc,
   postSpeechRpc,
   synthesizeRpc,
   type VoiceSettings,
@@ -42,10 +44,14 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(synthesizeRpc, async ({ text }) => {
     const { wav, seconds } = await readSettings()
-      .then((values) => synthesize(text, Number(values.speed)))
+      .then((values) => synthesize(text, values))
       .catch(logged("speaking a row"));
     return { base64: wav.toString("base64"), mimeType: "audio/wav" as const, seconds };
   });
+
+  server.handle(listVoicesRpc, async () => ({ voices: await listVoices().catch(logged("listing the voices")) }));
+
+  server.handle(checkWordRpc, async (word) => await checkWord(word).catch(logged("checking a word")));
 
   server.handle(currentPlaceRpc, async () => ({ router: await currentRouter().catch(logged("reading the router")) }));
 

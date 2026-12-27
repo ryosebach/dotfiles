@@ -97,7 +97,7 @@ export function makeSpeechRow(client: PluginClientContext) {
       <View style={styles.card}>
         <View style={styles.header}>
           <Icon name="Volume2" size={16} color={theme.colors.foregroundMuted} />
-          <Text style={styles.label}>読み上げ（mio）</Text>
+          <Text style={styles.label}>読み上げ</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={busy ? `読み上げを${buttonLabel}` : "読み上げを再生"}

@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Speaker } from "chibi-runtime/tts";
+import { DEFAULT_VOICE, type VoiceSettings, type Word } from "../shared/speech";
+import { katakana, usableWords } from "./words";
 
 /**
  * chibi-tts, run from this plugin's own node_modules.
@@ -15,10 +18,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 type ChibiIndex = typeof import("chibi-runtime");
 type ChibiTts = typeof import("chibi-runtime/tts");
-type Speaker = Awaited<ReturnType<ChibiTts["load"]>>;
 
 const PLUGIN_ID = "chibi-voice";
-const VOICE = "mio";
+/** The folder under models/ for voice files that are not chibi-tts's own, such as those made with its add-voice. */
+const EXTRA_VOICES = "voices";
 /** The catalog names whose files the default chibi-tts Speaker reads: the voice model, the reader and its words. */
 const MODEL_NAMES = ["chibi-tts", "chibi-yomi", "chibi-yomi:words"] as const;
 
@@ -111,7 +114,14 @@ async function ensureModels(chibi: ChibiIndex, models: string): Promise<void> {
   }
 }
 
-async function loadSpeaker(): Promise<Speaker> {
+interface Chibi {
+  tts: ChibiTts;
+  models: string;
+  /** chibi-tts's own voices, read by chibi-yomi. */
+  speaker: Speaker;
+}
+
+async function loadChibi(): Promise<Chibi> {
   const started = performance.now();
   const directory = await pluginDirectory();
   const runtime = join(directory, "node_modules", "chibi-runtime", "js");
@@ -120,28 +130,75 @@ async function loadSpeaker(): Promise<Speaker> {
   const models = join(directory, "models");
   await ensureModels(chibi, models);
   const speaker = await tts.load("chibi-tts", { base: pathToFileURL(models).href, cache: false });
-  if (!speaker.voices.includes(VOICE)) {
-    throw new Error(`chibi-tts has no voice ${VOICE}; it has ${speaker.voices.join(", ")}`);
+  if (!speaker.voices.includes(DEFAULT_VOICE)) {
+    throw new Error(`chibi-tts has no voice ${DEFAULT_VOICE}; it has ${speaker.voices.join(", ")}`);
   }
   const seconds = ((performance.now() - started) / 1000).toFixed(2);
   console.log(`[chibi-voice] chibi-tts loaded in ${seconds} s from ${directory} (Node ${process.version})`);
-  return speaker;
+  return { tts, models, speaker };
 }
 
-let loading: Promise<Speaker> | null = null;
+let loading: Promise<Chibi> | null = null;
 
-/** The one Speaker of this plugin process, loaded on first use. A failed load is tried again next time. */
-export function speaker(): Promise<Speaker> {
-  loading ??= loadSpeaker().catch((error: unknown) => {
+/** The one chibi-tts of this plugin process, loaded on first use. A failed load is tried again next time. */
+function chibi(): Promise<Chibi> {
+  loading ??= loadChibi().catch((error: unknown) => {
     loading = null;
     throw error;
   });
   return loading;
 }
 
+/** The Speakers of the files in models/voices/, by file name, each loaded once. A failed load is tried again. */
+const extraSpeakers = new Map<string, Promise<Speaker>>();
+
+/** The Speaker of a file in models/voices/. It shares chibi-yomi with chibi-tts's own, so it adds only the voice model. */
+function extraSpeaker({ tts, models, speaker }: Chibi, file: string): Promise<Speaker> {
+  let extra = extraSpeakers.get(file);
+  if (!extra) {
+    extra = readFile(join(models, EXTRA_VOICES, file)).then((bytes) =>
+      tts.load(new Uint8Array(bytes), { reader: speaker.reader }),
+    );
+    extraSpeakers.set(file, extra);
+    extra.catch(() => extraSpeakers.delete(file));
+  }
+  return extra;
+}
+
+/** The files in models/voices/, or none where there is no such folder. */
+async function extraFiles(models: string): Promise<string[]> {
+  const files = await readdir(join(models, EXTRA_VOICES)).catch(() => []);
+  return files.filter((file) => file.endsWith(".gguf")).sort();
+}
+
+/**
+ * The voices on offer, each with the Speaker that has it: mio, then the new ones of each file in models/voices/. Of
+ * chibi-tts's own voices, which every such file has too, only mio is offered. The folder is read each time, so a file
+ * put there shows up without a reload. One that cannot be loaded is logged and left out.
+ */
+async function voices(): Promise<Map<string, Speaker>> {
+  const loaded = await chibi();
+  const own = loaded.speaker;
+  const found = new Map<string, Speaker>([[DEFAULT_VOICE, own]]);
+  for (const file of await extraFiles(loaded.models)) {
+    try {
+      const speaker = await extraSpeaker(loaded, file);
+      for (const name of speaker.voices) if (!own.voices.includes(name) && !found.has(name)) found.set(name, speaker);
+    } catch (error) {
+      console.error(`[chibi-voice] could not load the voice file ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return found;
+}
+
+/** The voices to choose from in Settings. */
+export async function listVoices(): Promise<string[]> {
+  return [...(await voices()).keys()];
+}
+
 /** Starts loading in the background, so that the first press does not wait for it. Logs a failure. */
 export function warmUp(): void {
-  speaker().catch((error: unknown) => {
+  chibi().catch((error: unknown) => {
     console.error(`[chibi-voice] could not load chibi-tts: ${error instanceof Error ? error.stack : String(error)}`);
   });
 }
@@ -170,9 +227,28 @@ export function wavFile(audio: Float32Array, sampleRate: number): Buffer {
   return Buffer.concat([header, data]);
 }
 
-/** `text` spoken by mio at `speed`, as a WAV file. */
-export async function synthesize(text: string, speed: number): Promise<{ wav: Buffer; seconds: number }> {
-  const loaded = await speaker();
-  const { audio, sampleRate } = loaded.speak(text, { voice: VOICE, speed });
+/** A word to register, as it is to be saved, with the reason chibi-yomi cannot use it, or null where it can. */
+export async function checkWord({ word, reading }: Word): Promise<Word & { error: string | null }> {
+  const { speaker } = await chibi();
+  const typed = { word: word.trim(), reading: katakana(reading) };
+  return { ...typed, error: speaker.reader.word_error(typed.word, typed.reading) ?? null };
+}
+
+/**
+ * `text` in the voice, at the speed and with the readings set in Settings, as a WAV file. A voice whose file is gone
+ * gives way to mio.
+ */
+export async function synthesize(
+  text: string,
+  { voice, speed, words }: Pick<VoiceSettings, "voice" | "speed" | "words">,
+): Promise<{ wav: Buffer; seconds: number }> {
+  const own = (await chibi()).speaker;
+  const chosen = voice === DEFAULT_VOICE ? own : (await voices()).get(voice);
+  if (!chosen) console.error(`[chibi-voice] there is no voice ${voice}; speaking with ${DEFAULT_VOICE}`);
+  const { audio, sampleRate } = (chosen ?? own).speak(text, {
+    voice: chosen ? voice : DEFAULT_VOICE,
+    speed: Number(speed),
+    words: usableWords(own.reader, words),
+  });
   return { wav: wavFile(audio, sampleRate), seconds: audio.length / sampleRate };
 }

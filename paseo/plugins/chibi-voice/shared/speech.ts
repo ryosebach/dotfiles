@@ -29,11 +29,29 @@ export const postSpeechRpc = defineRpc({
   output: z.object({ id: z.string() }),
 });
 
-/** Speaks `text` with chibi-tts on the daemon and returns a 16-bit PCM WAV file. */
+/** Speaks `text` on the daemon, in the voice, at the speed and with the readings set in Settings, and returns a 16-bit PCM WAV file. */
 export const synthesizeRpc = defineRpc({
   name: "speech.synthesize",
   input: z.object({ text: speechText }),
   output: z.object({ base64: z.string(), mimeType: z.literal("audio/wav"), seconds: z.number() }),
+});
+
+/** The voices to choose from: mio, then those of the files in the plugin's models/voices/. */
+export const listVoicesRpc = defineRpc({
+  name: "voices.list",
+  input: z.object({}),
+  output: z.object({ voices: z.array(z.string()) }),
+});
+
+/** A word that is misread, with the reading to speak it with. */
+export const wordSchema = z.object({ word: z.string().min(1), reading: z.string().min(1) });
+export type Word = z.output<typeof wordSchema>;
+
+/** A word to register, as it is to be saved, with the reason chibi-yomi cannot use it, or null where it can. */
+export const checkWordRpc = defineRpc({
+  name: "words.check",
+  input: wordSchema,
+  output: wordSchema.extend({ error: z.string().nullable() }),
 });
 
 /** An ID for the router the Mac is connected to (a hash of its MAC address), for telling home apart. */
@@ -54,6 +72,9 @@ export const autoplayStatusRpc = defineRpc({
     error: z.string().nullable(),
   }),
 });
+
+/** The voice until another is chosen in Settings, and in place of a chosen one whose file is gone. */
+export const DEFAULT_VOICE = "mio";
 
 /** Speaking speeds offered in Settings. chibi-tts's `speed` 1.2 makes a clip about 16% shorter. */
 export const SPEEDS = ["0.9", "1.0", "1.1", "1.2", "1.3"] as const;
@@ -91,7 +112,10 @@ export const voiceSettings = defineSettings({
   scope: "host",
   version: 1,
   schema: z.object({
+    voice: z.string().min(1).default(DEFAULT_VOICE),
     speed: z.enum(SPEEDS).default("1.0"),
+    /** Words that chibi-yomi misreads, with their readings in katakana. */
+    words: z.array(wordSchema).default([]),
     autoplay: z.enum(AUTOPLAY_MODES).default("bluetooth-or-home"),
     /** Routers registered as home, by the ID that place.current gives. */
     homeRouters: z.array(z.string()).default([]),

@@ -9,7 +9,7 @@ export const TOOL_NAME = "read_aloud";
 
 /** How to write for the ear, in the tool's description so that any agent that calls it can follow it. */
 const DESCRIPTION = [
-  "このチャットに「読み上げる文章と再生ボタン」の行を出す。ユーザーは再生ボタンを押せば、押した端末で chibi-tts の mio の声で聞ける。",
+  "このチャットに「読み上げる文章と再生ボタン」の行を出す。ユーザーは再生ボタンを押せば、押した端末で聞ける。",
   "ユーザーが設定で許していれば、条件がそろったとき（イヤホンをつないでいる、家にいる、会議中でない）に daemon の Mac で自動でも鳴る。鳴らすかどうかはプラグインが決めるので、呼ぶ側は気にしなくてよい。",
   "text は目で読む文ではなく、耳で聞く原稿として書く。",
   "- 2〜4 文で短く。一文を短くし、話し言葉にする。見出し、箇条書き、Markdown、絵文字は入れない。",
