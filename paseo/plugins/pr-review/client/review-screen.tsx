@@ -11,6 +11,7 @@ import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
 import { InFront, useIsInFront } from "./front";
+import { MERGED_BADGE } from "./labels";
 import { PrLinkCards } from "./link-preview";
 import { OverviewPane, type OverviewControl } from "./overview";
 import { sectionOf, startViewing } from "./last-viewed";
@@ -691,7 +692,7 @@ function Header({
         {pr.title}
       </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-        {pr.state === "MERGED" ? <Badge theme={theme} spec={{ tone: "success", icon: "GitMerge", label: "マージ済み" }} /> : null}
+        {pr.state === "MERGED" ? <Badge theme={theme} spec={MERGED_BADGE} /> : null}
         {pr.state === "CLOSED" ? <Badge theme={theme} spec={{ tone: "danger", icon: "CircleX", label: "クローズ" }} /> : null}
         {pr.isDraft ? <Badge theme={theme} spec={{ tone: "muted", icon: "PencilLine", label: "下書き" }} /> : null}
         {pending > 0 ? <Badge theme={theme} spec={{ tone: "warning", icon: "Lock", label: `送信前のコメント ${pending} 件` }} /> : null}

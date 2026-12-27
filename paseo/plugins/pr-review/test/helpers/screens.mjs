@@ -22,7 +22,7 @@ registerHooks({
   },
 });
 const ON_A_PHONE = "?phone";
-export const Platform = { OS: "web" };
+export const Platform = { OS: "web", select: (values) => values[Platform.OS] ?? values.default };
 /** Loads a file of the client's as the phone app does, off the web. */
 export async function loadOnAPhone(name) {
   Platform.OS = "ios";

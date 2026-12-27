@@ -2,7 +2,7 @@ import { Icon, Shortcut } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import type { Stack } from "../shared/contracts";
 import { ACTIONS } from "./actions";
-import { MONOSPACE, buttonColors } from "./palette";
+import { MONOSPACE, badgeColors, buttonColors } from "./palette";
 import type { Theme } from "./parts";
 
 /**
@@ -44,14 +44,13 @@ export function StackBar({ theme, stack, position, onOpen }: { theme: Theme; sta
                   borderWidth: 1,
                   borderColor: current ? colors.border : theme.colors.border,
                   backgroundColor: current ? colors.background : "transparent",
-                  opacity: merged || closed ? 0.6 : 1,
                 };
               }}
             >
-              {merged ? <Icon name="GitMerge" size={12} color={theme.colors.foregroundMuted} /> : null}
+              {merged ? <Icon name="GitMerge" size={12} color={badgeColors(theme.colors, "merged").text} /> : null}
               {/* A layer the user approved needs no more reading. */}
               {entry.approvedByMe && !merged ? <Icon name="CircleCheck" size={12} color={theme.colors.statusSuccess} /> : null}
-              <Text style={{ color: current ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: small }}>
+              <Text style={{ color: current ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: small, opacity: merged || closed ? 0.6 : 1 }}>
                 {`${entry.position} #${entry.number}`}
               </Text>
             </Pressable>
