@@ -135,13 +135,14 @@ test("a clone's remote leads to a repository on either host, over https and ssh"
 
 test("a pull request is read from its own host, also when the other has one of the same number", async () => {
   serve(pull(GITHUB, "app", 7, { state: "MERGED" }), pull(ENTERPRISE, "app", 7));
+  const paseo = paseoWith({});
   const before = ghCalls().length;
   for (const [host, headSha, state] of [
     [GITHUB, "a".repeat(39) + "7", "MERGED"],
     [ENTERPRISE, "b".repeat(39) + "7", "OPEN"],
   ]) {
     const ref = { host, owner: "example", repo: "app", number: 7 };
-    const detail = await prDetail(ref, false);
+    const detail = await prDetail(paseo, ref, false);
     assert.deepEqual([detail.title, detail.url, detail.headSha], [`${host} app#7`, `https://${host}/example/app/pull/7`, headSha]);
     assert.deepEqual([await prHead(ref), await prState(ref)], [headSha, state]);
     // From the file list the daemon keeps, which it must not mix up either.

@@ -11,7 +11,8 @@ import { Composer, QuoteButton, ResolveButton, ThreadReply } from "./composer";
 import { appendToDraft, draftLines, draftRevision, dropDraft, editDraft, newCommentDraft, replyDraft } from "./drafts";
 import { SuggestionCard, markHandled, type PlacedSuggestion } from "./prereview";
 import { ViewedToggle } from "./file-list";
-import { fileStatus, timeAgo } from "./labels";
+import { discussedFiles, startsFolded } from "./filter";
+import { GENERATED_BADGE, fileStatus, timeAgo } from "./labels";
 import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
 import { Avatar, Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { MarkdownBody } from "./markdown-body";
@@ -341,6 +342,7 @@ function FileHeader({
           </Pressable>
         ) : null}
         <Badge theme={theme} spec={fileStatus(file.status)} />
+        {file.generated ? <Badge theme={theme} spec={GENERATED_BADGE} /> : null}
         <Text
           selectable
           style={{ flex: 1, minWidth: 120, color: theme.colors.foreground, fontFamily: MONOSPACE, fontSize: theme.fontSize?.code ?? 13 }}
@@ -653,8 +655,9 @@ export type Jump = { path: string | null; token: number };
 
 /**
  * Every file in one scrolling list, as in GitHub's "Files changed". A viewed file starts folded,
- * and folds or unfolds when its Viewed check changes; the chevron folds any file by hand. The file
- * at the top of the view becomes the selected file, so the file list follows the scroll.
+ * and folds or unfolds when its Viewed check changes; a generated one starts folded too. The chevron
+ * folds any file by hand. The file at the top of the view becomes the selected file, so the file list
+ * follows the scroll.
  */
 export function AllFilesView({
   theme,
@@ -702,7 +705,10 @@ export function AllFilesView({
       });
     }
   }, [files]);
-  const isFolded = (file: PrFile) => folded.get(file.path) ?? file.viewedState === "VIEWED";
+  const withDiscussed = (before: ReadonlySet<string>) => discussedFiles(before, threads, suggestions.map((placed) => placed.suggestion));
+  const [discussed, setDiscussed] = useState(() => withDiscussed(new Set()));
+  useEffect(() => setDiscussed(withDiscussed), [threads, suggestions]);
+  const isFolded = (file: PrFile) => folded.get(file.path) ?? startsFolded(file, discussed.has(file.path));
 
   const { listRef, listProps } = useKeyScroll<PrFile>(scrollRef);
   const filesRef = useRef(files);
@@ -812,7 +818,7 @@ export function AllFilesView({
       ref={listRef}
       {...listProps}
       data={files}
-      extraData={{ folded, selected, threads, suggestions, ask, adding: actions.addComment.isPending }}
+      extraData={{ folded, discussed, selected, threads, suggestions, ask, adding: actions.addComment.isPending }}
       keyExtractor={(file) => file.path}
       initialNumToRender={4}
       maxToRenderPerBatch={3}
