@@ -1,6 +1,6 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import {
   HEAD_MOVED_MESSAGE,
@@ -37,6 +37,7 @@ import {
 } from "../shared/contracts";
 import { autoStatusRpc } from "../shared/auto";
 import { FALLBACK_PREREVIEW_MODELS } from "../shared/models";
+import { useScreenQuery } from "./front";
 import { errorText } from "./parts";
 
 /** The list follows new review requests on its own; the daemon asks GitHub at most once a minute. */
@@ -52,7 +53,7 @@ const patchKey = (ref: PrRef, headSha: string, path: string | null) => ["patch",
 
 export function usePrList() {
   const listPrs = useRpc(listPrsRpc);
-  return useQuery({
+  return useScreenQuery({
     queryKey: listKey,
     queryFn: () => listPrs({}),
     refetchInterval: LIST_REFRESH_MS,
@@ -63,24 +64,24 @@ export function usePrList() {
 
 export function usePrDetail(ref: PrRef) {
   const prDetail = useRpc(prDetailRpc);
-  return useQuery({ queryKey: detailKey(ref), queryFn: () => prDetail(ref), staleTime: 30_000 });
+  return useScreenQuery({ queryKey: detailKey(ref), queryFn: () => prDetail(ref), staleTime: 30_000 });
 }
 
 export function useThreads(ref: PrRef) {
   const prThreads = useRpc(prThreadsRpc);
-  return useQuery({ queryKey: threadsKey(ref), queryFn: () => prThreads(ref), staleTime: 15_000, refetchOnWindowFocus: true });
+  return useScreenQuery({ queryKey: threadsKey(ref), queryFn: () => prThreads(ref), staleTime: 15_000, refetchOnWindowFocus: true });
 }
 
 /** The GitHub stack of a pull request, for the stack bar. */
 export function usePrStack(ref: PrRef) {
   const prStack = useRpc(prStackRpc);
-  return useQuery({ queryKey: stackKey(ref), queryFn: () => prStack(ref), staleTime: 30_000, refetchOnWindowFocus: true });
+  return useScreenQuery({ queryKey: stackKey(ref), queryFn: () => prStack(ref), staleTime: 30_000, refetchOnWindowFocus: true });
 }
 
 /** The description, reviewers, checks and conversation, loaded once the overview is opened. */
 export function usePrOverview(ref: PrRef, enabled: boolean) {
   const prOverview = useRpc(prOverviewRpc);
-  return useQuery({
+  return useScreenQuery({
     queryKey: overviewKey(ref),
     queryFn: () => prOverview(ref),
     enabled,
@@ -96,7 +97,7 @@ export function usePrOverview(ref: PrRef, enabled: boolean) {
 
 export function useFilePatch(ref: PrRef, headSha: string, path: string | null, enabled: boolean) {
   const filePatch = useRpc(filePatchRpc);
-  return useQuery({
+  return useScreenQuery({
     queryKey: patchKey(ref, headSha, path),
     queryFn: () => filePatch({ ...ref, headSha, path: path ?? "" }),
     enabled: enabled && path !== null,
@@ -144,7 +145,7 @@ export function usePrefetchPr() {
 /** The whole new file, loaded only once the user expands lines around a hunk. */
 export function useFileText(ref: PrRef, headSha: string, path: string, enabled: boolean) {
   const fileText = useRpc(fileTextRpc);
-  return useQuery({
+  return useScreenQuery({
     queryKey: ["text", ref.host, ref.owner, ref.repo, ref.number, headSha, path],
     queryFn: () => fileText({ ...ref, headSha, path }),
     enabled,
@@ -336,7 +337,7 @@ export type ReviewActions = ReturnType<typeof useReviewActions>;
 /** The pre-review of a pull request. While its agent works, it is read again every few seconds. */
 export function usePrereview(ref: PrRef) {
   const status = useRpc(prereviewStatusRpc);
-  return useQuery({
+  return useScreenQuery({
     queryKey: prereviewKey(ref),
     queryFn: () => status(ref),
     staleTime: 10_000,
@@ -428,12 +429,12 @@ export function usePrereviewActions(ref: PrRef) {
  */
 export function usePrereviewModels(): readonly PrereviewModel[] {
   const list = useRpc(prereviewModelsRpc);
-  const query = useQuery({ queryKey: ["prereview-models"], queryFn: () => list({}), staleTime: 5 * 60_000, retry: false });
+  const query = useScreenQuery({ queryKey: ["prereview-models"], queryFn: () => list({}), staleTime: 5 * 60_000, retry: false });
   return query.data && query.data.models.length > 0 ? query.data.models : FALLBACK_PREREVIEW_MODELS;
 }
 
 /** What the pre-reviews that start on their own did lately, and the repositories they may start in. */
 export function useAutoStatus() {
   const status = useRpc(autoStatusRpc);
-  return useQuery({ queryKey: ["auto-status"], queryFn: () => status({}), refetchInterval: 15_000 });
+  return useScreenQuery({ queryKey: ["auto-status"], queryFn: () => status({}), refetchInterval: 15_000 });
 }

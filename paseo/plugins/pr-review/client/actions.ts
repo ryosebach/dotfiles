@@ -8,6 +8,8 @@
  */
 
 export const SCOPES = {
+  /** Every screen has it while it is in front (front.ts); no key is bound to it. */
+  screen: "pr-screen",
   list: "pr-list",
   review: "pr-review",
   submit: "pr-review-submit",

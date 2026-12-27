@@ -1,11 +1,11 @@
 import { useRpc, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Pressable, Text, View } from "react-native";
 import { linkPreviewRpc, type LinkPreview, type PrRef } from "../shared/contracts";
 import { numberLinkOf } from "../shared/github-links";
 import { prKey, prParams, repoName } from "../shared/hosts";
+import { useScreenQuery } from "./front";
 import { checksBadge, issueStateBadge, prStateBadge, reviewBadge, timeAgo, type BadgeSpec } from "./labels";
 import { Badge, errorText, openOnGitHub, type Theme } from "./parts";
 import { hideTooltips, pointerUi, rectOf, scrollerAbove, watchHover, watchLinks } from "./web";
@@ -186,7 +186,7 @@ function PreviewCard({
 }) {
   const { ref } = placed;
   const preview = useRpc(linkPreviewRpc);
-  const query = useQuery({
+  const query = useScreenQuery({
     queryKey: ["link-preview", prKey(ref)],
     queryFn: () => preview(ref),
     staleTime: 60_000,

@@ -10,6 +10,7 @@ import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
 import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
+import { InFront, useIsInFront } from "./front";
 import { PrLinkCards } from "./link-preview";
 import { OverviewPane, type OverviewControl } from "./overview";
 import { rememberViewed } from "./last-viewed";
@@ -57,6 +58,7 @@ const PANE_SCREEN_MIN = 900;
 export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScreenProps) {
   // The screen's box, where cards show for the links to pull requests and issues in its texts.
   const root = useRef<View>(null);
+  const inFront = useIsInFront();
   const parsed = paramsSchema.safeParse(params);
   if (!parsed.success) {
     return (
@@ -76,20 +78,22 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
     openScreen({ screenId: "pr", params: prParams(ref) });
   };
   return (
-    // A `#123` in the texts on this screen links into this pull request's repository.
-    <ReferenceRepo.Provider value={repoName(prRef)}>
-      <View ref={root} style={{ flex: 1 }}>
-        <Review
-          key={prName(prRef)}
-          prRef={prRef}
-          theme={theme}
-          compact={layout.compact}
-          onBack={() => openScreen({ screenId: "prs" })}
-          onOpenPr={openPr}
-        />
-        <PrLinkCards theme={theme} root={root} onOpen={(ref) => openScreen({ screenId: "pr", params: prParams(ref) })} />
-      </View>
-    </ReferenceRepo.Provider>
+    <InFront.Provider value={inFront}>
+      {/* A `#123` in the texts on this screen links into this pull request's repository. */}
+      <ReferenceRepo.Provider value={repoName(prRef)}>
+        <View ref={root} style={{ flex: 1 }}>
+          <Review
+            key={prName(prRef)}
+            prRef={prRef}
+            theme={theme}
+            compact={layout.compact}
+            onBack={() => openScreen({ screenId: "prs" })}
+            onOpenPr={openPr}
+          />
+          <PrLinkCards theme={theme} root={root} onOpen={(ref) => openScreen({ screenId: "pr", params: prParams(ref) })} />
+        </View>
+      </ReferenceRepo.Provider>
+    </InFront.Provider>
   );
 }
 
