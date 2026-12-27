@@ -48,6 +48,8 @@ test("setup, teardown and worktree terminals do nothing in pre-review worktrees 
   }
 });
 
+const TOOLS = ["pr_review_files", "pr_review_diff", "pr_review_reference", "pr_review_submit"];
+
 /** A pre-review worktree with its settings file, as a start leaves it. */
 function lockedWorktree() {
   const directory = tempDir("locked-");
@@ -71,7 +73,7 @@ test("pre-review agents get the tools, no GitHub token and no claude.ai connecto
   assert.equal(opened.env.GH_TOKEN, "pr-review-prereview-has-no-github-access");
   assert.equal(opened.env.GITHUB_TOKEN, "pr-review-prereview-has-no-github-access");
   assert.equal(opened.env.KEEP, "1");
-  assert.equal(opened.tools.length, 3);
+  assert.deepEqual(opened.tools.map((tool) => tool.name), TOOLS);
   assert.equal(await open({ request: { ...request, labels: {} } }, {}), undefined, "other agents are left alone");
 });
 
@@ -83,7 +85,7 @@ test("a pre-review agent without the settings file in its worktree is refused, b
     await assert.rejects(open({ request: { ...request, cwd, purpose: "interactive" } }, {}), /制限の設定ファイルがない/, String(cwd));
   }
   const shown = await open({ request: { ...request, cwd: tempDir("unlocked-"), purpose: "history" } }, {});
-  assert.equal(shown.tools.length, 3);
+  assert.deepEqual(shown.tools.map((tool) => tool.name), TOOLS);
   // Any other agent opens anywhere, as before.
   assert.equal(await open({ request: { ...request, labels: {}, cwd: tempDir("other-"), purpose: "interactive" } }, {}), undefined);
 });

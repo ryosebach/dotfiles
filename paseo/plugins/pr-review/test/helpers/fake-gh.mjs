@@ -1,8 +1,9 @@
 /**
  * Stands in for the GitHub CLI in the tests; setup.mjs puts it first on PATH. It answers the reads a
- * pre-review makes (server/github.ts, server/overview.ts and server/stack.ts) from the pull requests
- * the tests serve (github.mjs), and fails any other call. Every call is logged, so the tests can
- * check that none failed unseen: the plugin swallows some failures, such as a missing overview.
+ * pre-review makes (server/github.ts, server/overview.ts, server/stack.ts and server/reference.ts)
+ * from the pull requests the tests serve (github.mjs), and fails any other call. Every call is
+ * logged, so the tests can check that none failed unseen: the plugin swallows some failures, such as
+ * a missing overview.
  *
  * It is logged in to the hosts the tests give it (serveHosts in github.mjs), and a call sees only
  * what is served on the host it names. A call that names none is not answered: `gh` would pick a
@@ -60,6 +61,10 @@ function variables(rest) {
 
 /** The queries the plugin runs, told apart by what they select. Anything else, mutations included, fails. */
 const QUERIES = [
+  // Before "preview": it asks for an issue or a pull request too.
+  ["reference", /subIssues\(/],
+  ["reviewed", /^query\([^)]*\) \{ repository\([^)]*\) \{ nameWithOwner/],
+  ["linked-issues", /pullRequest\(number: \$number\) \{\s+closingIssuesReferences/],
   // Before "pr-id": it asks for the pull request's id too.
   ["thread-state", /isResolved viewerCanResolve viewerCanUnresolve pullRequest \{ id \}/],
   ["write", /reviews\(states: PENDING/],
@@ -108,6 +113,104 @@ function stackOf(pr, query) {
       },
     },
   };
+}
+
+/** The names GitHub gives a repository and an item of it, which say nothing of the host. */
+const repositoryOf = (item) => `${item.owner}/${item.repo}`;
+const itemOf = (item) => `${repositoryOf(item)}#${item.number}`;
+
+/**
+ * The repository `name` on the host of the call, or null when nothing of it is served there. It is
+ * private when anything of it is served with `private: true`, and internal, as an enterprise's may
+ * be, with `internal: true`. What an agent may read hangs on its visibility, so that is answered only
+ * when the query selects it at the place the answer is for, which `selected` matches.
+ */
+function repositoryNamed(name, query, selected) {
+  const items = pullsHere.filter((item) => repositoryOf(item).toLowerCase() === name.toLowerCase());
+  if (items.length === 0) return null;
+  const visibility = items.some((item) => item.private) ? "PRIVATE" : items.some((item) => item.internal) ? "INTERNAL" : "PUBLIC";
+  return { nameWithOwner: repositoryOf(items[0]), ...(selected.test(query) ? { visibility } : {}) };
+}
+
+/** Links to other items served on the host, each given as `owner/repo#number`. */
+const linksTo = (keys, query) => ({
+  nodes: (keys ?? []).map((key) => {
+    const item = pullsHere.find((other) => itemOf(other).toLowerCase() === key.toLowerCase()) ?? unexpected(`no item ${key} is served on ${host} to link to`);
+    const repository = repositoryNamed(repositoryOf(item), query, /state repository \{ nameWithOwner visibility \}/);
+    return { number: item.number, title: item.title, state: item.state ?? "OPEN", repository };
+  }),
+});
+
+/** As GitHub answers for what it cannot find: an error, and null in its place. */
+const notFound = (repository, message) => ({ data: { repository }, errors: [{ type: "NOT_FOUND", message }] });
+const noRepository = (name) => notFound(null, `Could not resolve to a Repository with the name '${name}'.`);
+
+/** The repository of the pull request under review, asked for beside what an agent reads on its host. */
+function reviewed({ query, owner, repo }) {
+  const name = `${owner}/${repo}`;
+  log({ kind: "reviewed", host, repo: name });
+  const repository = repositoryNamed(name, query, /\{ nameWithOwner visibility \}/);
+  process.stdout.write(JSON.stringify(repository ? { data: { repository } } : noRepository(name)));
+}
+
+/** The issues a pull request resolves. GitHub fails to say for one served with `linksFail: true`. */
+function linkedIssues(pr, query) {
+  if (pr.linksFail) return { data: { repository: null }, errors: [{ message: "Something went wrong while executing your query." }] };
+  const repository = repositoryNamed(repositoryOf(pr), query, /\srepository\([^)]*\) \{\s+nameWithOwner visibility\s/);
+  return { data: { repository: { ...repository, pullRequest: { closingIssuesReferences: linksTo(pr.resolves, query) } } } };
+}
+
+/**
+ * An issue or a pull request with its conversation. What it is linked to is served as `parent` and
+ * `parts` of an issue and `resolves` of a pull request; what people said as `said`, and for reviews
+ * `reviews`: `{ by, bot, at, body, hidden }`, a review with its `state`, and without `at` when it is
+ * not sent yet. `saidBefore` counts comments older than those.
+ */
+function reference({ query, owner, repo, number }) {
+  const name = `${owner}/${repo}`;
+  const item = servedPulls()[keyOf({ host, owner, repo, number })];
+  const answer = (data) => reply("reference", { host, owner, repo, number }, data);
+  const repository = repositoryNamed(name, query, /\n\s+repository\([^)]*\) \{\s+nameWithOwner visibility\s/);
+  if (!repository) return answer(noRepository(name));
+  if (!item) return answer(notFound({ ...repository, issueOrPullRequest: null }, `Could not resolve to an issue or pull request with the number of ${number}.`));
+  const author = (entry) => (entry.by ? { __typename: entry.bot ? "Bot" : "User", login: entry.by } : null);
+  const said = (item.said ?? []).map((entry) => ({ author: author(entry), createdAt: entry.at, body: entry.body, isMinimized: entry.hidden === true }));
+  const common = {
+    title: item.title,
+    state: item.state ?? "OPEN",
+    createdAt: item.createdAt ?? "2026-12-01T00:00:00Z",
+    body: item.body ?? "",
+    author: item.author ? { login: item.author } : null,
+    labels: { nodes: (item.labels ?? []).map((label) => ({ name: label })) },
+    comments: { totalCount: said.length + (item.saidBefore ?? 0), nodes: said },
+  };
+  if (item.kind === "issue") {
+    const pulls = pullsHere.filter((other) => (other.resolves ?? []).some((resolved) => resolved.toLowerCase() === itemOf(item).toLowerCase()));
+    const issue = {
+      __typename: "Issue",
+      ...common,
+      stateReason: item.stateReason ?? null,
+      parent: item.parent ? linksTo([item.parent], query).nodes[0] : null,
+      subIssues: linksTo(item.parts, query),
+      closedByPullRequestsReferences: linksTo(pulls.map(itemOf), query),
+    };
+    return answer({ data: { repository: { ...repository, issueOrPullRequest: issue } } });
+  }
+  const sum = (count) => item.files.reduce((total, file) => total + (file[count] ?? 0), 0);
+  const pull = {
+    __typename: "PullRequest",
+    ...common,
+    isDraft: item.isDraft === true,
+    baseRefName: item.baseRef,
+    headRefName: item.headRef,
+    additions: sum("additions"),
+    deletions: sum("deletions"),
+    changedFiles: item.files.length,
+    closingIssuesReferences: linksTo(item.resolves, query),
+    files: { nodes: item.files.slice(0, 100).map((file) => ({ path: file.filename, additions: file.additions, deletions: file.deletions })) },
+    reviews: { nodes: (item.reviews ?? []).map((entry) => ({ author: author(entry), submittedAt: entry.at ?? null, state: entry.state, body: entry.body ?? "", isMinimized: entry.hidden === true })) },
+  };
+  return answer({ data: { repository: { ...repository, issueOrPullRequest: pull } } });
 }
 
 /** The node ids of a served pull request and of the pending review a reply starts on it. */
@@ -262,7 +365,10 @@ function graphql() {
   if (/requests: search\(/.test(query)) return requests(query, values.requests ?? "");
   if (/requested: search\(/.test(query)) return list(values);
   const kind = QUERIES.find(([, pattern]) => pattern.test(query))?.[0] ?? unexpected("no fixture answers this query");
+  if (kind === "reference") return reference(values);
+  if (kind === "reviewed") return reviewed(values);
   const pr = pullRequest(owner, repo, number);
+  if (kind === "linked-issues") return reply(kind, pr, linkedIssues(pr, query));
   if (kind === "write") return reply(kind, pr, writeContext(pr, values.thread));
   if (kind === "thread-state") return reply(kind, pr, threadState(pr, values.thread));
   if (kind === "pr-id") return reply(kind, pr, { data: { repository: { pullRequest: { id: nodeIdOf(pr) } } } });

@@ -125,9 +125,10 @@ test("looks do not overlap, and a look that fails says so and leaves the clock g
   assert.deepEqual(numbersOf(await readAutoTries()), [[51, "started"]]);
 
   const kept = readFileSync(TRIES, "utf8");
+  const told = t.mock.method(console, "error", () => {});
   writeFileSync(TRIES, "{ half a line\n");
   ask(52);
-  await pause(120);
+  await until(() => told.mock.callCount() > 0, "the look that fails");
   writeFileSync(TRIES, kept);
   assert.notEqual((await auto.status(fake.paseo)).lastLook.error, null);
   await until(async () => (await readAutoTries())[1]?.outcome === "started", "the start after the record was mended");

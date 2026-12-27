@@ -19,7 +19,7 @@ import { root } from "./helpers/setup.mjs";
 
 const OPUS = "claude/claude-opus-5-6";
 const HAIKU = "claude/claude-haiku-5-5";
-const TOOLS = ["pr_review_files", "pr_review_diff", "pr_review_submit"];
+const TOOLS = ["pr_review_files", "pr_review_diff", "pr_review_reference", "pr_review_submit"];
 
 /** A file of numbered lines, so that changing one line makes a small hunk. */
 const numbered = (count, change = {}) => `${Array.from({ length: count }, (_, index) => change[index + 1] ?? `export const line${index + 1} = ${index + 1};`).join("\n")}\n`;
