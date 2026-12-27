@@ -1,8 +1,8 @@
 /**
- * Runs the hooks the plugin's screens read with (client/queries.ts and client/front.ts) without the
- * app: this file stands in for React, for Paseo's side of the hooks and for the React half of
- * TanStack Query, and keeps the other half, which decides what is read and when, as it is. Import it
- * before the client's modules.
+ * Runs the hooks of the plugin's screens (client/queries.ts, client/front.ts and client/list-cursor.ts)
+ * without the app: this file stands in for React, for Paseo's side of the hooks and for the React half
+ * of TanStack Query, and keeps the other half, which decides what is read and when, as it is. Import
+ * it before the client's modules.
  *
  * A screen is a function that calls hooks, as a component does. The daemon answers each call at once
  * from `answers`, and `calls` says what it was asked: the method, and the pull request's number.
@@ -10,15 +10,28 @@
 import { registerHooks } from "node:module";
 import { QueryClient, QueryObserver, environmentManager, focusManager } from "@tanstack/query-core";
 
-const STANDS_IN = new Set(["react", "@getpaseo/plugin/client", "@getpaseo/plugin/client/ui", "@tanstack/react-query"]);
+const STANDS_IN = new Set(["react", "react-native", "@getpaseo/plugin/client", "@getpaseo/plugin/client/ui", "@tanstack/react-query"]);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const fromClient = context.parentURL?.includes("/client/") && !context.parentURL.includes("/node_modules/");
     // parts.tsx draws, which Node cannot load; its errorText is below.
     if (fromClient && (STANDS_IN.has(specifier) || specifier === "./parts")) return { url: import.meta.url, format: "module", shortCircuit: true };
-    return nextResolve(specifier, context);
+    const found = nextResolve(specifier, context);
+    // What is loaded as on a phone asks a web.ts of its own.
+    return fromClient && specifier === "./web" && context.parentURL.includes(ON_A_PHONE) ? { ...found, url: found.url + ON_A_PHONE } : found;
   },
 });
+const ON_A_PHONE = "?phone";
+export const Platform = { OS: "web" };
+/** Loads a file of the client's as the phone app does, off the web. */
+export async function loadOnAPhone(name) {
+  Platform.OS = "ios";
+  try {
+    return await import(`../../client/${name}${ON_A_PHONE}`);
+  } finally {
+    Platform.OS = "web";
+  }
+}
 // Without a window the library takes itself for a server, which keeps no timers.
 environmentManager.setIsServer(() => false);
 
@@ -74,18 +87,25 @@ export function openAtOnce(...screens) {
   }));
 }
 function made(hooks, inFront) {
-  const screen = { slots: [], next: 0, values: new Map(), effects: [], scoped: false, inFront, result: null };
+  const screen = { slots: [], next: 0, values: new Map(), effects: [], layout: [], scoped: false, inFront, result: null };
   const draw = () => {
+    screen.busy = true;
     do {
-      screen.again = false;
-      screen.next = 0;
-      const outer = drawing;
-      drawing = screen;
-      screen.result = hooks();
-      drawing = outer;
+      do {
+        screen.again = false;
+        screen.next = 0;
+        screen.layout = [];
+        const outer = drawing;
+        drawing = screen;
+        screen.result = hooks();
+        drawing = outer;
+      } while (screen.again);
+      for (const run of screen.layout) run();
     } while (screen.again);
+    screen.busy = false;
     return screen.result;
   };
+  screen.draw = draw;
   return { screen, draw };
 }
 
@@ -98,19 +118,38 @@ export const createContext = (value) => {
 export const provide = (context, value) => drawing.values.set(context, value);
 export const useContext = (context) => (drawing.values.has(context) ? drawing.values.get(context) : context.value);
 export const useCallback = (callback) => callback;
+const given = (value, ...from) => (typeof value === "function" ? value(...from) : value);
 export const useState = (initial) => {
   const screen = drawing;
-  const state = slot(() => ({ value: initial }));
-  const set = (value) => {
+  const state = slot(() => ({ value: given(initial) }));
+  const set = (next) => {
+    const value = given(next, state.value);
     if (Object.is(state.value, value)) return;
     state.value = value;
-    screen.again = true;
+    if (screen.busy) screen.again = true;
+    else screen.draw();
   };
   return [state.value, set];
+};
+export const useRef = (initial) => slot(() => ({ current: initial }));
+export const useSyncExternalStore = (subscribe, snapshot) => {
+  const screen = drawing;
+  slot(() => ({ close: subscribe(() => screen.draw()) }));
+  return snapshot();
 };
 
 /** Once, after the first draw, which is all the hooks here ask for. */
 export const useEffect = (effect) => void slot(() => ({ effect: drawing.effects.push(effect) }));
+/** After each draw that changes what it goes by. */
+export const useLayoutEffect = (effect, goesBy) => {
+  const held = slot(() => ({ close: () => held.stop?.() }));
+  if (held.goesBy?.every((each, at) => Object.is(each, goesBy[at]))) return;
+  drawing.layout.push(() => {
+    held.stop?.();
+    held.goesBy = goesBy;
+    held.stop = effect();
+  });
+};
 
 export const useActionScope = () => (drawing.scoped && drawing.inFront ? {} : null);
 export const useRpc = (contract) => (input) => {
