@@ -50,8 +50,31 @@ const slot = (first) => {
  * Puts a screen up. `inFront` is what Paseo says of it: a screen's scopes come a moment after its
  * first draw, and are gone while another screen is in front.
  */
-export function open(hooks, { inFront = true } = {}) {
-  const screen = { slots: [], next: 0, values: new Map(), scoped: false, inFront, result: null };
+export const open = (hooks, options) => openAtOnce([hooks, options])[0];
+/** Puts several up in one go, as the app does with those that were open when the plugin is loaded again. */
+export function openAtOnce(...screens) {
+  const opened = screens.map(([hooks, { inFront = true } = {}]) => made(hooks, inFront));
+  for (const { draw } of opened) draw();
+  for (const { screen } of opened) screen.effects.forEach((effect) => effect());
+  for (const { screen, draw } of opened) {
+    screen.scoped = true;
+    draw();
+  }
+  return opened.map(({ screen, draw }) => ({
+    get result() {
+      return draw();
+    },
+    /** Another screen comes in front of it, or it is in front again. */
+    async put(place) {
+      screen.inFront = place === "in front";
+      draw();
+      await settle();
+    },
+    close: () => screen.slots.forEach((each) => each.close?.()),
+  }));
+}
+function made(hooks, inFront) {
+  const screen = { slots: [], next: 0, values: new Map(), effects: [], scoped: false, inFront, result: null };
   const draw = () => {
     do {
       screen.again = false;
@@ -63,21 +86,7 @@ export function open(hooks, { inFront = true } = {}) {
     } while (screen.again);
     return screen.result;
   };
-  draw();
-  screen.scoped = true;
-  draw();
-  return {
-    get result() {
-      return draw();
-    },
-    /** Another screen comes in front of it, or it is in front again. */
-    async put(place) {
-      screen.inFront = place === "in front";
-      draw();
-      await settle();
-    },
-    close: () => screen.slots.forEach((each) => each.close?.()),
-  };
+  return { screen, draw };
 }
 
 export const createContext = (value) => {
@@ -99,6 +108,9 @@ export const useState = (initial) => {
   };
   return [state.value, set];
 };
+
+/** Once, after the first draw, which is all the hooks here ask for. */
+export const useEffect = (effect) => void slot(() => ({ effect: drawing.effects.push(effect) }));
 
 export const useActionScope = () => (drawing.scoped && drawing.inFront ? {} : null);
 export const useRpc = (contract) => (input) => {
