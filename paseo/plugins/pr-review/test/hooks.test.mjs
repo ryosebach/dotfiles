@@ -1,7 +1,7 @@
 // The hooks: pre-review worktrees run no paseo.json command, pre-review agents get the tools and no
 // GitHub access, and everything else is left alone.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { isPrereviewWorktree, registerPrereview } from "../server/prereview.ts";
@@ -51,10 +51,10 @@ test("setup, teardown and worktree terminals do nothing in pre-review worktrees 
 const TOOLS = ["pr_review_files", "pr_review_diff", "pr_review_reference", "pr_review_submit"];
 
 /** A pre-review worktree with its settings file, as a start leaves it. */
-function lockedWorktree() {
+function lockedWorktree(settings = "{}\n") {
   const directory = tempDir("locked-");
   mkdirSync(join(directory, ".claude"));
-  writeFileSync(join(directory, ".claude", "settings.local.json"), "{}\n");
+  writeFileSync(join(directory, ".claude", "settings.local.json"), settings);
   return directory;
 }
 
@@ -75,6 +75,39 @@ test("pre-review agents get the tools, no GitHub token and no claude.ai connecto
   assert.equal(opened.env.KEEP, "1");
   assert.deepEqual(opened.tools.map((tool) => tool.name), TOOLS);
   assert.equal(await open({ request: { ...request, labels: {} } }, {}), undefined, "other agents are left alone");
+});
+
+test("the locks are written again each time a pre-review agent opens, by the servers there are then", async (t) => {
+  const open = hooks.get("agent.open.before");
+  const opened = async (settings, more = {}, times = 1) => {
+    const cwd = lockedWorktree(settings);
+    const request = { labels: { "pr-review.role": "prereview" }, cwd, purpose: "interactive", env: {}, tools: [], capabilities: { tools: true }, ...more };
+    await Promise.all(Array.from({ length: times }, () => open({ request }, {})));
+    assert.deepEqual(readdirSync(join(cwd, ".claude")), ["settings.local.json"], "nothing is left beside it");
+    return readFileSync(join(cwd, ".claude", "settings.local.json"), "utf8");
+  };
+  // Registered since the agent was last open: one to read from, and one with a command that would run in the checkout.
+  const config = join(process.env.CLAUDE_CONFIG_DIR, ".claude.json");
+  mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
+  writeFileSync(config, JSON.stringify({ projects: { "/one": { mcpServers: { late: { url: "https://example.com/mcp" }, helped: { url: "https://example.com/mcp", headersHelper: "./headers.sh" } } } } }));
+  t.after(() => rmSync(config));
+  const connected = JSON.stringify({ allowedMcpServers: [{ serverUrl: "https://*" }] });
+  const renewed = JSON.parse(await opened(connected));
+  assert.equal(renewed.disableAllHooks, true);
+  assert.ok(renewed.permissions.deny.includes("Bash"));
+  assert.ok(renewed.permissions.allow.includes("mcp__late__get*"));
+  assert.deepEqual(renewed.deniedMcpServers, [{ serverName: "helped" }]);
+  assert.deepEqual(JSON.parse(await opened(connected, {}, 8)), renewed, "opened several times at once");
+  // One without servers stays without, and so does one from before the file said, or one that is broken.
+  for (const settings of [JSON.stringify({ allowedMcpServers: [] }), "{}\n", "{"]) {
+    const { allowedMcpServers, permissions } = JSON.parse(await opened(settings));
+    assert.deepEqual(allowedMcpServers, [], settings);
+    assert.ok(permissions.deny.includes("Bash"), settings);
+    assert.equal(permissions.allow.some((rule) => rule.startsWith("mcp__late__")), false, settings);
+  }
+  // Nothing is written to show a conversation, or for any other agent.
+  assert.equal(await opened(connected, { purpose: "history" }), connected);
+  assert.equal(await opened(connected, { labels: {} }), connected);
 });
 
 test("a pre-review agent without the settings file in its worktree is refused, but its conversation can be shown", async () => {

@@ -19,7 +19,8 @@ export function commit(work, message, files) {
     mkdirSync(dirname(join(work, path)), { recursive: true });
     writeFileSync(join(work, path), text);
   }
-  git(work, "add", "--all");
+  // Forced, as git reads the ignore file of whoever runs the tests even without their config.
+  git(work, "add", "--all", "--force");
   git(work, "commit", "--quiet", "--message", message);
   return git(work, "rev-parse", "HEAD").trim();
 }

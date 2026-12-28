@@ -110,6 +110,8 @@ test("one agent reviews the group in a checkout of its top layer, under the same
   const settings = JSON.parse(readFileSync(join(workspace.directory, ".claude", "settings.local.json"), "utf8"));
   assert.equal(settings.disableAllHooks, true);
   assert.equal(settings.disableClaudeAiConnectors, true);
+  // Anyone can read this repository, so none of the user's MCP servers is connected.
+  assert.deepEqual(settings.allowedMcpServers, []);
   assert.equal(settings.permissions.defaultMode, "default");
   assert.deepEqual(settings.permissions.allow, TOOLS.map((name) => `mcp__paseo__${name}`));
   for (const name of ["Bash", "Edit", "Write", "WebFetch", "Agent", "Skill", "Read(~/.ssh/**)", "mcp__paseo__create_agent"]) {

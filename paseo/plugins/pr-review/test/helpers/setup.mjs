@@ -6,6 +6,7 @@
  * - `gh` is a fake (fake-gh.mjs) put first on PATH. It answers from fixture data, so nothing
  *   reaches GitHub.
  * - PASEO_HOME is in the folder, so the plugin's store never touches the user's Paseo data.
+ * - CLAUDE_CONFIG_DIR is too, so no MCP server the user has in Claude Code gets into a test.
  * - git reads no user or system config (signing, hooks, templates) and may only reach repositories
  *   on disk, so a fetch from a GitHub remote fails instead of going online.
  */
@@ -50,6 +51,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 export const tempDir = (prefix) => mkdtempSync(join(root, prefix));
 
 process.env.PASEO_HOME = join(root, "paseo-home");
+process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 
 // Set by git when the tests run from a git hook; they would point every command at that repository.
 for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"]) {
