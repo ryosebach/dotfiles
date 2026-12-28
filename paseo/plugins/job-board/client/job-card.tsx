@@ -1,10 +1,12 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { Job } from "../shared/board";
+import { putOff, type Job } from "../shared/board";
+import { dayLabel } from "../shared/day";
 import { LinkPills, NoteText, openableLinks, type Navigation } from "./links";
 import { STATE_STYLES, cardTone, stateTone, type Tone } from "./palette";
+import { useToday } from "./use-board";
 import { watchHover } from "./web";
 
 type Theme = PluginWorkspacePanelProps["theme"];
@@ -15,7 +17,10 @@ type Theme = PluginWorkspacePanelProps["theme"];
  * ticked done has a button that takes that back where the tick was. Pressing the card anywhere but on
  * those buttons, or on an address in its note, opens the detail view. The card lights up while the
  * pointer is over any part of it. `showState` puts the job's state on the card, for a list that mixes
- * states, and `place` the workspace it belongs to, for one that mixes those.
+ * states, and `place` the workspace it belongs to, for one that mixes those. A job the user put off
+ * says until when. The day's list adds why a job is on it under the title (`lead`), a button before
+ * the tick (`corner`), buttons that move the job, in a row with its reply button (`foot`), and what
+ * one of those opens (`under`).
  */
 export const JobCard = memo(function JobCard({
   job,
@@ -28,6 +33,10 @@ export const JobCard = memo(function JobCard({
   onUndo,
   showState = false,
   place,
+  lead,
+  corner,
+  foot,
+  under,
 }: {
   job: Job;
   theme: Theme;
@@ -43,7 +52,13 @@ export const JobCard = memo(function JobCard({
   showState?: boolean;
   /** The name of the job's workspace. */
   place?: string;
+  lead?: ReactNode;
+  corner?: ReactNode;
+  foot?: ReactNode;
+  under?: ReactNode;
 }) {
+  const today = useToday();
+  const until = putOff(job, today) ? job.later : undefined;
   const box = useRef<View>(null);
   const [hovered, setHovered] = useState(false);
   // A Pressable's own hover ends as the pointer moves onto a button inside it, such as a link, so
@@ -69,6 +84,7 @@ export const JobCard = memo(function JobCard({
   // A reply goes to the agent that last changed the job, so a job with no agent on record takes none.
   const canAnswer = job.state === "needs-you" && job.agent !== undefined;
   const { label, icon } = STATE_STYLES[job.state];
+  const answer = canAnswer ? <AnswerButton jobId={job.id} tone={tone} fontSize={small} onPress={() => onOpen(job.id, true)} /> : null;
   return (
     <Pressable
       ref={box}
@@ -92,14 +108,21 @@ export const JobCard = memo(function JobCard({
         </Text>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <Text style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
+          {lead}
           {job.note !== "" ? <NoteText note={job.note} repo={repo} color={muted} linkColor={tone.label} fontSize={small} /> : null}
           {done && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
-          {showState || place || checks.length > 0 || job.detail ? (
+          {showState || place || until || checks.length > 0 || job.detail ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 10, rowGap: 4, marginTop: 2 }}>
               {showState ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
                   <Icon name={icon} size={12} color={tone.label} />
                   <Text style={{ color: tone.label, fontSize: small, fontWeight: "600" }}>{label}</Text>
+                </View>
+              ) : null}
+              {until ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                  <Icon name="CalendarDays" size={12} color={muted} />
+                  <Text style={{ color: muted, fontSize: small, fontWeight: "600" }}>{`${dayLabel(until, today)}まで、あとで`}</Text>
                 </View>
               ) : null}
               {place ? (
@@ -127,6 +150,7 @@ export const JobCard = memo(function JobCard({
             </View>
           ) : null}
         </View>
+        {corner}
         {onTick ? (
           <Pressable
             accessibilityRole="button"
@@ -152,16 +176,22 @@ export const JobCard = memo(function JobCard({
           </Pressable>
         ) : null}
       </View>
-      {links.length > 0 || canAnswer ? (
+      {links.length > 0 || (answer && !foot) ? (
         <View style={{ paddingLeft: 36 }}>
-          <LinkPills
-            links={links}
-            navigation={navigation}
-            theme={theme}
-            borderColor={tone.border}
-            before={canAnswer ? <AnswerButton jobId={job.id} tone={tone} fontSize={small} onPress={() => onOpen(job.id, true)} /> : null}
-          />
+          <LinkPills links={links} navigation={navigation} theme={theme} borderColor={tone.border} before={foot ? null : answer} />
         </View>
+      ) : null}
+      {foot ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingLeft: 36 }}>
+          {answer}
+          {foot}
+        </View>
+      ) : null}
+      {under ? (
+        // A press here, such as into a field, is no press of the card, so it goes no further.
+        <Pressable accessible={false} tabIndex={-1} onPress={() => undefined} style={{ paddingLeft: 36, cursor: "auto" }}>
+          {under}
+        </Pressable>
       ) : null}
     </Pressable>
   );

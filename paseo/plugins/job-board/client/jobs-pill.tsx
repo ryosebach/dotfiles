@@ -1,7 +1,7 @@
 import type { PluginComposerPillItemProps } from "@getpaseo/plugin/client";
 import { ComposerPill } from "@getpaseo/plugin/client/ui";
 import { countStates } from "./board-data";
-import { useBoard } from "./use-board";
+import { useBoard, useToday } from "./use-board";
 
 /**
  * Composer pill that summarizes the workspace's open jobs and opens the board when pressed. It
@@ -10,8 +10,9 @@ import { useBoard } from "./use-board";
 export function makeJobsPill(openBoard: (workspaceId: string) => void) {
   return function JobsPill({ workspaceId }: PluginComposerPillItemProps) {
     const board = useBoard(workspaceId);
+    const today = useToday();
     if (!workspaceId) return null;
-    const counts = countStates(board.jobs);
+    const counts = countStates(board.jobs, today);
     const open = board.jobs.length - counts.done;
     if (open === 0) return null;
     const parts = [`ジョブ ${open}`];

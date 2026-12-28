@@ -10,6 +10,15 @@ export function shortTime(iso: string, now: Date = new Date()): string {
   return date.getFullYear() === now.getFullYear() ? day : `${date.getFullYear()}/${day}`;
 }
 
+/**
+ * What went wrong, as this plugin says it. Around the message of a call that failed, Paseo puts words
+ * of its own: "Request failed: … requestType=… code=…".
+ */
+export function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Request failed: /, "").replace(/(?: requestType=\S+)?(?: code=\S+)?$/, "");
+}
+
 /** What the user is told after taking back ticks: where the jobs went, and why others stayed. */
 export function untickText({ restored, kept }: UntickResult): string {
   const sentences: string[] = [];

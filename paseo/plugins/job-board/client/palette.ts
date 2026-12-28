@@ -6,6 +6,7 @@
  */
 
 import type { JobState } from "../shared/board";
+import type { TodaySection } from "./today-data";
 
 /** The theme colors this module reads. The plugin theme passed to components satisfies it. */
 export type PaletteColors = {
@@ -104,10 +105,30 @@ export const STATE_STYLES: Record<
 };
 
 /** Colors of one state's section: a tinted background, a tinted border, and a readable label. */
-export function stateTone(state: JobState, colors: PaletteColors): Tone {
+export const stateTone = (state: JobState, colors: PaletteColors): Tone =>
+  toneFrom(STATE_STYLES[state].color(colors, isDarkBackground(colors.surface0)), colors);
+
+/** Japanese label, Lucide icon, and base color of each section of the day's list. */
+export const TODAY_STYLES: Record<
+  TodaySection,
+  { label: string; icon: string; color: (colors: PaletteColors & { readonly accent: string }, dark: boolean) => string }
+> = {
+  goal: { label: "今日のゴール", icon: "Target", color: (colors) => colors.accent },
+  quick: { label: "サクッと", icon: "Zap", color: (_, dark) => SCHEME_COLORS[dark ? "dark" : "light"].info },
+  close: { label: "完了にしてよさそう", icon: "CircleCheck", color: (colors) => colors.statusSuccess },
+  later: { label: "今日でなくてよさそう", icon: "CalendarClock", color: (_, dark) => SCHEME_COLORS[dark ? "dark" : "light"].merged },
+  open: { label: "まだ分けていない", icon: "Inbox", color: (colors) => colors.foregroundMuted },
+  off: { label: "あとで", icon: "CalendarDays", color: (_, dark) => SCHEME_COLORS[dark ? "dark" : "light"].merged },
+  handled: { label: "今日片付けた", icon: "CircleCheck", color: (colors) => colors.statusSuccess },
+};
+
+/** Colors of a section of the day's list, as strong as those of a state's section. */
+export const todayTone = (section: TodaySection, colors: PaletteColors & { readonly accent: string }): Tone =>
+  toneFrom(TODAY_STYLES[section].color(colors, isDarkBackground(colors.surface0)), colors);
+
+function toneFrom(base: string, colors: PaletteColors): Tone {
   const dark = isDarkBackground(colors.surface0);
   const strength = STRENGTH[dark ? "dark" : "light"];
-  const base = STATE_STYLES[state].color(colors, dark);
   return {
     label: mix(base, colors.foreground, strength.labelTowardForeground) ?? base,
     background: withAlpha(base, strength.background) ?? colors.surface1,

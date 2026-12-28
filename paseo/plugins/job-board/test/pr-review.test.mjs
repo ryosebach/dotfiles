@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { prReviewDoor, pullRequestOf } from "../client/pr-review.ts";
+import { prReviewDoor } from "../client/pr-review.ts";
+import { pullRequestOf } from "../shared/links.ts";
 
 afterEach(() => {
   delete globalThis.__paseoPluginDoors;

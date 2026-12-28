@@ -2,10 +2,23 @@ import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { sendAnswer } from "./server/answer";
 import { childJobsNote } from "./server/children";
-import { applyChanges, boardText, checkItem, tickJobs, untickJobs } from "./server/reducer";
+import { makePlan, watchPlan } from "./server/planner";
+import { applyChanges, boardText, checkItem, planJob, tickJobs, untickJobs } from "./server/reducer";
 import { workspaceRepo } from "./server/repo";
 import { readBoard, updateBoard } from "./server/store";
-import { JOB_STATES, LIMITS, answerJobRpc, checkItemRpc, tickJobsRpc, untickJobsRpc, workspaceRepoRpc } from "./shared/board";
+import {
+  JOB_STATES,
+  LIMITS,
+  answerJobRpc,
+  checkItemRpc,
+  makePlanRpc,
+  planJobRpc,
+  planStatusSubscription,
+  tickJobsRpc,
+  untickJobsRpc,
+  workspaceRepoRpc,
+} from "./shared/board";
+import { dayOf } from "./shared/day";
 
 const TOOL_NAME = "job_board";
 
@@ -71,13 +84,14 @@ const jobBoardTool = defineAgentTool({
     const workspaceId = agent.workspaceId;
     if (!workspaceId) return { text: "This agent has no workspace, so it has no job board.", isError: true };
     const now = new Date().toISOString();
+    const today = dayOf(new Date());
     const actor = { id: agent.id, title: agent.title };
     const board =
       changes.length === 0
         ? await readBoard(paseo, workspaceId)
         : (await updateBoard(paseo, workspaceId, (current) => ({ board: applyChanges(current, changes, now, actor) }))).board;
-    const children = await childJobsNote(paseo, workspaceId);
-    return { text: children ? `${boardText(board)}\n${children}` : boardText(board) };
+    const children = await childJobsNote(paseo, workspaceId, today);
+    return { text: children ? `${boardText(board, today)}\n${children}` : boardText(board, today) };
   },
 });
 
@@ -114,6 +128,15 @@ export default function contribute(server: PluginServerContext) {
     const { changed } = await updateBoard(paseo, workspaceId, (board) => checkItem(board, input));
     return { changed };
   });
+
+  server.handle(planJobRpc, async ({ workspaceId, id, day, move }, { paseo }) => {
+    const { changed } = await updateBoard(paseo, workspaceId, (board) => planJob(board, id, day, move));
+    return { changed };
+  });
+
+  server.handle(makePlanRpc, ({ day, note }, { paseo }) => makePlan(paseo, day, note));
+
+  server.handle(planStatusSubscription, (_input, { push, signal }) => watchPlan(push, signal));
 
   server.handle(answerJobRpc, ({ workspaceId, id, text }, { paseo }) => sendAnswer(paseo, workspaceId, id, text));
 

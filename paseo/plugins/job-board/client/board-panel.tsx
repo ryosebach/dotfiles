@@ -2,14 +2,14 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { JOB_STATES, tickedByUser, waitsOnUser, type Job, type JobState } from "../shared/board";
+import { JOB_STATES, shownState, tickedByUser, waitsOnUser, type Job, type JobState } from "../shared/board";
 import { JobCard } from "./job-card";
 import { JobDetail } from "./job-detail";
 import { useRepo, type Navigation } from "./links";
 import { STATE_STYLES, stateTone, type Tone } from "./palette";
 import { mentionsReference } from "./board-data";
 import { UndoBar } from "./undo-bar";
-import { useBoard, useTick, type Tick, type Ticked } from "./use-board";
+import { useBoard, useTick, useToday, type Tick, type Ticked } from "./use-board";
 
 type Theme = PluginWorkspacePanelProps["theme"];
 
@@ -21,26 +21,27 @@ function sortJobs(state: JobState, jobs: Job[]): Job[] {
 
 /**
  * Explorer panel that draws the board from the workspace metadata, one section per state in
- * JOB_STATES order, with the done section folded at first. Pressing a job opens its detail view,
- * with the reply field focused when it was opened from the card's reply button. A job ticked done
- * can be put back, from a bar under the board for a while, and from its card and detail view later.
- * The writes made from here, ticking jobs and checks, taking a tick back and sending replies, go
- * through the daemon.
+ * JOB_STATES order, with the done section folded at first; a job the user put off stands with those
+ * set aside until its day. Pressing a job opens its detail view, with the reply field focused when it
+ * was opened from the card's reply button. A job ticked done can be put back, from a bar under the
+ * board for a while, and from its card and detail view later. The writes made from here, such as
+ * ticking jobs and sending replies, go through the daemon.
  */
 export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
   const board = useBoard(workspaceId);
-  const [ticked, setTicked] = useState<Ticked | null>(null);
+  const today = useToday();
+  const [ticked, setTicked] = useState<readonly Ticked[] | null>(null);
   const forgetTicked = useCallback(() => setTicked(null), []);
-  const tick = useTick(workspaceId, setTicked);
+  const tick = useTick(workspaceId, (jobs) => setTicked([jobs]));
   const [showDone, setShowDone] = useState(false);
   const [opened, setOpened] = useState<{ id: number; answer: boolean } | null>(null);
   const repo = useRepo(workspaceId, useMemo(() => mentionsReference(board.jobs), [board]));
   const groups = useMemo(
     () =>
-      JOB_STATES.map((state) => ({ state, jobs: sortJobs(state, board.jobs.filter((job) => job.state === state)) })).filter(
+      JOB_STATES.map((state) => ({ state, jobs: sortJobs(state, board.jobs.filter((job) => shownState(job, today) === state)) })).filter(
         (group) => group.jobs.length > 0,
       ),
-    [board],
+    [board, today],
   );
   const openJob = opened === null ? undefined : board.jobs.find((job) => job.id === opened.id);
   const padding = layout.compact ? 12 : 14;
@@ -163,7 +164,7 @@ const Section = memo(function Section({
               navigation={navigation}
               pending={tick.pending.includes(job.id)}
               onOpen={onOpen}
-              onTick={waitsOnUser(state) ? () => tick.run([job.id]) : undefined}
+              onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
               onUndo={tickedByUser(job) ? () => tick.undo([job.id]) : undefined}
             />
           ))

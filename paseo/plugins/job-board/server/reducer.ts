@@ -8,7 +8,11 @@ import {
   type Job,
   type JobState,
   type Link,
+  type Plan,
+  type PlanLane,
+  type PlanMove,
   type UntickResult,
+  putOff,
   tickedByUser,
   waitsOnUser,
 } from "../shared/board";
@@ -35,8 +39,9 @@ export type Actor = { id: string; title: string | null };
  * Applies the changes in order and returns a new board; the input board is left as it was. A
  * change with an id updates only the fields it carries, and one without an id adds a job, which
  * needs a title. Every job a change touches records `agent` as the one that changed it last, and a
- * new state goes into the job's history. When a change cannot be applied, this throws a message for
- * the agent and none of the changes are kept.
+ * new state goes into the job's history. A new state or note is news for the user: it brings back a
+ * job the user had put off, and marks the reason it was planned for as old. When a change cannot be
+ * applied, this throws a message for the agent and none of the changes are kept.
  */
 export function applyChanges(board: Board, changes: readonly JobChange[], now: string, agent: Actor): Board {
   let nextId = board.nextId;
@@ -47,6 +52,11 @@ export function applyChanges(board: Board, changes: readonly JobChange[], now: s
       const job = jobs.find((candidate) => candidate.id === change.id);
       if (!job) throw new Error(`Job ${change.id} is not on the board.`);
       if (change.title !== undefined && change.title.trim() !== "") job.title = change.title.trim();
+      const news = (change.state !== undefined && change.state !== job.state) || (change.note !== undefined && change.note.trim() !== job.note);
+      if (news) {
+        delete job.later;
+        if (job.plan) job.plan = { ...job.plan, moved: true };
+      }
       if (change.note !== undefined) job.note = change.note.trim();
       setExtras(job, change);
       if (change.state !== undefined) {
@@ -263,6 +273,89 @@ export function answerJob(board: Board, id: number, now: string): Board {
   return { nextId: board.nextId, jobs: board.jobs.map((candidate) => (candidate === job ? answered : candidate)) };
 }
 
+/** On how many days the job will have been on the day's list, once it is planned for `day`. */
+function daysOnList(plan: Plan | undefined, day: string): number {
+  if (!plan) return 1;
+  const wasOn = plan.lane === "goal" || plan.lane === "quick";
+  return plan.day < day && wasOn ? plan.days + 1 : plan.days;
+}
+
+const replaced = (board: Board, job: Job, next: Job): Board => ({
+  nextId: board.nextId,
+  jobs: board.jobs.map((candidate) => (candidate === job ? next : candidate)),
+});
+
+/**
+ * Moves a job in the plan of `day` for the user. The job's other fields, its time included, stay: it
+ * is no news from the agent. When nothing changes, the same board comes back, so that nothing is
+ * saved. The messages are for the user, who sees them in the app.
+ */
+export function planJob(board: Board, id: number, day: string, move: PlanMove): { board: Board; changed: boolean } {
+  const job = board.jobs.find((candidate) => candidate.id === id);
+  if (!job) throw new Error(`ジョブ ${id} はもうボードにありません。`);
+  if (move.to === "out" || move.to === "now") {
+    const key = move.to === "out" ? "plan" : "later";
+    if (job[key] === undefined) return { board, changed: false };
+    const { [key]: _, ...rest } = job;
+    return { board: replaced(board, job, rest), changed: true };
+  }
+  if (!waitsOnUser(job.state)) throw new Error(`ジョブ ${id} は、もうあなたを待っていません。`);
+  const { plan, later: _, ...rest } = job;
+  if (move.to === "later") {
+    if (move.until <= day) throw new Error("あとでにする日は、明日からの日付にしてください。");
+    return { board: replaced(board, job, { ...rest, later: move.until }), changed: true };
+  }
+  const next: Plan = { day, lane: move.lane, order: move.order, days: daysOnList(plan, day), by: "user" };
+  if (plan?.minutes !== undefined) next.minutes = plan.minutes;
+  // The reason the AI gave still tells why the job matters, unless the job has moved on since.
+  if (plan?.why !== undefined && !plan.moved) next.why = plan.why;
+  return { board: replaced(board, job, { ...rest, plan: next }), changed: true };
+}
+
+/** A job's place in the plan the AI made, and the state and note the AI judged it by. */
+export type PlannedJob = {
+  id: number;
+  lane: PlanLane;
+  order: number;
+  why: string;
+  minutes?: number;
+  until?: string;
+  read: Pick<Job, "state" | "note">;
+};
+
+/**
+ * Puts the AI's plan of `day` on the board. It touches only jobs that wait on the user and are not
+ * put off, and leaves the ones the user placed that day where they are. A job of an earlier plan of
+ * the AI for the day that this one leaves out goes back to the unplaced ones. One that an agent
+ * changed while the AI was thinking counts as moved on since. `placed` counts the jobs that took
+ * their place.
+ */
+export function applyPlan(board: Board, planned: readonly PlannedJob[], day: string): { board: Board; placed: number } {
+  const places = new Map(planned.map((item) => [item.id, item]));
+  let placed = 0;
+  let changed = false;
+  const jobs = board.jobs.map((job) => {
+    if (!waitsOnUser(job.state) || putOff(job, day)) return job;
+    const today = job.plan?.day === day ? job.plan : undefined;
+    if (today?.by === "user") return job;
+    const item = places.get(job.id);
+    if (!item) {
+      if (!today) return job;
+      changed = true;
+      const { plan: _, ...rest } = job;
+      return rest;
+    }
+    placed += 1;
+    changed = true;
+    const plan: Plan = { day, lane: item.lane, order: item.order, days: daysOnList(job.plan, day), by: "ai", why: item.why };
+    if (item.minutes !== undefined) plan.minutes = item.minutes;
+    if (item.lane === "later" && item.until !== undefined) plan.until = item.until;
+    if (job.state !== item.read.state || job.note !== item.read.note) plan.moved = true;
+    return { ...job, plan };
+  });
+  return { board: changed ? { nextId: board.nextId, jobs } : board, placed };
+}
+
 function latestFirst(a: Job, b: Job): number {
   return b.updatedAt.localeCompare(a.updatedAt) || b.id - a.id;
 }
@@ -304,16 +397,16 @@ function fitSize(board: Board): { board: Board; bytes: number } {
 /**
  * The board as text for the agent: open jobs in state order, then the latest done jobs. An open job
  * the user had ticked done and put back says so until its state changes, as the agent may have taken
- * it for finished.
+ * it for finished; one the user put off says until when, so that the agent does not ask again before.
  */
-export function boardText(board: Board): string {
+export function boardText(board: Board, today: string): string {
   if (board.jobs.length === 0) return "The job board is empty.";
   const rank = (state: JobState) => JOB_STATES.indexOf(state);
   const lines = board.jobs
     .filter((job) => job.state !== "done")
     .sort((a, b) => rank(a.state) - rank(b.state) || a.id - b.id)
     .flatMap((job) => [
-      `#${job.id} [${job.state}] ${job.title}${job.note ? ` (${job.note})` : ""}${job.history?.at(-1)?.undone ? " [the user ticked it done, then took that back]" : ""}`,
+      `#${job.id} [${job.state}] ${job.title}${job.note ? ` (${job.note})` : ""}${userMarks(job, today)}`,
       ...extraLines(job),
     ]);
   const done = board.jobs.filter((job) => job.state === "done").sort(latestFirst);
@@ -328,6 +421,12 @@ export function boardText(board: Board): string {
     lines.push(`Done${count}: ${shown.join("; ")}`);
   }
   return lines.join("\n");
+}
+
+/** What the user did with an open job that its state does not tell. */
+function userMarks(job: Job, today: string): string {
+  const undone = job.history?.at(-1)?.undone ? " [the user ticked it done, then took that back]" : "";
+  return putOff(job, today) ? `${undone} [the user put it off until ${job.later}]` : undone;
 }
 
 /** An open job's checklist, with the user's ticks, and its links. Its detail stays out, to keep the text short. */

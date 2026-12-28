@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { workspaceRepoRpc, type Link } from "../shared/board";
-import { linkTarget, webLink, type LinkTarget } from "../shared/links";
-import { prReviewDoor, pullRequestOf, type PullRequestRef } from "./pr-review";
+import { linkTarget, pullRequestOf, webLink, type LinkTarget, type PullRequestRef } from "../shared/links";
+import { prReviewDoor } from "./pr-review";
 import { noteParts } from "./safe-text";
 
 type Theme = PluginWorkspacePanelProps["theme"];

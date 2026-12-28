@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { BOARD_KEY } from "../shared/board.ts";
 import { childJobs, childJobsNote, childJobsText } from "../server/children.ts";
 
+const TODAY = "2026-12-23";
 const job = (id, state, extra = {}) => ({ id, title: `Job ${id}`, state, note: "", checkedByUser: false, updatedAt: "2026-12-23T01:00:00.000Z", ...extra });
 const workspace = (id, parent, jobs, extra = {}) => ({
   id,
@@ -26,17 +27,17 @@ function daemon(workspaces, size = 200) {
   return { asked, paseo: { workspaces: { list } } };
 }
 
-test("the children of a workspace come with their jobs that wait on the user, and no one else's", async () => {
+test("the children of a workspace come with their jobs that wait on the user now, and no one else's", async () => {
   const { paseo } = daemon([
     workspace("me", null, [job(1, "needs-you")]),
-    workspace("a", "me", [job(1, "running"), job(2, "needs-you"), job(3, "to-check"), job(4, "parked"), job(5, "done")]),
+    workspace("a", "me", [job(1, "running"), job(2, "needs-you"), job(3, "to-check"), job(4, "parked"), job(5, "done"), job(6, "needs-you", { later: "2026-12-24" })]),
     workspace("b", "me", null, { title: null }),
     workspace("grandchild", "a", [job(1, "needs-you")]),
     workspace("stranger", "someone", [job(1, "needs-you")]),
     workspace("helper", "me", [job(1, "needs-you")], { background: true }),
     workspace("leaving", "me", [job(1, "needs-you")], { archivingAt: "2026-12-23T00:00:00.000Z" }),
   ]);
-  const children = await childJobs(paseo, "me");
+  const children = await childJobs(paseo, "me", TODAY);
   assert.deepEqual(
     children.map((child) => [child.id, child.title, child.jobs.map((item) => item.id)]),
     [
@@ -49,7 +50,7 @@ test("the children of a workspace come with their jobs that wait on the user, an
 test("every page of the daemon's list is read", async () => {
   const many = Array.from({ length: 7 }, (_, index) => workspace(`w${index}`, index % 2 ? "me" : null, [job(index + 1, "to-check")]));
   const { paseo, asked } = daemon(many, 3);
-  const children = await childJobs(paseo, "me");
+  const children = await childJobs(paseo, "me", TODAY);
   assert.deepEqual(children.map((child) => child.id), ["w1", "w3", "w5"]);
   assert.deepEqual(asked.map((page) => page.cursor), [undefined, "3", "6"]);
 });
@@ -95,5 +96,5 @@ test("text of another board stays on its line", () => {
 
 test("a list that cannot be read is said so, and does not fail the call", async () => {
   const paseo = { workspaces: { list: async () => { throw new Error("offline"); } } };
-  assert.equal(await childJobsNote(paseo, "me"), "Child workspaces could not be read, so their jobs are not shown.");
+  assert.equal(await childJobsNote(paseo, "me", TODAY), "Child workspaces could not be read, so their jobs are not shown.");
 });

@@ -2,9 +2,8 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { tickedByUser } from "../shared/board";
 import { stateTone } from "./palette";
-import { useBoard, useTick, type Ticked } from "./use-board";
+import { useUndo, type Ticked } from "./use-board";
 import { watchHover } from "./web";
 
 type Theme = PluginWorkspacePanelProps["theme"];
@@ -25,15 +24,13 @@ export function UndoBar({
   padding,
   onClose,
 }: {
-  ticked: Ticked;
+  ticked: readonly Ticked[];
   theme: Theme;
   /** The page's padding, which the bar keeps around itself. */
   padding: number;
   onClose: () => void;
 }) {
-  const board = useBoard(ticked.workspaceId);
-  const tick = useTick(ticked.workspaceId);
-  const jobs = useMemo(() => board.jobs.filter((job) => ticked.ids.includes(job.id) && tickedByUser(job)), [board, ticked]);
+  const { jobs, undo, pending } = useUndo(ticked);
   const box = useRef<View>(null);
   const [held, setHeld] = useState(false);
   const shown = jobs.length > 0;
@@ -57,7 +54,6 @@ export function UndoBar({
   }, [ticked, held, onClose]);
   const tone = useMemo(() => stateTone("done", theme.colors), [theme]);
   if (!shown) return null;
-  const pending = tick.pending.length > 0;
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   const one = jobs.length === 1 ? jobs[0] : null;
@@ -84,7 +80,7 @@ export function UndoBar({
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: base, fontWeight: "600" }}>完了にしました</Text>
           <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: small }}>
-            {one ? `#${one.id} ${one.title}` : `${jobs.length} 件：${jobs.map((job) => `#${job.id}`).join("、")}`}
+            {one ? `#${one.id} ${one.title}` : `${jobs.length} 件：${jobs.map((job) => job.title).join("、")}`}
           </Text>
         </View>
         <Pressable
@@ -92,7 +88,7 @@ export function UndoBar({
           accessibilityLabel={one ? `ジョブ ${one.id} の完了を元に戻す` : `${jobs.length} 件の完了を元に戻す`}
           accessibilityState={{ disabled: pending }}
           disabled={pending}
-          onPress={() => tick.undo(jobs.map((job) => job.id))}
+          onPress={undo}
           hitSlop={6}
           style={{
             flexDirection: "row",

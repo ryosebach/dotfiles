@@ -1,5 +1,6 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { DAY } from "./day";
 
 /** Workspace metadata key that holds the board. Prefixed with the plugin id, as Paseo asks. */
 export const BOARD_KEY = "job-board.board";
@@ -44,6 +45,14 @@ export const LIMITS = {
   agentTitle: 80,
   /** A reply the user sends to a job's agent from the board. It is sent, not stored. */
   answer: 4000,
+  /** Goals a day's plan holds. The user can add more by hand. */
+  goals: 3,
+  /** Why a job stands where it does in a day's plan. */
+  why: 80,
+  /** The longest a job in a plan is taken to need, in minutes. */
+  minutes: 480,
+  /** What the user tells the AI before it plans the day. It is sent, not stored. */
+  dayNote: 300,
   /** The whole board as JSON, in UTF-8 bytes. */
   boardBytes: 128 * 1024,
 } as const;
@@ -95,6 +104,36 @@ export const historySchema = z.object({
 });
 export type HistoryEntry = z.infer<typeof historySchema>;
 
+export const daySchema = z.string().regex(DAY);
+
+/**
+ * Where a job stands in the plan of a day.
+ * - goal: one of the few things that make the day a good one.
+ * - quick: done in a few minutes; the user goes through these in one go.
+ * - close: seems finished, for the reason given; the user only has to tick it.
+ * - later: not for that day; `until` is the day proposed for it.
+ * The last two are proposals, which the user takes or leaves.
+ */
+export const LANES = ["goal", "quick", "close", "later"] as const;
+export type PlanLane = (typeof LANES)[number];
+
+export const planSchema = z.object({
+  day: daySchema,
+  lane: z.enum(LANES),
+  /** Position in the lane, smallest first. A job moved between two takes a number between theirs. */
+  order: z.number(),
+  /** On how many days the job has been a goal or a quick one, this one included. */
+  days: z.number().int().positive(),
+  /** Who put it there. What the user placed, a new plan of the AI leaves where it is. */
+  by: z.enum(["user", "ai"]),
+  minutes: z.number().int().positive().optional().catch(undefined),
+  why: z.string().optional().catch(undefined),
+  until: daySchema.optional().catch(undefined),
+  /** True once an agent changed the job's state or note, after which the reason may not hold. */
+  moved: z.boolean().optional().catch(undefined),
+});
+export type Plan = z.infer<typeof planSchema>;
+
 export const jobSchema = z.object({
   /** Taken from `nextId` when the job is added, and never changed afterwards. */
   id: z.number().int().positive(),
@@ -115,8 +154,19 @@ export const jobSchema = z.object({
   agent: agentSchema.optional().catch(undefined),
   /** The latest state changes, oldest first. */
   history: lenientList(historySchema),
+  /** Where the job stands in the plan of a day, the latest it was planned for. */
+  plan: planSchema.optional().catch(undefined),
+  /** The day until which the user put the job off. An agent that changes the job brings it back. */
+  later: daySchema.optional().catch(undefined),
 });
 export type Job = z.infer<typeof jobSchema>;
+
+/** True for a job that waits on the user, but not before a day the user chose. */
+export const putOff = (job: Pick<Job, "state" | "later">, today: string) =>
+  waitsOnUser(job.state) && job.later !== undefined && job.later > today;
+
+/** The state a job is listed under: one the user put off stands with those set aside until its day. */
+export const shownState = (job: Pick<Job, "state" | "later">, today: string): JobState => (putOff(job, today) ? "parked" : job.state);
 
 /** True for a job that is done because the user ticked it, which the user can take back. */
 export const tickedByUser = (job: Pick<Job, "state" | "checkedByUser">) => job.state === "done" && job.checkedByUser;
@@ -197,6 +247,59 @@ export const answerJobRpc = defineRpc({
   }),
   output: z.object({ agentId: z.string() }),
 });
+
+/** What the user does with a job in the plan of a day. */
+export const planMoveSchema = z.discriminatedUnion("to", [
+  /** Puts it among the day's goals or quick ones. */
+  z.object({ to: z.literal("lane"), lane: z.enum(["goal", "quick"]), order: z.number() }),
+  /** Takes it off the day's list, to be placed again. */
+  z.object({ to: z.literal("out") }),
+  /** Puts it off until a day. */
+  z.object({ to: z.literal("later"), until: daySchema }),
+  /** Takes back putting it off. */
+  z.object({ to: z.literal("now") }),
+]);
+export type PlanMove = z.infer<typeof planMoveSchema>;
+
+/** Moves a job in the plan of `day` for the user. */
+export const planJobRpc = defineRpc({
+  name: "jobs.plan",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    id: z.number().int().positive(),
+    /** Today, by the user's clock. */
+    day: daySchema,
+    move: planMoveSchema,
+  }),
+  output: z.object({ changed: z.boolean() }),
+});
+
+/** How the AI's plan of a day is coming along. The daemon forgets it when the plugin is loaded again. */
+export const planStatusSchema = z.object({
+  state: z.enum(["idle", "running", "done", "failed"]),
+  /** The day the plan is for; null while none was asked for. */
+  day: daySchema.nullable(),
+  /** When it was asked for, or, once it is there or has failed, when that was. */
+  at: z.string().nullable(),
+  /** The jobs it placed. */
+  planned: z.number().int(),
+  /** Why it failed, for the user. */
+  error: z.string().nullable(),
+});
+export type PlanStatus = z.infer<typeof planStatusSchema>;
+
+/**
+ * Has the AI plan the day over every workspace's jobs that wait on the user. Returns at once;
+ * `planStatusSubscription` tells how it goes.
+ */
+export const makePlanRpc = defineRpc({
+  name: "plan.make",
+  input: z.object({ day: daySchema, note: z.string().trim().max(LIMITS.dayNote) }),
+  output: planStatusSchema,
+});
+
+/** The status of the AI's plan: as it is at first, then each time it changes. */
+export const planStatusSubscription = defineSubscription({ name: "plan.status", input: z.object({}), event: planStatusSchema });
 
 /** The GitHub repository of the workspace's checkout, which a bare `#123` refers to, named as `githubRepoOf` names it. */
 export const workspaceRepoRpc = defineRpc({

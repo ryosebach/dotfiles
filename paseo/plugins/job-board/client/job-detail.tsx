@@ -15,16 +15,22 @@ import {
   LIMITS,
   answerJobRpc,
   checkItemRpc,
+  putOff,
   waitsOnUser,
   type AgentRecord,
   type Check,
   type HistoryEntry,
   type Job,
 } from "../shared/board";
-import { AGENT_STATUS_LABELS, shortTime } from "./format";
+import { dayLabel } from "../shared/day";
+import { DayPicker, SmallButton } from "./day-picker";
+import { AGENT_STATUS_LABELS, errorText, shortTime } from "./format";
 import { LinkRows, NoteText, openableLinks, type Navigation } from "./links";
 import { STATE_STYLES, stateTone, type Tone } from "./palette";
+import { Reason } from "./reason";
 import { cleanDetail } from "./safe-text";
+import { reasonOf } from "./today-data";
+import { usePlanMove, useToday } from "./use-board";
 import { widenDialog } from "./web";
 
 /** The detail view's width on a wide window, where Paseo would keep it at 520 pixels. */
@@ -32,11 +38,24 @@ const WIDE_DIALOG = 880;
 
 type Theme = PluginWorkspacePanelProps["theme"];
 
+/** Going through several jobs in the detail view: where this one stands, and the ways on to the next. */
+export type Flow = {
+  position: number;
+  total: number;
+  /** True when no job follows. */
+  last: boolean;
+  /** Goes on once the job is dealt with: ticked done, replied to or put off. */
+  onHandled: () => void;
+  /** Goes on and leaves the job as it is. */
+  onSkip: () => void;
+};
+
 /**
- * The detail view of a job, opened from its card: the note, the detail as Markdown, the checklist
- * the user ticks, the links, a field to reply to the agent while the job waits on the user, the
- * agent in charge with a button to open its chat, the latest state changes, and a button that marks
- * the job done, or takes that back.
+ * The detail view of a job, opened from its card: the AI's reason for its place in the day's plan,
+ * the note, the detail as Markdown, the checklist the user ticks, the links, a field to reply to the
+ * agent while the job waits on the user, the agent in charge with a button to open its chat, the
+ * latest state changes, and buttons that put the job off and mark it done, or take that back. With
+ * `flow`, the view goes on to the next job once this one is dealt with, instead of closing.
  */
 export function JobDetail({
   job,
@@ -49,6 +68,7 @@ export function JobDetail({
   navigation,
   onTick,
   onUndo,
+  flow,
 }: {
   job: Job;
   onClose: () => void;
@@ -64,7 +84,10 @@ export function JobDetail({
   onTick?: () => void;
   /** Puts the job back as it was before the user ticked it done; given only for such a job. */
   onUndo?: () => void;
+  flow?: Flow;
 }) {
+  const onHandled = flow?.onHandled ?? onClose;
+  const reason = reasonOf(job, useToday());
   const tone = useMemo(() => stateTone(job.state, theme.colors), [job.state, theme]);
   const { label, icon } = STATE_STYLES[job.state];
   const base = theme.fontSize?.base ?? 14;
@@ -91,8 +114,13 @@ export function JobDetail({
         if (!next) onClose();
       }}
     >
-      <Modal.Content>
+      <Modal.Content key={`${workspaceId}:${job.id}`}>
         <View ref={first} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          {flow ? (
+            <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+              {`${flow.position} / ${flow.total}`}
+            </Text>
+          ) : null}
           <View
             style={{
               flexDirection: "row",
@@ -112,6 +140,7 @@ export function JobDetail({
           <Text style={{ color: muted, fontSize: small }}>{shortTime(job.updatedAt)} に更新</Text>
           {job.state === "done" && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
         </View>
+        {reason ? <Reason text={reason} theme={theme} /> : null}
         {job.note !== "" ? (
           <NoteText note={job.note} repo={repo} color={theme.colors.foreground} linkColor={tone.label} fontSize={base} />
         ) : null}
@@ -136,7 +165,7 @@ export function JobDetail({
             theme={theme}
             borderColor={tone.border}
             autoFocus={focusAnswer}
-            onSent={onClose}
+            onSent={onHandled}
           />
         ) : null}
         <Section title="担当" icon="Bot" theme={theme}>
@@ -164,38 +193,81 @@ export function JobDetail({
             ))}
           </Section>
         ) : null}
-        {onTick ? (
-          <FootButton
-            icon="CircleCheck"
-            label="完了にする"
-            accessibilityLabel={`ジョブ ${job.id} を完了にする`}
-            tone={tone}
-            fontSize={base}
-            onPress={() => {
-              onTick();
-              onClose();
-            }}
-          />
-        ) : null}
-        {onUndo ? (
-          <FootButton
-            icon="Undo2"
-            label="完了を取り消す"
-            accessibilityLabel={`ジョブ ${job.id} の完了を取り消す`}
-            tone={tone}
-            fontSize={base}
-            onPress={() => {
-              onUndo();
-              onClose();
-            }}
-          />
-        ) : null}
+        {waitsOnUser(job.state) ? <PutOff job={job} workspaceId={workspaceId} theme={theme} onHandled={onHandled} /> : null}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
+          {flow ? (
+            <FootButton
+              icon="ArrowRight"
+              label={flow.last ? "このままにして終わる" : "このままにして次へ"}
+              accessibilityLabel={flow.last ? "このままにして終わる" : "このままにして次のジョブへ"}
+              tone={{ label: theme.colors.foreground, border: theme.colors.border, background: "transparent" }}
+              fontSize={base}
+              onPress={flow.onSkip}
+            />
+          ) : null}
+          {onTick ? (
+            <FootButton
+              icon="CircleCheck"
+              label="完了にする"
+              accessibilityLabel={`ジョブ ${job.id} を完了にする`}
+              tone={tone}
+              fontSize={base}
+              onPress={() => {
+                onTick();
+                onHandled();
+              }}
+            />
+          ) : null}
+          {onUndo ? (
+            <FootButton
+              icon="Undo2"
+              label="完了を取り消す"
+              accessibilityLabel={`ジョブ ${job.id} の完了を取り消す`}
+              tone={tone}
+              fontSize={base}
+              onPress={() => {
+                onUndo();
+                onClose();
+              }}
+            />
+          ) : null}
+        </View>
       </Modal.Content>
     </Modal>
   );
 }
 
-/** The button at the foot of the detail view, in the color of the job's state. */
+/** Puts a job off until a day, or, for one already put off, says until when and takes it back. */
+function PutOff({ job, workspaceId, theme, onHandled }: { job: Job; workspaceId: string; theme: Theme; onHandled: () => void }) {
+  const today = useToday();
+  const { move, pending } = usePlanMove(workspaceId, job.id);
+  const base = theme.fontSize?.base ?? 14;
+  if (putOff(job, today) && job.later) {
+    return (
+      <Section title="あとで" icon="CalendarDays" theme={theme}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: base }}>{`${dayLabel(job.later, today)}まで、待ちから外しています。`}</Text>
+          <SmallButton theme={theme} label="いま待ちに戻す" disabled={pending} onPress={() => move({ to: "now" })} />
+        </View>
+      </Section>
+    );
+  }
+  return (
+    <Section title="あとでにする（その日か、エージェントが動かすまで待ちから外れます）" icon="CalendarDays" theme={theme}>
+      <DayPicker
+        theme={theme}
+        today={today}
+        disabled={pending}
+        onPick={(until) => {
+          move({ to: "later", until });
+          onHandled();
+        }}
+      />
+    </Section>
+  );
+}
+
+/** A button at the foot of the detail view. */
 function FootButton({
   icon,
   label,
@@ -212,27 +284,25 @@ function FootButton({
   onPress: () => void;
 }) {
   return (
-    <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        onPress={onPress}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          borderRadius: 8,
-          borderWidth: 1,
-          borderColor: tone.border,
-          backgroundColor: tone.background,
-        }}
-      >
-        <Icon name={icon} size={16} color={tone.label} />
-        <Text style={{ color: tone.label, fontSize, fontWeight: "600" }}>{label}</Text>
-      </Pressable>
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: tone.border,
+        backgroundColor: tone.background,
+      }}
+    >
+      <Icon name={icon} size={16} color={tone.label} />
+      <Text style={{ color: tone.label, fontSize, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
   );
 }
 
@@ -271,7 +341,7 @@ function Checklist({ job, checks, workspaceId, theme }: { job: Job; checks: read
     mutationFn: (input: { index: number; text: string; done: boolean }) => checkItem({ workspaceId, id: job.id, ...input }),
     onError: (error, input) => {
       forget(checkKey(input.index, input.text));
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(errorText(error));
     },
   });
   // Ticks the board now shows, or whose item changed, need no holding.
@@ -461,7 +531,7 @@ function AnswerBox({
       toast.show(`ジョブ ${job.id} の返事を送りました`, { variant: "success" });
       onSent();
     },
-    onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
+    onError: (error) => toast.error(errorText(error)),
   });
   const value = text.trim();
   const ready = value !== "" && !mutation.isPending;

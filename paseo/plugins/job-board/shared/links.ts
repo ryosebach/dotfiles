@@ -42,6 +42,24 @@ export function webLink(url: string): string | null {
 export const isGitHubHost = (host: string): boolean =>
   host === "github.com" || /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com$/.test(host);
 
+/** A pull request, on github.com or on an enterprise's own host. */
+export type PullRequestRef = { host: string; owner: string; repo: string; number: number };
+
+/** A pull request's page on GitHub, or one of its tabs, such as its files or its commits. */
+const PULL_REQUEST =
+  /^https:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/pull\/([1-9]\d{0,8})(?:[/?#]\S*)?$/i;
+
+/**
+ * The pull request an address leads to, or null when it is not a pull request's page on GitHub. A
+ * repository named with dots alone is no repository; the PR Review plugin refuses it too.
+ */
+export function pullRequestOf(url: string): PullRequestRef | null {
+  const match = PULL_REQUEST.exec(url.trim());
+  const host = match?.[1].toLowerCase() ?? "";
+  if (!match || !isGitHubHost(host) || /^\.+$/.test(match[3])) return null;
+  return { host, owner: match[2], repo: match[3], number: Number(match[4]) };
+}
+
 /**
  * The repository on GitHub that a git remote's URL leads to, in its https or ssh form: `owner/name`,
  * behind its host when that is an enterprise's (`acme.ghe.com/owner/name`). The ssh user is `git` on

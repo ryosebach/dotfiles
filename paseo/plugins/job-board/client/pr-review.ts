@@ -6,28 +6,10 @@
  * Without the door, as when that plugin is not loaded or predates it, a pull request opens on GitHub
  * like any other web page.
  *
- * This module imports nothing but the board's link rules, so that the tests can load it.
+ * This module imports nothing but types, so that the tests can load it.
  */
 
-import { isGitHubHost } from "../shared/links";
-
-/** A pull request, on github.com or on an enterprise's own host. */
-export type PullRequestRef = { host: string; owner: string; repo: string; number: number };
-
-/** A pull request's page on GitHub, or one of its tabs, such as its files or its commits. */
-const PULL_REQUEST =
-  /^https:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/pull\/([1-9]\d{0,8})(?:[/?#]\S*)?$/i;
-
-/**
- * The pull request an address leads to, or null when it is not a pull request's page on GitHub. A
- * repository named with dots alone is no repository; the PR Review plugin refuses it too.
- */
-export function pullRequestOf(url: string): PullRequestRef | null {
-  const match = PULL_REQUEST.exec(url.trim());
-  const host = match?.[1].toLowerCase() ?? "";
-  if (!match || !isGitHubHost(host) || /^\.+$/.test(match[3])) return null;
-  return { host, owner: match[2], repo: match[3], number: Number(match[4]) };
-}
+import type { PullRequestRef } from "../shared/links";
 
 /** What the PR Review plugin's door offers. */
 export type PrReviewDoor = { openPullRequest(ref: PullRequestRef): void };

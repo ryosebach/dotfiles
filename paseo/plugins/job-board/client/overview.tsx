@@ -8,7 +8,7 @@ import {
 import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { BOARD_KEY, JOB_STATES, tickedByUser, waitsOnUser, type JobState } from "../shared/board";
+import { BOARD_KEY, JOB_STATES, waitsOnUser, type JobState } from "../shared/board";
 import {
   boardOf,
   boardOfWorkspace,
@@ -24,20 +24,18 @@ import {
   type ProjectCount,
 } from "./board-data";
 import { JobCard } from "./job-card";
-import { JobDetail } from "./job-detail";
 import { KanbanBoard } from "./kanban";
 import { useRepo, type Navigation } from "./links";
+import { OpenedJob, type Opened } from "./opened-job";
 import { useOverviewPrefs, type OverviewPrefs } from "./overview-prefs";
 import { STATE_STYLES, stateTone } from "./palette";
+import { TodayView } from "./today";
 import { UndoBar } from "./undo-bar";
-import { useBoard, useJobEntries, useJobTotals, useTick, type Ticked } from "./use-board";
+import { useJobEntries, useJobTotals, useTick, useToday, type Ticked } from "./use-board";
 
 type Theme = PluginScreenProps["theme"];
 
 export const OVERVIEW_SCREEN = "overview";
-
-/** A job opened in the detail view, by its workspace; `answer` focuses the reply field. */
-type Opened = { workspaceId: string; id: number; answer: boolean };
 
 /**
  * The overview's params, as its address carries them: `filter`, "all" or the default "waiting", and
@@ -56,14 +54,14 @@ function sameFields<Value extends Record<string, unknown>>(left: Value | null, r
 }
 
 /**
- * The jobs of every workspace on one page, as a list, workspace by workspace, or as a board, a
- * column per state. The list shows the jobs that wait on the user, or every open job; the board
- * shows every open job, grouped in its columns by workspace or project, and the latest done ones
- * when asked. Both can be narrowed to one project and to the child workspaces of one workspace.
- * Pressing a job opens the same detail view as on its board, and a job ticked done can be put back
- * from a bar under the page for a while. Helpers' workspaces and those being archived are left out;
- * archived ones are not in the app's list. The list or the board, the board's grouping and its done
- * column are kept on this device.
+ * The jobs of every workspace on one page: as the day's list (`TodayView`), as a list, workspace by
+ * workspace, or as a board, a column per state. The list shows the jobs that wait on the user, or
+ * every open job; the board shows every open job, grouped in its columns by workspace or project,
+ * and the latest done ones when asked. Both can be narrowed to one project and to the child
+ * workspaces of one workspace; the day's list takes in everything. Pressing a job opens the same
+ * detail view as on its board, and a job ticked done can be put back from a bar under the page for a
+ * while. Helpers' workspaces and those being archived are left out; archived ones are not in the
+ * app's list. The view, the board's grouping and its done column are kept on this device.
  */
 export function OverviewScreen({ theme, layout, params, navigation }: PluginScreenProps) {
   const [prefs, setPrefs] = useOverviewPrefs();
@@ -77,10 +75,14 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
     setParent(next.parent);
   }, [params.filter, params.parent]);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const [ticked, setTicked] = useState<Ticked | null>(null);
+  const [ticked, setTicked] = useState<readonly Ticked[] | null>(null);
   const forgetTicked = useCallback(() => setTicked(null), []);
   const totals = useJobTotals();
-  const boardView = prefs.view === "board";
+  const today = useToday();
+  // Opened for the child workspaces of one, the page shows the list: the day's list is not narrowed.
+  const view = parent !== null && prefs.view === "today" ? "list" : prefs.view;
+  const boardView = view === "board";
+  const onTicked = useCallback((jobs: Ticked) => setTicked([jobs]), []);
   const underParent = (workspace: { parentWorkspace: WorkspaceRef | null }) => parent === null || workspace.parentWorkspace?.id === parent;
   // The jobs of the workspaces narrowed to, before the project filter: the filter counts them, and
   // the board lays them out.
@@ -88,7 +90,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
   const projects = useMemo(() => projectCounts(entries), [entries]);
   // A project whose open jobs are all gone drops out of the filter.
   const shownProject = project !== null && projects.some((count) => count.projectId === project) ? project : null;
-  const inProject = (projectId: string | undefined) => shownProject === null || (projectId ?? "") === shownProject;
+  const inProject = (projectId: string | null | undefined) => shownProject === null || (projectId ?? "") === shownProject;
   const boardEntries = useMemo(() => entries.filter((entry) => inProject(entry.projectId)), [entries, shownProject]);
   const laneOrder = useMemo(
     () => (prefs.grouping === "project" ? projects.map((count) => count.projectId) : [...refs.keys()]),
@@ -96,10 +98,10 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
   );
   const workspaces = useWorkspaces({
     where: (workspace) =>
-      listed(workspace) && underParent(workspace) && inProject(workspace.projectId) && shownJobs(boardOfWorkspace(workspace), filter).length > 0,
-    orderBy: byAttention,
+      listed(workspace) && underParent(workspace) && inProject(workspace.projectId) && shownJobs(boardOfWorkspace(workspace), filter, today).length > 0,
+    orderBy: byAttention(today),
   });
-  const onOpen = (workspaceId: string, id: number, answer: boolean) => setOpened({ workspaceId, id, answer });
+  const onOpen = useCallback((workspaceId: string, id: number, answer: boolean) => setOpened({ workspaceId, id, answer }), []);
   const padding = layout.compact ? 12 : 20;
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
@@ -110,6 +112,11 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
         <Toolbar
           theme={theme}
           totals={totals}
+          view={view}
+          onView={(next) => {
+            if (next === "today") setParent(null);
+            setPrefs({ view: next });
+          }}
           prefs={prefs}
           onPrefs={setPrefs}
           filter={filter}
@@ -118,9 +125,14 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
           project={shownProject}
           onProject={setProject}
           parent={parent}
-          onClearParent={() => setParent(null)}
+          onClearParent={() => {
+            setPrefs({ view });
+            setParent(null);
+          }}
         />
-        {boardView ? (
+        {view === "today" ? (
+          <TodayView theme={theme} compact={layout.compact} navigation={navigation} onOpen={onOpen} onTicked={setTicked} />
+        ) : boardView ? (
           <KanbanBoard
             entries={boardEntries}
             workspaces={refs}
@@ -131,7 +143,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
             theme={theme}
             navigation={navigation}
             onOpen={onOpen}
-            onTicked={setTicked}
+            onTicked={onTicked}
           />
         ) : workspaces.length === 0 ? (
           <Empty
@@ -150,7 +162,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
               theme={theme}
               navigation={navigation}
               onOpen={(id, answer) => onOpen(workspace.id, id, answer)}
-              onTicked={setTicked}
+              onTicked={onTicked}
               onShowChildren={setParent}
             />
           ))
@@ -163,7 +175,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
           theme={theme}
           compact={layout.compact}
           navigation={navigation}
-          onTicked={setTicked}
+          onTicked={onTicked}
           onClose={() => setOpened(null)}
         />
       ) : null}
@@ -180,13 +192,15 @@ const GROUPINGS: { value: Grouping; label: string }[] = [
 ];
 
 /**
- * The page's controls: the list or the board; the list's filter, or the board's grouping and done
- * column; the project filter; the parent workspace narrowed to; and the totals of every workspace's
- * open jobs.
+ * The page's controls: the day's list, the list or the board; and but for the day's list, which has
+ * its own head, the list's filter, or the board's grouping and done column; the project filter; the
+ * parent workspace narrowed to; and the totals of every workspace's open jobs.
  */
 function Toolbar({
   theme,
   totals,
+  view,
+  onView,
   prefs,
   onPrefs,
   filter,
@@ -199,6 +213,9 @@ function Toolbar({
 }: {
   theme: Theme;
   totals: Record<JobState, number>;
+  /** The view shown, which is not always the one kept in `prefs`. */
+  view: OverviewPrefs["view"];
+  onView: (view: OverviewPrefs["view"]) => void;
   prefs: OverviewPrefs;
   onPrefs: (patch: Partial<OverviewPrefs>) => void;
   filter: OverviewFilter;
@@ -213,12 +230,19 @@ function Toolbar({
   const muted = theme.colors.foregroundMuted;
   const parentTitle = useWorkspace(parent ?? "", (workspace) => workspace.title || workspace.name);
   const summary = JOB_STATES.filter((state) => state !== "done" && totals[state] > 0);
-  const boardView = prefs.view === "board";
+  const boardView = view === "board";
+  const views = (
+    <>
+      <FilterPill theme={theme} icon="Sun" label="今日" active={view === "today"} onPress={() => onView("today")} />
+      <FilterPill theme={theme} icon="LayoutList" label="一覧" active={view === "list"} onPress={() => onView("list")} />
+      <FilterPill theme={theme} icon="SquareKanban" label="看板" active={boardView} onPress={() => onView("board")} />
+    </>
+  );
+  if (view === "today") return <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>{views}</View>;
   return (
     <View style={{ gap: 10 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-        <FilterPill theme={theme} icon="LayoutList" label="一覧" active={!boardView} onPress={() => onPrefs({ view: "list" })} />
-        <FilterPill theme={theme} icon="SquareKanban" label="看板" active={boardView} onPress={() => onPrefs({ view: "board" })} />
+        {views}
         <Divider theme={theme} />
         {boardView ? (
           <>
@@ -427,13 +451,14 @@ const WorkspaceSection = memo(function WorkspaceSection({
   );
   const projectRef = useWorkspace(workspace, (snapshot) => snapshot.project);
   const parentTitle = useWorkspace(info?.parentId ?? "", (snapshot) => snapshot.title || snapshot.name);
+  const today = useToday();
   const children = useWorkspaces({
     where: (snapshot) =>
-      listed(snapshot) && snapshot.parentWorkspace?.id === workspace.id && shownJobs(boardOfWorkspace(snapshot), filter).length > 0,
+      listed(snapshot) && snapshot.parentWorkspace?.id === workspace.id && shownJobs(boardOfWorkspace(snapshot), filter, today).length > 0,
   });
   const board = useMemo(() => boardOf(info?.raw ?? null), [info?.raw]);
-  const jobs = useMemo(() => byState(shownJobs(board, filter)), [board, filter]);
-  const counts = useMemo(() => countStates(jobs), [jobs]);
+  const jobs = useMemo(() => byState(shownJobs(board, filter, today), today), [board, filter, today]);
+  const counts = useMemo(() => countStates(jobs, today), [jobs, today]);
   const repo = useRepo(workspace.id, useMemo(() => mentionsReference(jobs), [jobs]));
   const tick = useTick(workspace.id, onTicked);
   if (!info || jobs.length === 0) return null;
@@ -444,7 +469,7 @@ const WorkspaceSection = memo(function WorkspaceSection({
     <View style={{ gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border }}>
       <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 6 }}>
-          {projectRef ? <ProjectIcon project={projectRef} size={16} displayName={info.project} /> : null}
+          {projectRef ? <ProjectIcon project={projectRef} size={16} displayName={info.project ?? undefined} /> : null}
           <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: base, fontWeight: "700" }}>
             {info.title}
           </Text>
@@ -532,42 +557,5 @@ function HeaderButton({
       <Icon name={icon} size={14} color={theme.colors.foreground} />
       <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>{label}</Text>
     </Pressable>
-  );
-}
-
-/** The detail view of a job opened on the overview, read from its own workspace's board. */
-function OpenedJob({
-  opened,
-  theme,
-  compact,
-  navigation,
-  onTicked,
-  onClose,
-}: {
-  opened: Opened;
-  theme: Theme;
-  compact: boolean;
-  navigation: Navigation;
-  onTicked: (ticked: Ticked) => void;
-  onClose: () => void;
-}) {
-  const board = useBoard(opened.workspaceId);
-  const job = board.jobs.find((candidate) => candidate.id === opened.id);
-  const repo = useRepo(opened.workspaceId, job ? mentionsReference([job]) : false);
-  const tick = useTick(opened.workspaceId, onTicked);
-  if (!job) return null;
-  return (
-    <JobDetail
-      job={job}
-      onClose={onClose}
-      focusAnswer={opened.answer}
-      compact={compact}
-      workspaceId={opened.workspaceId}
-      repo={repo}
-      theme={theme}
-      navigation={navigation}
-      onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
-      onUndo={tickedByUser(job) ? () => tick.undo([job.id]) : undefined}
-    />
   );
 }

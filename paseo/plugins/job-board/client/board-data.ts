@@ -4,7 +4,7 @@
  */
 
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
-import { BOARD_KEY, JOB_STATES, parseBoard, waitsOnUser, type Board, type Job, type JobState } from "../shared/board";
+import { BOARD_KEY, JOB_STATES, parseBoard, putOff, shownState, waitsOnUser, type Board, type Job, type JobState } from "../shared/board";
 
 /**
  * Boards read so far, by the stored value they were read from. The app hands out the same value
@@ -32,26 +32,29 @@ export const boardOfWorkspace = (workspace: Pick<PluginWorkspaceSnapshot, "metad
 export const listed = (workspace: Pick<PluginWorkspaceSnapshot, "background" | "archivingAt">) =>
   !workspace.background && !workspace.archivingAt;
 
-export function countStates(jobs: readonly Job[]): Record<JobState, number> {
+/** Jobs by the state they are listed under: what the user put off counts among those set aside. */
+export function countStates(jobs: readonly Job[], today: string): Record<JobState, number> {
   const counts = Object.fromEntries(JOB_STATES.map((state) => [state, 0])) as Record<JobState, number>;
-  for (const job of jobs) counts[job.state] += 1;
+  for (const job of jobs) counts[shownState(job, today)] += 1;
   return counts;
 }
 
 /** True when some text of the jobs may hold a `#123`, which needs the workspace's repository. */
 export const mentionsReference = (jobs: readonly Job[]) => jobs.some((job) => /#\d/.test(job.note) || /#\d/.test(job.detail ?? ""));
 
-/** Which jobs the overview shows: those that wait on the user, or every open job. */
+/** Which jobs the overview's list shows: those that wait on the user now, or every open job. */
 export type OverviewFilter = "waiting" | "all";
 
-export const shownJobs = (board: Board, filter: OverviewFilter) =>
-  board.jobs.filter((job) => (filter === "waiting" ? waitsOnUser(job.state) : job.state !== "done"));
+export const shownJobs = (board: Board, filter: OverviewFilter, today: string) =>
+  board.jobs.filter((job) => (filter === "waiting" ? waitsOnUser(job.state) && !putOff(job, today) : job.state !== "done"));
 
 /** Open jobs in the order of the board's sections, then by number. */
-export const byState = (jobs: readonly Job[]) =>
-  [...jobs].sort((a, b) => JOB_STATES.indexOf(a.state) - JOB_STATES.indexOf(b.state) || a.id - b.id);
+export const byState = (jobs: readonly Job[], today: string) => {
+  const rank = (job: Job) => JOB_STATES.indexOf(shownState(job, today));
+  return [...jobs].sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+};
 
-function attentionOf(board: Board) {
+function attentionOf(board: Board, today: string) {
   let needsYou = 0;
   let toCheck = 0;
   let open = 0;
@@ -59,8 +62,9 @@ function attentionOf(board: Board) {
   for (const job of board.jobs) {
     if (job.state === "done") continue;
     open += 1;
-    if (job.state === "needs-you") needsYou += 1;
-    if (job.state === "to-check") toCheck += 1;
+    const state = shownState(job, today);
+    if (state === "needs-you") needsYou += 1;
+    if (state === "to-check") toCheck += 1;
     if (job.updatedAt > latest) latest = job.updatedAt;
   }
   return { needsYou, toCheck, open, latest };
@@ -70,21 +74,23 @@ function attentionOf(board: Board) {
  * Workspaces that wait on the user most come first: more jobs waiting on a decision, then more
  * results to check, then more open jobs, then the latest change.
  */
-export function byAttention(a: Pick<PluginWorkspaceSnapshot, "metadata">, b: Pick<PluginWorkspaceSnapshot, "metadata">): number {
-  const left = attentionOf(boardOfWorkspace(a));
-  const right = attentionOf(boardOfWorkspace(b));
-  return right.needsYou - left.needsYou || right.toCheck - left.toCheck || right.open - left.open || right.latest.localeCompare(left.latest);
-}
+export const byAttention =
+  (today: string) =>
+  (a: Pick<PluginWorkspaceSnapshot, "metadata">, b: Pick<PluginWorkspaceSnapshot, "metadata">): number => {
+    const left = attentionOf(boardOfWorkspace(a), today);
+    const right = attentionOf(boardOfWorkspace(b), today);
+    return right.needsYou - left.needsYou || right.toCheck - left.toCheck || right.open - left.open || right.latest.localeCompare(left.latest);
+  };
 
 /**
- * One key per open job of a workspace, which names the job's state first. A workspace query puts
- * the workspace in one group per key, so that counting the groups by state gives the totals over
- * every workspace (`totalsOf`).
+ * One key per open job of a workspace, which names the state it is listed under first. A workspace
+ * query puts the workspace in one group per key, so that counting the groups by state gives the
+ * totals over every workspace (`totalsOf`).
  */
-export const openJobKeys = (workspace: Pick<PluginWorkspaceSnapshot, "id" | "metadata">) =>
+export const openJobKeys = (today: string) => (workspace: Pick<PluginWorkspaceSnapshot, "id" | "metadata">) =>
   boardOfWorkspace(workspace)
     .jobs.filter((job) => job.state !== "done")
-    .map((job) => `${job.state}|${workspace.id}|${job.id}`);
+    .map((job) => `${shownState(job, today)}|${workspace.id}|${job.id}`);
 
 /** Totals of open jobs by state, from the keys of `openJobKeys`. */
 export function totalsOf(keys: Iterable<string>): Record<JobState, number> {
@@ -98,6 +104,7 @@ export function totalsOf(keys: Iterable<string>): Record<JobState, number> {
 
 /** A job as the overview lays it out, from its group's key and title: see `jobEntryGroups`. */
 export type JobEntry = {
+  /** The state it is listed under. */
   state: JobState;
   updatedAt: string;
   projectId: string;
@@ -114,11 +121,12 @@ export type JobEntry = {
 export function jobEntryGroups(
   workspace: Pick<PluginWorkspaceSnapshot, "id" | "projectId" | "projectDisplayName" | "metadata">,
   done: boolean,
+  today: string,
 ): { key: string; title: string }[] {
   return boardOfWorkspace(workspace)
     .jobs.filter((job) => done || job.state !== "done")
     .map((job) => ({
-      key: JSON.stringify([job.state, job.updatedAt, workspace.projectId ?? "", workspace.id, job.id]),
+      key: JSON.stringify([shownState(job, today), job.updatedAt, workspace.projectId ?? "", workspace.id, job.id]),
       title: workspace.projectDisplayName ?? "",
     }));
 }
