@@ -1,8 +1,10 @@
-import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useActionScope, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Icon, Shortcut, TextInput } from "@getpaseo/plugin/client/ui";
+import { useRef, useState } from "react";
+import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import { addDays, dayLabel, nextMonday, parseDay } from "../shared/day";
+import { ACTIONS, SCOPES, type ActionSpec } from "./actions";
+import { Key } from "./keys";
 
 type Theme = PluginWorkspacePanelProps["theme"];
 
@@ -16,22 +18,60 @@ function offered(today: string): { label: string; day: string }[] {
   return days.filter((option, index) => days.findIndex((other) => other.day === option.day) === index);
 }
 
-/** Days to put a job off until, one press each, and a field for any other: "1/5" and Enter. */
-export function DayPicker({ theme, today, onPick, disabled = false }: { theme: Theme; today: string; onPick: (day: string) => void; disabled?: boolean }) {
+/** The keys of the days offered, in their order. */
+const DAY_KEYS: readonly ActionSpec[] = [ACTIONS.dayFirst, ACTIONS.daySecond, ACTIONS.dayThird];
+
+/**
+ * Days to put a job off until, one press each, and a field for any other: "1/5" and Enter. With
+ * `keys`, each also has a key, which it shows.
+ */
+export function DayPicker({
+  theme,
+  today,
+  onPick,
+  disabled = false,
+  keys = false,
+}: {
+  theme: Theme;
+  today: string;
+  onPick: (day: string) => void;
+  disabled?: boolean;
+  keys?: boolean;
+}) {
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
+  const field = useRef<NativeTextInput>(null);
   const small = theme.fontSize?.sm ?? 12;
   const written = parseDay(text, today);
   const wrong = text.trim() !== "" && written === null && !focused;
   const pick = (day: string | null) => {
     if (day && !disabled) onPick(day);
   };
+  const days = offered(today).map((option, index) => ({ ...option, action: DAY_KEYS[index] }));
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-      {offered(today).map((option) => (
-        <SmallButton key={option.day} theme={theme} label={`${option.label} ${dayLabel(option.day, today)}`} disabled={disabled} onPress={() => pick(option.day)} />
+      {keys ? (
+        <>
+          <DayScope />
+          {days.map(({ day, action }) => (
+            <Key key={action.id} action={action} run={() => pick(day)} />
+          ))}
+          <Key action={ACTIONS.dayWritten} run={() => field.current?.focus()} />
+        </>
+      ) : null}
+      {days.map(({ label, day, action }) => (
+        <SmallButton
+          key={day}
+          theme={theme}
+          label={`${label} ${dayLabel(day, today)}`}
+          disabled={disabled}
+          shortcut={keys ? action : undefined}
+          onPress={() => pick(day)}
+        />
       ))}
+      {keys ? <Shortcut action={ACTIONS.dayWritten.id} /> : null}
       <TextInput
+        ref={field}
         value={text}
         onChangeText={setText}
         onSubmitEditing={() => pick(written)}
@@ -64,6 +104,12 @@ export function DayPicker({ theme, today, onPick, disabled = false }: { theme: T
   );
 }
 
+/** Turns the keys of the days on. Activated last, they come before the page's, which has the same digits. */
+function DayScope() {
+  useActionScope(SCOPES.days);
+  return null;
+}
+
 /** A small button of a row under a card. `strong` marks the one that is likely meant. */
 export function SmallButton({
   theme,
@@ -74,6 +120,7 @@ export function SmallButton({
   disabled = false,
   strong = false,
   expanded,
+  shortcut,
 }: {
   theme: Theme;
   label: string;
@@ -84,6 +131,8 @@ export function SmallButton({
   strong?: boolean;
   /** Whether what the button opens is open; left out for a button that opens nothing. */
   expanded?: boolean;
+  /** The action whose keys do the same, to show them. */
+  shortcut?: ActionSpec;
 }) {
   const small = theme.fontSize?.sm ?? 12;
   const color = strong ? theme.colors.accentForeground : theme.colors.foreground;
@@ -110,6 +159,7 @@ export function SmallButton({
     >
       {icon ? <Icon name={icon} size={12} color={color} /> : null}
       <Text style={{ color, fontSize: small, fontWeight: "600" }}>{label}</Text>
+      {shortcut ? <Shortcut action={shortcut.id} /> : null}
     </Pressable>
   );
 }

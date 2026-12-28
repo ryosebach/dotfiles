@@ -1,9 +1,10 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, Shortcut } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import type { ActionSpec } from "./actions";
 import { stateTone } from "./palette";
-import { useUndo, type Ticked } from "./use-board";
+import type { Undo } from "./use-board";
 import { watchHover } from "./web";
 
 type Theme = PluginWorkspacePanelProps["theme"];
@@ -15,22 +16,27 @@ const STAYS = 10_000;
  * A bar under a page's jobs that names what the user just ticked done and puts it back when asked: a
  * job leaves its place as it is ticked, so a wrong tick is out of sight at once. It offers only the
  * jobs that are still done by the user's tick, and goes when none is, as when an agent changes them
- * or they are put back elsewhere. It stays while the pointer is on it, so that it does not go from
- * under a press, which would land on the job behind.
+ * or they are put back elsewhere. Once they are put back, it offers those ticked before them. It
+ * stays while the pointer is on it, so that it does not go from under a press, which would land on
+ * the job behind.
  */
 export function UndoBar({
-  ticked,
+  undo,
+  onUndo = undo.undo,
   theme,
   padding,
-  onClose,
+  shortcut,
 }: {
-  ticked: readonly Ticked[];
+  undo: Undo;
+  /** Puts the jobs back, where a page does more than that. */
+  onUndo?: () => void;
   theme: Theme;
   /** The page's padding, which the bar keeps around itself. */
   padding: number;
-  onClose: () => void;
+  /** The action whose keys do the same, to show them. */
+  shortcut?: ActionSpec;
 }) {
-  const { jobs, undo, pending } = useUndo(ticked);
+  const { jobs, pending, clear } = undo;
   const box = useRef<View>(null);
   const [held, setHeld] = useState(false);
   const shown = jobs.length > 0;
@@ -49,9 +55,9 @@ export function UndoBar({
   }, [shown]);
   useEffect(() => {
     if (held) return;
-    const timer = setTimeout(onClose, STAYS);
+    const timer = setTimeout(clear, STAYS);
     return () => clearTimeout(timer);
-  }, [ticked, held, onClose]);
+  }, [jobs, held, clear]);
   const tone = useMemo(() => stateTone("done", theme.colors), [theme]);
   if (!shown) return null;
   const base = theme.fontSize?.base ?? 14;
@@ -88,7 +94,7 @@ export function UndoBar({
           accessibilityLabel={one ? `ジョブ ${one.id} の完了を元に戻す` : `${jobs.length} 件の完了を元に戻す`}
           accessibilityState={{ disabled: pending }}
           disabled={pending}
-          onPress={undo}
+          onPress={onUndo}
           hitSlop={6}
           style={{
             flexDirection: "row",
@@ -105,6 +111,7 @@ export function UndoBar({
         >
           <Icon name="Undo2" size={16} color={theme.colors.foreground} />
           <Text style={{ color: theme.colors.foreground, fontSize: base, fontWeight: "600" }}>元に戻す</Text>
+          {shortcut ? <Shortcut action={shortcut.id} /> : null}
         </Pressable>
       </View>
     </View>

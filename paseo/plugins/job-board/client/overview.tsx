@@ -6,9 +6,10 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { BOARD_KEY, JOB_STATES, waitsOnUser, type JobState } from "../shared/board";
+import { BOARD_KEY, JOB_STATES, type JobState } from "../shared/board";
+import { ACTIONS } from "./actions";
 import {
   boardOf,
   boardOfWorkspace,
@@ -16,22 +17,22 @@ import {
   byState,
   countStates,
   listed,
-  mentionsReference,
   projectCounts,
   shownJobs,
   type Grouping,
   type OverviewFilter,
   type ProjectCount,
 } from "./board-data";
-import { JobCard } from "./job-card";
 import { KanbanBoard } from "./kanban";
-import { useRepo, type Navigation } from "./links";
 import { OpenedJob, type Opened } from "./opened-job";
 import { useOverviewPrefs, type OverviewPrefs } from "./overview-prefs";
+import { PageCard, type CardShared } from "./page-card";
+import { KeyBar, KeyList, PageKeys } from "./page-keys";
 import { STATE_STYLES, stateTone } from "./palette";
 import { TodayView } from "./today";
 import { UndoBar } from "./undo-bar";
-import { useJobEntries, useJobTotals, useTick, useToday, type Ticked } from "./use-board";
+import { useJobEntries, useJobTotals, useToday, useUndo } from "./use-board";
+import { CursorContext, usePageCursor } from "./use-cursor";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -60,8 +61,9 @@ function sameFields<Value extends Record<string, unknown>>(left: Value | null, r
  * and the latest done ones when asked. Both can be narrowed to one project and to the child
  * workspaces of one workspace; the day's list takes in everything. Pressing a job opens the same
  * detail view as on its board, and a job ticked done can be put back from a bar under the page for a
- * while. Helpers' workspaces and those being archived are left out; archived ones are not in the
- * app's list. The view, the board's grouping and its done column are kept on this device.
+ * while. The keys do all of that as well, on the card with the cursor (`PageKeys`). Helpers'
+ * workspaces and those being archived are left out; archived ones are not in the app's list. The
+ * view, the board's grouping and its done column are kept on this device.
  */
 export function OverviewScreen({ theme, layout, params, navigation }: PluginScreenProps) {
   const [prefs, setPrefs] = useOverviewPrefs();
@@ -75,14 +77,17 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
     setParent(next.parent);
   }, [params.filter, params.parent]);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const [ticked, setTicked] = useState<readonly Ticked[] | null>(null);
-  const forgetTicked = useCallback(() => setTicked(null), []);
+  const [listing, setListing] = useState(false);
+  const undo = useUndo();
+  const cursor = usePageCursor();
   const totals = useJobTotals();
   const today = useToday();
   // Opened for the child workspaces of one, the page shows the list: the day's list is not narrowed.
   const view = parent !== null && prefs.view === "today" ? "list" : prefs.view;
   const boardView = view === "board";
-  const onTicked = useCallback((jobs: Ticked) => setTicked([jobs]), []);
+  useLayoutEffect(() => {
+    if (cursor) cursor.columns = boardView && !layout.compact;
+  }, [cursor, boardView, layout.compact]);
   const underParent = (workspace: { parentWorkspace: WorkspaceRef | null }) => parent === null || workspace.parentWorkspace?.id === parent;
   // The jobs of the workspaces narrowed to, before the project filter: the filter counts them, and
   // the board lays them out.
@@ -103,83 +108,113 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
   });
   const onOpen = useCallback((workspaceId: string, id: number, answer: boolean) => setOpened({ workspaceId, id, answer }), []);
   const padding = layout.compact ? 12 : 20;
+  const cards: CardShared = { theme, navigation, onOpen, onTicked: undo.add };
+  const onView = (next: OverviewPrefs["view"]) => {
+    cursor?.keepJob();
+    if (next === "today") setParent(null);
+    setPrefs({ view: next });
+  };
+  /** Puts back what was ticked last. The cursor goes to it, wherever it stands again. */
+  const takeBack = () => {
+    const [job] = undo.jobs;
+    if (!job || undo.pending) return;
+    undo.undo();
+    cursor?.goTo(job);
+  };
+  const undoable = undo.jobs.length > 0;
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{ padding, gap: 14, width: "100%", ...(boardView ? {} : { maxWidth: 960, alignSelf: "center" as const }) }}
-      >
-        <Toolbar
-          theme={theme}
-          totals={totals}
-          view={view}
-          onView={(next) => {
-            if (next === "today") setParent(null);
-            setPrefs({ view: next });
-          }}
-          prefs={prefs}
-          onPrefs={setPrefs}
-          filter={filter}
-          onFilter={setFilter}
-          projects={projects}
-          project={shownProject}
-          onProject={setProject}
-          parent={parent}
-          onClearParent={() => {
-            setPrefs({ view });
-            setParent(null);
-          }}
-        />
-        {view === "today" ? (
-          <TodayView theme={theme} compact={layout.compact} navigation={navigation} onOpen={onOpen} onTicked={setTicked} />
-        ) : boardView ? (
-          <KanbanBoard
-            entries={boardEntries}
-            workspaces={refs}
-            grouping={prefs.grouping}
-            order={laneOrder}
-            showDone={prefs.showDone}
-            compact={layout.compact}
+    <CursorContext.Provider value={cursor}>
+      <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ padding, gap: 14, width: "100%", ...(boardView ? {} : { maxWidth: 960, alignSelf: "center" as const }) }}
+        >
+          <Toolbar
             theme={theme}
-            navigation={navigation}
-            onOpen={onOpen}
-            onTicked={onTicked}
-          />
-        ) : workspaces.length === 0 ? (
-          <Empty
-            theme={theme}
-            filter={filter}
-            narrowed={parent !== null || shownProject !== null}
             totals={totals}
-            onShowAll={() => setFilter("all")}
+            view={view}
+            onView={onView}
+            prefs={prefs}
+            onPrefs={setPrefs}
+            filter={filter}
+            onFilter={setFilter}
+            projects={projects}
+            project={shownProject}
+            onProject={setProject}
+            parent={parent}
+            onClearParent={() => {
+              setPrefs({ view });
+              setParent(null);
+            }}
           />
-        ) : (
-          workspaces.map((workspace) => (
-            <WorkspaceSection
-              key={workspace.key}
-              workspace={workspace}
-              filter={filter}
-              theme={theme}
-              navigation={navigation}
-              onOpen={(id, answer) => onOpen(workspace.id, id, answer)}
-              onTicked={onTicked}
-              onShowChildren={setParent}
+          {view === "today" ? (
+            <TodayView {...cards} compact={layout.compact} undo={undo} />
+          ) : boardView ? (
+            <KanbanBoard
+              entries={boardEntries}
+              workspaces={refs}
+              grouping={prefs.grouping}
+              order={laneOrder}
+              showDone={prefs.showDone}
+              compact={layout.compact}
+              {...cards}
             />
-          ))
-        )}
-      </ScrollView>
-      {ticked ? <UndoBar ticked={ticked} theme={theme} padding={padding} onClose={forgetTicked} /> : null}
-      {opened ? (
-        <OpenedJob
-          opened={opened}
-          theme={theme}
-          compact={layout.compact}
-          navigation={navigation}
-          onTicked={onTicked}
-          onClose={() => setOpened(null)}
-        />
-      ) : null}
-    </View>
+          ) : workspaces.length === 0 ? (
+            <Empty
+              theme={theme}
+              filter={filter}
+              narrowed={parent !== null || shownProject !== null}
+              totals={totals}
+              onShowAll={() => setFilter("all")}
+            />
+          ) : (
+            workspaces.map((workspace) => (
+              <WorkspaceSection
+                key={workspace.key}
+                workspace={workspace}
+                filter={filter}
+                onShowChildren={setParent}
+                {...cards}
+              />
+            ))
+          )}
+        </ScrollView>
+        <UndoBar undo={undo} onUndo={takeBack} theme={theme} padding={padding} shortcut={ACTIONS.undo} />
+        {cursor ? (
+          <PageKeys
+            cursor={cursor}
+            onView={onView}
+            onMore={
+              view === "board"
+                ? () => setPrefs({ showDone: !prefs.showDone })
+                : view === "list"
+                  ? () => setFilter(filter === "all" ? "waiting" : "all")
+                  : undefined
+            }
+            onUndo={undoable ? takeBack : undefined}
+            onList={() => setListing(true)}
+          />
+        ) : null}
+        {cursor && !layout.compact ? (
+          <KeyBar cursor={cursor} theme={theme} padding={padding} view={view} undoable={undoable} onList={() => setListing(true)} />
+        ) : null}
+        {listing ? <KeyList theme={theme} compact={layout.compact} onClose={() => setListing(false)} /> : null}
+        {opened ? (
+          <OpenedJob
+            opened={opened}
+            theme={theme}
+            compact={layout.compact}
+            navigation={navigation}
+            onTicked={undo.add}
+            onClose={() => setOpened(null)}
+            onStep={(step) => {
+              const next = cursor?.moveFrom(opened, step);
+              if (next) onOpen(next.workspaceId, next.id, false);
+            }}
+          />
+        ) : null}
+      </View>
+    </CursorContext.Provider>
   );
 }
 
@@ -425,20 +460,14 @@ function Empty({
 const WorkspaceSection = memo(function WorkspaceSection({
   workspace,
   filter,
-  theme,
-  navigation,
-  onOpen,
-  onTicked,
   onShowChildren,
-}: {
+  ...cards
+}: CardShared & {
   workspace: WorkspaceRef;
   filter: OverviewFilter;
-  theme: Theme;
-  navigation: Navigation;
-  onOpen: (id: number, answer: boolean) => void;
-  onTicked: (ticked: Ticked) => void;
   onShowChildren: (workspaceId: string) => void;
 }) {
+  const { theme, navigation } = cards;
   const info = useWorkspace(
     workspace,
     (snapshot) => ({
@@ -459,8 +488,6 @@ const WorkspaceSection = memo(function WorkspaceSection({
   const board = useMemo(() => boardOf(info?.raw ?? null), [info?.raw]);
   const jobs = useMemo(() => byState(shownJobs(board, filter, today), today), [board, filter, today]);
   const counts = useMemo(() => countStates(jobs, today), [jobs, today]);
-  const repo = useRepo(workspace.id, useMemo(() => mentionsReference(jobs), [jobs]));
-  const tick = useTick(workspace.id, onTicked);
   if (!info || jobs.length === 0) return null;
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
@@ -507,17 +534,7 @@ const WorkspaceSection = memo(function WorkspaceSection({
         ) : null}
       </View>
       {jobs.map((job) => (
-        <JobCard
-          key={job.id}
-          job={job}
-          theme={theme}
-          repo={repo}
-          navigation={navigation}
-          pending={tick.pending.includes(job.id)}
-          onOpen={onOpen}
-          onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
-          showState
-        />
+        <PageCard key={job.id} workspace={workspace} id={job.id} group={workspace.id} showState {...cards} />
       ))}
     </View>
   );

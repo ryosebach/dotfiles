@@ -2,11 +2,13 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { putOff, type Job } from "../shared/board";
+import { putOff, waitsOnUser, type Job } from "../shared/board";
 import { dayLabel } from "../shared/day";
-import { LinkPills, NoteText, openableLinks, type Navigation } from "./links";
+import type { Acts } from "./cursor";
+import { LinkPills, NoteText, mainLink, openLink, openableLinks, useChat, type Navigation } from "./links";
 import { STATE_STYLES, cardTone, stateTone, type Tone } from "./palette";
 import { useToday } from "./use-board";
+import { useCard, type Spot } from "./use-cursor";
 import { watchHover } from "./web";
 
 type Theme = PluginWorkspacePanelProps["theme"];
@@ -20,7 +22,8 @@ type Theme = PluginWorkspacePanelProps["theme"];
  * states, and `place` the workspace it belongs to, for one that mixes those. A job the user put off
  * says until when. The day's list adds why a job is on it under the title (`lead`), a button before
  * the tick (`corner`), buttons that move the job, in a row with its reply button (`foot`), and what
- * one of those opens (`under`).
+ * one of those opens (`under`). On a page with a cursor, `spot` puts the card under it: the card
+ * lights up while the cursor is on it, and the keys do what its buttons do, and what `acts` adds.
  */
 export const JobCard = memo(function JobCard({
   job,
@@ -37,6 +40,8 @@ export const JobCard = memo(function JobCard({
   corner,
   foot,
   under,
+  spot,
+  acts,
 }: {
   job: Job;
   theme: Theme;
@@ -56,6 +61,8 @@ export const JobCard = memo(function JobCard({
   corner?: ReactNode;
   foot?: ReactNode;
   under?: ReactNode;
+  spot?: Spot;
+  acts?: Acts;
 }) {
   const today = useToday();
   const until = putOff(job, today) ? job.later : undefined;
@@ -83,6 +90,17 @@ export const JobCard = memo(function JobCard({
   const ticked = checks.filter((check) => check.done).length;
   // A reply goes to the agent that last changed the job, so a job with no agent on record takes none.
   const canAnswer = job.state === "needs-you" && job.agent !== undefined;
+  const link = mainLink(links);
+  const chat = useChat(job.agent?.id, spot?.workspaceId, navigation);
+  const current = useCard(box, job.id, spot, {
+    ...acts,
+    open: () => onOpen(job.id, false),
+    answer: waitsOnUser(job.state) && job.agent ? () => onOpen(job.id, true) : undefined,
+    done: pending ? undefined : onTick,
+    undo: pending ? undefined : (onUndo ?? acts?.undo),
+    link: link ? () => openLink(link, navigation) : undefined,
+    chat,
+  });
   const { label, icon } = STATE_STYLES[job.state];
   const answer = canAnswer ? <AnswerButton jobId={job.id} tone={tone} fontSize={small} onPress={() => onOpen(job.id, true)} /> : null;
   return (
@@ -97,9 +115,11 @@ export const JobCard = memo(function JobCard({
         paddingHorizontal: 10,
         borderRadius: 8,
         borderWidth: 1,
-        borderColor: hovered ? card.hoverBorder : card.border,
-        backgroundColor: hovered || pressed ? card.hoverBackground : card.background,
+        borderColor: current ? theme.colors.accent : hovered ? card.hoverBorder : card.border,
+        backgroundColor: current || hovered || pressed ? card.hoverBackground : card.background,
         opacity: pending ? 0.5 : 1,
+        // The ring of the cursor stands for the browser's own, which a card with the focus would have.
+        ...(current ? { boxShadow: `0 0 0 1px ${theme.colors.accent}`, outlineWidth: 0 } : {}),
       })}
     >
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>

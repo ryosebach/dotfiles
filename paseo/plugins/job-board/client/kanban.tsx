@@ -2,12 +2,10 @@ import { useWorkspace, type PluginScreenProps, type WorkspaceRef } from "@getpas
 import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { memo, useMemo } from "react";
 import { Text, View } from "react-native";
-import { tickedByUser, waitsOnUser, type JobState } from "../shared/board";
-import { boardColumns, boardOfWorkspace, mentionsReference, type Column, type Grouping, type JobEntry } from "./board-data";
-import { JobCard } from "./job-card";
-import { useRepo, type Navigation } from "./links";
+import type { JobState } from "../shared/board";
+import { boardColumns, type Column, type Grouping, type JobEntry } from "./board-data";
+import { PageCard, type CardShared } from "./page-card";
 import { STATE_STYLES, stateTone } from "./palette";
-import { useTick, type Ticked } from "./use-board";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -31,11 +29,8 @@ export function KanbanBoard({
   order,
   showDone,
   compact,
-  theme,
-  navigation,
-  onOpen,
-  onTicked,
-}: {
+  ...shared
+}: CardShared & {
   entries: readonly JobEntry[];
   workspaces: ReadonlyMap<string, WorkspaceRef>;
   grouping: Grouping;
@@ -43,11 +38,6 @@ export function KanbanBoard({
   order: readonly string[];
   showDone: boolean;
   compact: boolean;
-  theme: Theme;
-  navigation: Navigation;
-  onOpen: (workspaceId: string, id: number, answer: boolean) => void;
-  /** Told the jobs the user ticked done on the board. */
-  onTicked: (ticked: Ticked) => void;
 }) {
   const columns = useMemo(
     () => boardColumns(entries, showDone ? [...OPEN_STATES, "done"] : OPEN_STATES, grouping, order, DONE_LIMIT),
@@ -59,10 +49,7 @@ export function KanbanBoard({
       column={column}
       workspaces={workspaces}
       grouping={grouping}
-      theme={theme}
-      navigation={navigation}
-      onOpen={onOpen}
-      onTicked={onTicked}
+      {...shared}
       style={compact ? undefined : { flex: 1, minWidth: 260, maxWidth: 440 }}
     />
   ));
@@ -78,21 +65,15 @@ const ColumnView = memo(function ColumnView({
   column,
   workspaces,
   grouping,
-  theme,
-  navigation,
-  onOpen,
-  onTicked,
   style,
-}: {
+  ...shared
+}: CardShared & {
   column: Column;
   workspaces: ReadonlyMap<string, WorkspaceRef>;
   grouping: Grouping;
-  theme: Theme;
-  navigation: Navigation;
-  onOpen: (workspaceId: string, id: number, answer: boolean) => void;
-  onTicked: (ticked: Ticked) => void;
   style?: { flex: number; minWidth: number; maxWidth: number };
 }) {
+  const { theme } = shared;
   const tone = useMemo(() => stateTone(column.state, theme.colors), [column.state, theme]);
   const { label, icon } = STATE_STYLES[column.state];
   const small = theme.fontSize?.sm ?? 12;
@@ -125,15 +106,13 @@ const ColumnView = memo(function ColumnView({
           {lane.entries.map((entry) => {
             const workspace = workspaces.get(entry.workspaceId);
             return workspace ? (
-              <KanbanCard
+              <PageCard
                 key={`${entry.workspaceId}:${entry.id}`}
-                entry={entry}
                 workspace={workspace}
+                id={entry.id}
+                group={column.state}
                 showPlace={grouping !== "workspace"}
-                theme={theme}
-                navigation={navigation}
-                onOpen={onOpen}
-                onTicked={onTicked}
+                {...shared}
               />
             ) : null;
           })}
@@ -171,41 +150,3 @@ function ProjectLaneTitle({ name, theme }: { name: string; theme: Theme }) {
     </View>
   );
 }
-
-/** A job on the board, read from its own workspace's board; it ticks done, goes back and opens there too. */
-const KanbanCard = memo(function KanbanCard({
-  entry,
-  workspace,
-  showPlace,
-  theme,
-  navigation,
-  onOpen,
-  onTicked,
-}: {
-  entry: JobEntry;
-  workspace: WorkspaceRef;
-  showPlace: boolean;
-  theme: Theme;
-  navigation: Navigation;
-  onOpen: (workspaceId: string, id: number, answer: boolean) => void;
-  onTicked: (ticked: Ticked) => void;
-}) {
-  const job = useWorkspace(workspace, (snapshot) => boardOfWorkspace(snapshot).jobs.find((candidate) => candidate.id === entry.id) ?? null);
-  const place = useWorkspace(workspace, (snapshot) => snapshot.title || snapshot.name);
-  const repo = useRepo(entry.workspaceId, job ? mentionsReference([job]) : false);
-  const tick = useTick(entry.workspaceId, onTicked);
-  if (!job) return null;
-  return (
-    <JobCard
-      job={job}
-      theme={theme}
-      repo={repo}
-      navigation={navigation}
-      pending={tick.pending.includes(job.id)}
-      onOpen={(id, answer) => onOpen(entry.workspaceId, id, answer)}
-      onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
-      onUndo={tickedByUser(job) ? () => tick.undo([job.id]) : undefined}
-      place={showPlace ? (place ?? undefined) : undefined}
-    />
-  );
-});

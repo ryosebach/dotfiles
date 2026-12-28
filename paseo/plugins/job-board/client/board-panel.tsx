@@ -1,6 +1,6 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { JOB_STATES, shownState, tickedByUser, waitsOnUser, type Job, type JobState } from "../shared/board";
 import { JobCard } from "./job-card";
@@ -9,7 +9,7 @@ import { useRepo, type Navigation } from "./links";
 import { STATE_STYLES, stateTone, type Tone } from "./palette";
 import { mentionsReference } from "./board-data";
 import { UndoBar } from "./undo-bar";
-import { useBoard, useTick, useToday, type Tick, type Ticked } from "./use-board";
+import { useBoard, useTick, useToday, useUndo, type Tick } from "./use-board";
 
 type Theme = PluginWorkspacePanelProps["theme"];
 
@@ -30,9 +30,8 @@ function sortJobs(state: JobState, jobs: Job[]): Job[] {
 export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
   const board = useBoard(workspaceId);
   const today = useToday();
-  const [ticked, setTicked] = useState<readonly Ticked[] | null>(null);
-  const forgetTicked = useCallback(() => setTicked(null), []);
-  const tick = useTick(workspaceId, (jobs) => setTicked([jobs]));
+  const undo = useUndo();
+  const tick = useTick(workspaceId, (ticked) => undo.add([ticked]));
   const [showDone, setShowDone] = useState(false);
   const [opened, setOpened] = useState<{ id: number; answer: boolean } | null>(null);
   const repo = useRepo(workspaceId, useMemo(() => mentionsReference(board.jobs), [board]));
@@ -44,6 +43,7 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
     [board, today],
   );
   const openJob = opened === null ? undefined : board.jobs.find((job) => job.id === opened.id);
+  const shown = groups.flatMap(({ state, jobs }) => (state !== "done" || showDone ? jobs : []));
   const padding = layout.compact ? 12 : 14;
 
   if (groups.length === 0) {
@@ -73,7 +73,7 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
           />
         ))}
       </ScrollView>
-      {ticked ? <UndoBar ticked={ticked} theme={theme} padding={padding} onClose={forgetTicked} /> : null}
+      <UndoBar undo={undo} theme={theme} padding={padding} />
       {openJob ? (
         <JobDetail
           job={openJob}
@@ -86,6 +86,11 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
           navigation={navigation}
           onTick={waitsOnUser(openJob.state) ? () => tick.run([openJob.id]) : undefined}
           onUndo={tickedByUser(openJob) ? () => tick.undo([openJob.id]) : undefined}
+          onStep={(step) => {
+            const at = shown.findIndex((job) => job.id === openJob.id);
+            const next = at < 0 ? undefined : shown[at + step];
+            if (next) setOpened({ id: next.id, answer: false });
+          }}
         />
       ) : null}
     </View>

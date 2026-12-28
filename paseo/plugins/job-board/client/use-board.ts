@@ -2,7 +2,7 @@ import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { useRpc, useSubscription, useWorkspace, useWorkspaces, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import {
   BOARD_KEY,
   makePlanRpc,
@@ -20,7 +20,7 @@ import {
 import { dayLabel, dayOf } from "../shared/day";
 import { boardOf, boardOfWorkspace, byAttention, entryOf, jobEntryGroups, listed, openJobKeys, totalsOf, type JobEntry } from "./board-data";
 import { errorText, untickText } from "./format";
-import { perWorkspace, todayEntryOf, todayKeys, todayLists, type JobRef, type TodayLists } from "./today-data";
+import { perWorkspace, refKey, todayEntryOf, todayKeys, todayLists, type JobRef, type TodayLists } from "./today-data";
 
 /**
  * The board of a workspace, read from the workspace metadata that the app already keeps in sync,
@@ -131,27 +131,39 @@ export function useTickAll(onTicked: (ticked: Ticked[]) => void): { run: (jobs: 
   return { run: mutation.mutate, pending: mutation.isPending };
 }
 
-/** The jobs among `ticked` that are still done by the user's tick, and a function that puts them back. */
-export function useUndo(ticked: readonly Ticked[]): { jobs: { workspaceId: string; id: number; title: string }[]; undo: () => void; pending: boolean } {
+/** What the user ticked done on a page, which goes back the latest first. */
+export type Undo = {
+  /** Takes in the jobs ticked done at once. */
+  add: (ticked: readonly Ticked[]) => void;
+  /** Forgets every tick, as when the page no longer offers to take them back. */
+  clear: () => void;
+  /** The jobs `undo` puts back: the last ones ticked at once that are still done by the user's tick. */
+  jobs: readonly (JobRef & { title: string })[];
+  undo: () => void;
+  pending: boolean;
+};
+
+export function useUndo(): Undo {
   const untickJobs = useRpc(untickJobsRpc);
   const toast = useToast();
+  const [ticks, setTicks] = useState<readonly (readonly Ticked[])[]>([]);
+  const add = useCallback((ticked: readonly Ticked[]) => setTicks((before) => [...before, ticked]), []);
+  const clear = useCallback(() => setTicks((before) => (before.length === 0 ? before : [])), []);
   const groups = useWorkspaces({
-    where: (workspace) => ticked.some((jobs) => jobs.workspaceId === workspace.id),
+    where: (workspace) => ticks.some((ticked) => ticked.some((jobs) => jobs.workspaceId === workspace.id)),
     groupBy: (workspace) => {
-      const ids = ticked.flatMap((jobs) => (jobs.workspaceId === workspace.id ? jobs.ids : []));
+      const ids = ticks.flat().flatMap((jobs) => (jobs.workspaceId === workspace.id ? jobs.ids : []));
       return boardOfWorkspace(workspace)
         .jobs.filter((job) => ids.includes(job.id) && tickedByUser(job))
-        .map((job) => ({ key: `${job.id}|${workspace.id}`, title: job.title }));
+        .map((job) => ({ key: refKey({ workspaceId: workspace.id, id: job.id }), title: job.title }));
     },
   });
-  const jobs = useMemo(
-    () =>
-      groups.map((group) => {
-        const cut = group.key.indexOf("|");
-        return { id: Number(group.key.slice(0, cut)), workspaceId: group.key.slice(cut + 1), title: group.title ?? "" };
-      }),
-    [groups],
-  );
+  const jobs = useMemo(() => {
+    const titles = new Map(groups.map((group) => [group.key, group.title ?? ""]));
+    const refs = ticks.map((ticked) => ticked.flatMap(({ workspaceId, ids }) => ids.map((id) => ({ workspaceId, id }))));
+    const last = refs.map((each) => each.filter((ref) => titles.has(refKey(ref)))).findLast((each) => each.length > 0);
+    return (last ?? []).map((ref) => ({ ...ref, title: titles.get(refKey(ref)) ?? "" }));
+  }, [groups, ticks]);
   const mutation = useMutation({
     mutationFn: async () => {
       const results = await Promise.all(perWorkspace(jobs).map((each) => untickJobs(each)));
@@ -166,7 +178,7 @@ export function useUndo(ticked: readonly Ticked[]): { jobs: { workspaceId: strin
     },
     onError: (error: unknown) => toast.error(errorText(error)),
   });
-  return { jobs, undo: () => mutation.mutate(), pending: mutation.isPending };
+  return { add, clear, jobs, undo: () => mutation.mutate(), pending: mutation.isPending };
 }
 
 /**
