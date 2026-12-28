@@ -1,0 +1,6 @@
+{
+  "id": "codex-talk",
+  "name": "Codex と話す",
+  "description": "日本語で話しながら、Paseo で読んでいる箇所を Codex に共有できます。",
+  "requirements": { "paseo": ">=0.22.4" }
+}

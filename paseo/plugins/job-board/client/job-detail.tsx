@@ -1,7 +1,7 @@
 import { useActionScope, useAgent, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, ProviderIcon, Shortcut, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import {
   LIMITS,
@@ -17,6 +17,7 @@ import {
 import { dayLabel } from "../shared/day";
 import { ACTIONS, SCOPES, type ActionSpec } from "./actions";
 import { DayPicker, SmallButton } from "./day-picker";
+import { registerVoiceJob } from "./door";
 import { AGENT_STATUS_LABELS, errorText, shortTime } from "./format";
 import { Key, KeyHint, KeysOnFill } from "./keys";
 import { LinkRows, NoteText, mainLink, openLink, openableLinks, useChat, type Navigation } from "./links";
@@ -25,7 +26,7 @@ import { Reason } from "./reason";
 import { cleanDetail } from "./safe-text";
 import { reasonOf, refKey } from "./today-data";
 import { usePlanMove, useToday } from "./use-board";
-import { focusOn, leaveText, scrollTo, widenDialog } from "./web";
+import { focusOn, leaveText, scrollTo, visibleJobText, widenDialog } from "./web";
 
 /** The detail view's width on a wide window, where Paseo would keep it at 520 pixels. */
 const WIDE_DIALOG = 880;
@@ -57,6 +58,7 @@ export type Flow = {
  * these has a key, shown beside its button, and `onStep` goes to the next job by its key.
  */
 export function JobDetail({
+  hostId,
   job,
   onClose,
   focusAnswer,
@@ -70,6 +72,7 @@ export function JobDetail({
   onStep,
   flow,
 }: {
+  hostId: string;
   job: Job;
   onClose: () => void;
   /** Puts the cursor in the reply field, as the card's reply button asks. */
@@ -126,7 +129,7 @@ export function JobDetail({
       }}
     >
       <Modal.Content key={refKey({ workspaceId, id: job.id })}>
-        <DetailKeys top={top} />
+        <DetailKeys top={top} hostId={hostId} workspaceId={workspaceId} id={job.id} title={job.title} />
         <View
           ref={first}
           tabIndex={-1}
@@ -173,11 +176,13 @@ export function JobDetail({
         </View>
         {reason ? <Reason text={reason} theme={theme} /> : null}
         {job.note !== "" ? (
-          <NoteText note={job.note} repo={repo} color={theme.colors.foreground} linkColor={tone.label} fontSize={base} />
+          <View testID="job-voice-text">
+            <NoteText note={job.note} repo={repo} color={theme.colors.foreground} linkColor={tone.label} fontSize={base} />
+          </View>
         ) : null}
         {detail !== "" ? (
           <Section title="説明" icon="FileText" theme={theme}>
-            <Markdown>{detail}</Markdown>
+            <View testID="job-voice-text"><Markdown>{detail}</Markdown></View>
           </Section>
         ) : null}
         {job.checks?.length ? (
@@ -288,9 +293,16 @@ export function JobDetail({
  * put it on the button that closes the view, which a second Enter would then press. From there the
  * arrows and Space scroll the view.
  */
-function DetailKeys({ top }: { top: RefObject<View | null> }) {
+function DetailKeys({ top, hostId, workspaceId, id, title }: { top: RefObject<View | null>; hostId: string; workspaceId: string; id: number; title: string }) {
   useActionScope(SCOPES.job);
-  useActionScope(SCOPES.detail);
+  const active = useActionScope(SCOPES.detail) !== null;
+  useLayoutEffect(() => {
+    if (!active) return;
+    return registerVoiceJob(() => {
+      const text = visibleJobText(top.current, title);
+      return text === null ? null : { kind: "job", hostId, workspaceId, number: id, text };
+    });
+  }, [active, top, hostId, workspaceId, id, title]);
   useEffect(() => focusOn(top.current), [top]);
   return null;
 }

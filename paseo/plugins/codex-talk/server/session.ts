@@ -1,0 +1,166 @@
+import type { PluginHandlerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import type { RpcInput } from "@getpaseo/plugin";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { asNote, sanitize } from "../shared/context";
+import type { call } from "../shared/call";
+import { talk, wrapFor } from "./bridge";
+
+type Identity = { agentId: string; session: string };
+type Ref = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
+type Current = Identity & { deadline: number; connected: boolean };
+const busy = "作業中のチャットは開き直しません。作業が終わってから音声を開始してください。";
+const disconnected = "通話が切れました。もう一度開始してください。";
+
+// A timestamp alone lets chibi-voice defer to the conversation on this daemon.
+// It cannot reveal which chat or device is speaking. Expiry covers a crash.
+function mark(active: boolean) {
+  const dir = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "codex-talk");
+  const file = join(dir, "in-call");
+  try {
+    if (active) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(file, "", { mode: 0o600 });
+    } else {
+      unlinkSync(file);
+    }
+  } catch (e) {
+    if (active) console.warn("自動読み上げの停止を通知できませんでした。");
+  }
+}
+
+export function createSessions(bridge = { talk, wrapFor }, signal = mark) {
+  let current: Current | undefined;
+  let opening: Current | undefined;
+  let closed = false;
+
+  // A transient opt-in: only the chat the user just picked can get a wrap.
+  // No persistent agent metadata, modified approval settings, or launch changes
+  // for other chats, including the chat developing this plugin.
+  function prepare(request: PluginSessionOpenRequest) {
+    if (closed || !opening || request.agentId !== opening.agentId || request.provider !== "codex" ||
+        request.background || request.purpose !== "interactive" || request.wrap) return;
+    try {
+      const wrap = bridge.wrapFor(request.agentId, request.env.PATH);
+      if (wrap) return { ...request, wrap };
+    } catch { /* Leave Paseo's original launch intact. */ }
+  }
+
+  function ensure(owner: Current) {
+    if (current !== owner || closed) throw new Error(disconnected);
+  }
+
+  async function prepareChat(owner: Current, agent: Ref) {
+    const id = agent.id;
+    const info = (await agent.refresh())?.agent;
+    ensure(owner);
+    if (!info || !info.workspaceId) {
+      throw new Error("チャットを確認できません。プロジェクト内の Codex チャットでお試しください。");
+    }
+    if (info.provider !== "codex" || info.background || info.archivedAt) {
+      throw new Error("通常の Codex チャットで開始してください。");
+    }
+    const probe = () => bridge.talk(id, { action: "status" }).catch(() => undefined);
+    const before = await probe();
+    ensure(owner);
+    if (before?.session) throw new Error("このチャットはすでに通話中です。");
+    if (before?.threadId) return;
+    if (!bridge.wrapFor(id, process.env.PATH)) throw new Error("音声の中継を準備できません。チャットはそのまま使えます。");
+    // Check again after the socket probe. reload() interrupts an active turn.
+    const fresh = (await agent.refresh())?.agent;
+    ensure(owner);
+    function canReopen(snapshot: typeof fresh) {
+      return snapshot && snapshot.provider === "codex" && !snapshot.background && !snapshot.archivedAt &&
+        !snapshot.activeTurn && !snapshot.nextTurnPending && !snapshot.pendingPermissions?.length &&
+        !snapshot.backgroundWork?.count;
+    }
+    if (!canReopen(fresh) || (fresh?.status !== "idle" && fresh?.status !== "closed")) throw new Error(busy);
+    opening = owner;
+    try {
+      const result = await agent.reload();
+      if (result?.agent.status === "error") throw new Error("起動失敗");
+    } catch {
+      // Retry once without the hook only if the original session is actually down.
+      if (opening === owner) opening = undefined;
+      const after = (await agent.refresh().catch(() => null))?.agent;
+      if (current === owner && canReopen(after) && (after?.status === "closed" || after?.status === "error")) {
+        await agent.reload().catch(() => {});
+      }
+      throw new Error("音声の中継を起動できません。通常のチャットの状態を確認してください。");
+    } finally {
+      if (opening === owner) opening = undefined;
+    }
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      ensure(owner);
+      if ((await probe())?.threadId) return;
+      await sleep(250);
+    }
+    throw new Error("音声の準備ができません。チャットで一度やり取りしてから再度お試しください。");
+  }
+
+  async function stop(owner: Current) {
+    if (current !== owner) return;
+    current = undefined;
+    opening = undefined;
+    signal(false);
+    await bridge.talk(owner.agentId, { action: "stop", session: owner.session }).catch(() => {});
+  }
+
+  async function handle(input: RpcInput<typeof call>, { paseo }: PluginHandlerContext) {
+    const { agentId, session, action } = input;
+    if (action === "start") {
+      if (closed || current) throw new Error("すでに通話中です。先に通話を終了してください。");
+      const owner: Current = { agentId, session, connected: false, deadline: Date.now() + 50000 };
+      current = owner;
+      try {
+        await prepareChat(owner, paseo.agents.ref(agentId));
+        ensure(owner);
+        signal(true);
+        const { answer } = await bridge.talk(agentId, { action, session, offer: input.offer });
+        if (current !== owner) {
+          await bridge.talk(agentId, { action: "stop", session }).catch(() => {});
+          throw new Error(disconnected);
+        }
+        if (!answer) throw new Error("音声の接続に失敗しました。");
+        owner.connected = true;
+        owner.deadline = Date.now() + 20000;
+        signal(true);
+        return { answer };
+      } catch (error) {
+        await stop(owner);
+        throw error;
+      }
+    }
+    const owner = current;
+    if (!owner || owner.session !== session || agentId !== owner.agentId) {
+      if (action === "stop") return {};
+      throw new Error(disconnected);
+    }
+    if (action === "stop") {
+      await stop(owner);
+    } else if (!owner.connected) {
+      throw new Error("音声を準備中です。");
+    } else if (action === "check") {
+      const status = await bridge.talk(agentId, { action: "status", session });
+      ensure(owner);
+      if (status.session !== session) {
+        await stop(owner);
+        throw new Error(disconnected);
+      }
+      owner.deadline = Date.now() + 15000;
+      signal(true);
+    } else {
+      const value = input.value ? sanitize(input.value) : null;
+      await bridge.talk(agentId, { action: "append", session, text: asNote(value) });
+    }
+    return {};
+  }
+  return {
+    prepare, handle,
+    expire(now: number) { if (current && now > current.deadline) return stop(current); },
+    close() { closed = true; if (current) return stop(current); },
+  };
+}

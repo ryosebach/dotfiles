@@ -13,6 +13,7 @@ export type Opened = { workspaceId: string; id: number; answer: boolean };
 
 /** The detail view of a job opened on a page of every workspace's jobs, read from its own board. */
 export function OpenedJob({
+  hostId,
   opened,
   theme,
   compact,
@@ -22,6 +23,7 @@ export function OpenedJob({
   onStep,
   flow,
 }: {
+  hostId: string;
   opened: Opened;
   theme: PluginScreenProps["theme"];
   compact: boolean;
@@ -42,6 +44,7 @@ export function OpenedJob({
   if (!job) return null;
   return (
     <JobDetail
+      hostId={hostId}
       job={job}
       onClose={onClose}
       focusAnswer={opened.answer}

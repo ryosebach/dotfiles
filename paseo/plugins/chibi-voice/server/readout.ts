@@ -1,6 +1,6 @@
 import type { AutoplayStatus, VoiceSettings } from "../shared/speech";
 import { type Decision, decide } from "./conditions";
-import { play } from "./player";
+import { inCodexCall, play } from "./player";
 import { holdSpeechRow, type Paseo, postSpeechRow } from "./rows";
 import { synthesize, warmUp } from "./voice";
 
@@ -11,6 +11,7 @@ import { synthesize, warmUp } from "./voice";
 
 const WAIT_STEP_MS = 2_000;
 const WAIT_LIMIT_MS = 60_000;
+const CALL_REASON = "Codex と音声で会話中です";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -18,6 +19,7 @@ function message(error: unknown): string {
 
 async function decided(values: VoiceSettings): Promise<Decision> {
   if (values.autoplay === "off") return { play: false, reason: "自動再生は切ってあります" };
+  if (inCodexCall()) return { play: false, reason: CALL_REASON };
   try {
     return await decide(values.autoplay, values.homeRouters, values.meetingApps, values.dictationApps);
   } catch (error) {
@@ -58,8 +60,12 @@ async function playOnMac(
       }
       await postSpeechRow(paseo, agentId, text, playedNote(decision.output), id);
     }
-    const { wav } = await synthesize(text, values);
-    await play(wav);
+    // A call can start while the row is being posted, synthesized, queued or played.
+    const outcome = inCodexCall() ? "skipped" : await play((await synthesize(text, values)).wav);
+    if (outcome === "skipped") await postSpeechRow(paseo, agentId, text, skippedNote(CALL_REASON), id);
+    if (outcome === "interrupted") {
+      await postSpeechRow(paseo, agentId, text, { state: "skipped", note: "Codex との通話が始まったので自動再生を止めました" }, id);
+    }
   } catch (error) {
     console.error(`[chibi-voice] auto-play failed: ${error instanceof Error ? error.stack : String(error)}`);
     await postSpeechRow(paseo, agentId, text, skippedNote(`再生に失敗しました（${message(error)}）`), id).catch(() => {});

@@ -19,6 +19,12 @@ type PageElement = {
   parentElement: PageElement | null;
   clientHeight: number;
   clientWidth: number;
+  scrollWidth: number;
+  scrollHeight: number;
+  innerText: string;
+  contains(node: unknown): boolean;
+  firstElementChild: PageElement | null;
+  querySelectorAll(selector: string): Iterable<PageElement>;
   style: { maxWidth: string };
   addEventListener(type: string, listener: Listener): void;
   removeEventListener(type: string, listener: Listener): void;
@@ -32,7 +38,12 @@ type PageElement = {
   scrollBy(options: { top?: number; left?: number; behavior?: "auto" | "smooth" }): void;
 };
 
-declare const document: { activeElement: PageElement | null; body: PageElement } | undefined;
+declare const document: {
+  activeElement: PageElement | null;
+  body: PageElement;
+  hasFocus(): boolean;
+  elementFromPoint(x: number, y: number): PageElement | null;
+} | undefined;
 declare const window:
   | {
       /** The event being handled now, if any. */
@@ -84,6 +95,33 @@ export function widenDialog(node: unknown, maxWidth: number): () => void {
   return () => {
     dialog.style.maxWidth = previous;
   };
+}
+
+/** Read only the detail's heading and its marked, fully visible note and description. The
+ * dialog also contains a reply field, links and history, so never read the dialog as a whole. */
+export function visibleJobText(node: unknown, title: string): string | null {
+  const dialog = elementOf(node)?.closest('[role="dialog"][aria-modal="true"]');
+  if (!dialog || typeof document === "undefined" || !document.hasFocus()) return null;
+  const page = document;
+  const box = dialog.getBoundingClientRect();
+  if (!dialog.contains(page.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2))) return null;
+  const visible = (part: PageElement) => {
+    const { left, right, top, bottom } = part.getBoundingClientRect();
+    return right - left > 2 && bottom - top > 2 && part.scrollWidth <= part.clientWidth && part.scrollHeight <= part.clientHeight
+      && part.contains(page.elementFromPoint(left + 1, top + 1)) && part.contains(page.elementFromPoint(right - 1, bottom - 1));
+  };
+  // The header is a sibling of the scrolling content. Omit a title cut short by an ellipsis.
+  const header = dialog.firstElementChild;
+  const lines: string[] = [];
+  if (header && !header.contains(node)) {
+    for (const part of header.querySelectorAll("div,span")) {
+      if (!part.firstElementChild && visible(part) && part.innerText.replace(/^#\d+ /, "") === title) lines.push(title);
+    }
+  }
+  for (const part of dialog.querySelectorAll('[data-testid="job-voice-text"]')) {
+    if (visible(part)) lines.push(part.innerText);
+  }
+  return lines.join("\n");
 }
 
 /** The element with the focus, or null when it is on none. */
