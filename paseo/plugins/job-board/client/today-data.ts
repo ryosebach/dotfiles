@@ -143,12 +143,19 @@ export function orderUp(lane: readonly TodayEntry[], index: number): number | nu
   return index === 1 ? above - 1 : (lane[index - 2].order + above) / 2;
 }
 
+/** The order that moves the job at `index` of a lane one down, or null when it is the last. */
+export function orderDown(lane: readonly TodayEntry[], index: number): number | null {
+  if (index < 0 || index >= lane.length - 1) return null;
+  const below = lane[index + 1].order;
+  return index === lane.length - 2 ? below + 1 : (below + lane[index + 2].order) / 2;
+}
+
 /** A job by its workspace, as a day's list goes over several. */
 export type JobRef = { workspaceId: string; id: number };
 export const refKey = ({ workspaceId, id }: JobRef) => `${workspaceId}:${id}`;
 
-/** Jobs gone through one after another: the one the user is at, and how many were left as they are. */
-export type Queue = { jobs: readonly JobRef[]; at: number; skipped: number };
+/** Jobs gone through one after another: the one the user is at, and those left as they are, by `refKey`. */
+export type Queue = { jobs: readonly JobRef[]; at: number; skipped: ReadonlySet<string> };
 
 /**
  * The jobs the user goes through next: the day's goals and quick ones, or, when there are none, the
@@ -159,10 +166,20 @@ export function workOf(lists: TodayLists): readonly TodayEntry[] {
   return planned.length > 0 ? planned : lists.open;
 }
 
+/** The jobs of the day that still wait on the user, by `refKey`. */
+const waitingOf = (lists: TodayLists) => new Set([...lists.goal, ...lists.quick, ...lists.close, ...lists.later, ...lists.open].map(refKey));
+
 /** The queue at its next job, passing over those that no longer wait on the user, or null at its end. */
 export function nextInQueue(queue: Queue, lists: TodayLists): Queue | null {
-  const waiting = new Set([...lists.goal, ...lists.quick, ...lists.close, ...lists.later, ...lists.open].map(refKey));
+  const waiting = waitingOf(lists);
   const at = queue.jobs.findIndex((job, index) => index > queue.at && waiting.has(refKey(job)));
+  return at < 0 ? null : { ...queue, at };
+}
+
+/** The queue back at the job before that still waits on the user, or null when there is none. */
+export function previousInQueue(queue: Queue, lists: TodayLists): Queue | null {
+  const waiting = waitingOf(lists);
+  const at = queue.jobs.findLastIndex((job, index) => index < queue.at && waiting.has(refKey(job)));
   return at < 0 ? null : { ...queue, at };
 }
 

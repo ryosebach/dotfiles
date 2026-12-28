@@ -1,16 +1,8 @@
-import { useAgent, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Icon, Markdown, Modal, ProviderIcon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useActionScope, useAgent, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Icon, Markdown, Modal, ProviderIcon, Shortcut, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Platform,
-  Pressable,
-  Text,
-  View,
-  type NativeSyntheticEvent,
-  type TextInput as NativeTextInput,
-  type TextInputKeyPressEventData,
-} from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import {
   LIMITS,
   answerJobRpc,
@@ -23,15 +15,17 @@ import {
   type Job,
 } from "../shared/board";
 import { dayLabel } from "../shared/day";
+import { ACTIONS, SCOPES, type ActionSpec } from "./actions";
 import { DayPicker, SmallButton } from "./day-picker";
 import { AGENT_STATUS_LABELS, errorText, shortTime } from "./format";
-import { LinkRows, NoteText, openableLinks, type Navigation } from "./links";
+import { Key, KeyHint, KeysOnFill } from "./keys";
+import { LinkRows, NoteText, mainLink, openLink, openableLinks, useChat, type Navigation } from "./links";
 import { STATE_STYLES, stateTone, type Tone } from "./palette";
 import { Reason } from "./reason";
 import { cleanDetail } from "./safe-text";
-import { reasonOf } from "./today-data";
+import { reasonOf, refKey } from "./today-data";
 import { usePlanMove, useToday } from "./use-board";
-import { widenDialog } from "./web";
+import { focusOn, leaveText, scrollTo, widenDialog } from "./web";
 
 /** The detail view's width on a wide window, where Paseo would keep it at 520 pixels. */
 const WIDE_DIALOG = 880;
@@ -48,6 +42,10 @@ export type Flow = {
   onHandled: () => void;
   /** Goes on and leaves the job as it is. */
   onSkip: () => void;
+  /** Goes back to the job before, given when one still waits. */
+  onBack?: () => void;
+  /** Takes the last tick back and returns to its job, given while there is one to take back. */
+  onUndo?: () => void;
 };
 
 /**
@@ -55,7 +53,8 @@ export type Flow = {
  * the note, the detail as Markdown, the checklist the user ticks, the links, a field to reply to the
  * agent while the job waits on the user, the agent in charge with a button to open its chat, the
  * latest state changes, and buttons that put the job off and mark it done, or take that back. With
- * `flow`, the view goes on to the next job once this one is dealt with, instead of closing.
+ * `flow`, the view goes on to the next job once this one is dealt with, instead of closing. Each of
+ * these has a key, shown beside its button, and `onStep` goes to the next job by its key.
  */
 export function JobDetail({
   job,
@@ -68,6 +67,7 @@ export function JobDetail({
   navigation,
   onTick,
   onUndo,
+  onStep,
   flow,
 }: {
   job: Job;
@@ -84,6 +84,8 @@ export function JobDetail({
   onTick?: () => void;
   /** Puts the job back as it was before the user ticked it done; given only for such a job. */
   onUndo?: () => void;
+  /** Goes to the next job of the page, or to the one before it. */
+  onStep?: (step: 1 | -1) => void;
   flow?: Flow;
 }) {
   const onHandled = flow?.onHandled ?? onClose;
@@ -95,27 +97,41 @@ export function JobDetail({
   const muted = theme.colors.foregroundMuted;
   const detail = useMemo(() => (job.detail ? cleanDetail(job.detail, repo) : ""), [job.detail, repo]);
   const links = useMemo(() => openableLinks(job.links, navigation), [job.links, navigation]);
+  const link = mainLink(links);
+  const chat = useChat(job.agent?.id, workspaceId, navigation);
   // Any view inside the dialog finds it; the first row is at hand. Paseo may draw the content a
   // moment after the view opens, so the dialog is widened when the row is drawn, not on mount.
   const restoreWidth = useRef<() => void>(() => {});
+  const top = useRef<View>(null);
   const first = useCallback(
     (node: View | null) => {
+      top.current = node;
       restoreWidth.current();
       restoreWidth.current = node && !compact ? widenDialog(node, WIDE_DIALOG) : () => {};
     },
     [compact],
   );
+  const next = flow ? flow.onSkip : onStep && (() => onStep(1));
+  const previous = flow ? flow.onBack : onStep && (() => onStep(-1));
   return (
     <Modal
       title={`#${job.id} ${job.title}`}
       icon={<Icon name={icon} size={18} color={tone.label} />}
       open
-      onOpenChange={(next) => {
-        if (!next) onClose();
+      onOpenChange={(open) => {
+        if (open) return;
+        // Paseo closes the dialog on Escape, also from a field. There, Escape only leaves the field.
+        if (leaveText()) focusOn(top.current);
+        else onClose();
       }}
     >
-      <Modal.Content key={`${workspaceId}:${job.id}`}>
-        <View ref={first} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+      <Modal.Content key={refKey({ workspaceId, id: job.id })}>
+        <DetailKeys top={top} />
+        <View
+          ref={first}
+          tabIndex={-1}
+          style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, outlineWidth: 0 }}
+        >
           {flow ? (
             <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
               {`${flow.position} / ${flow.total}`}
@@ -139,6 +155,21 @@ export function JobDetail({
           </View>
           <Text style={{ color: muted, fontSize: small }}>{shortTime(job.updatedAt)} に更新</Text>
           {job.state === "done" && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
+          {next ? (
+            <>
+              <View style={{ flexGrow: 1 }} />
+              {flow?.onUndo ? (
+                <KeyHint theme={theme} actions={[ACTIONS.undo]}>
+                  直前の完了を戻す
+                </KeyHint>
+              ) : null}
+              <KeyHint theme={theme} actions={[ACTIONS.detailPrevious, ACTIONS.detailNext]}>
+                前後のジョブ
+              </KeyHint>
+              <Key action={ACTIONS.detailNext} run={next} />
+              <Key action={ACTIONS.detailPrevious} run={() => previous?.()} />
+            </>
+          ) : null}
         </View>
         {reason ? <Reason text={reason} theme={theme} /> : null}
         {job.note !== "" ? (
@@ -153,7 +184,8 @@ export function JobDetail({
           <Checklist job={job} checks={job.checks} workspaceId={workspaceId} theme={theme} />
         ) : null}
         {links.length > 0 ? (
-          <Section title="リンク" icon="Link" theme={theme}>
+          <Section title="リンク" icon="Link" theme={theme} trailing={<Shortcut action={ACTIONS.link.id} />}>
+            {link ? <Key action={ACTIONS.link} run={() => openLink(link, navigation, onClose)} /> : null}
             <LinkRows links={links} navigation={navigation} theme={theme} onLeave={onClose} />
           </Section>
         ) : null}
@@ -169,6 +201,15 @@ export function JobDetail({
           />
         ) : null}
         <Section title="担当" icon="Bot" theme={theme}>
+          {chat ? (
+            <Key
+              action={ACTIONS.chat}
+              run={() => {
+                onClose();
+                chat();
+              }}
+            />
+          ) : null}
           {job.agent ? (
             <AgentLine
               record={job.agent}
@@ -200,6 +241,7 @@ export function JobDetail({
               icon="ArrowRight"
               label={flow.last ? "このままにして終わる" : "このままにして次へ"}
               accessibilityLabel={flow.last ? "このままにして終わる" : "このままにして次のジョブへ"}
+              shortcut={ACTIONS.detailNext}
               tone={{ label: theme.colors.foreground, border: theme.colors.border, background: "transparent" }}
               fontSize={base}
               onPress={flow.onSkip}
@@ -210,6 +252,7 @@ export function JobDetail({
               icon="CircleCheck"
               label="完了にする"
               accessibilityLabel={`ジョブ ${job.id} を完了にする`}
+              action={ACTIONS.done}
               tone={tone}
               fontSize={base}
               onPress={() => {
@@ -223,6 +266,7 @@ export function JobDetail({
               icon="Undo2"
               label="完了を取り消す"
               accessibilityLabel={`ジョブ ${job.id} の完了を取り消す`}
+              action={ACTIONS.undo}
               tone={tone}
               fontSize={base}
               onPress={() => {
@@ -230,6 +274,8 @@ export function JobDetail({
                 onClose();
               }}
             />
+          ) : flow?.onUndo ? (
+            <Key action={ACTIONS.undo} run={flow.onUndo} />
           ) : null}
         </View>
       </Modal.Content>
@@ -237,41 +283,76 @@ export function JobDetail({
   );
 }
 
-/** Puts a job off until a day, or, for one already put off, says until when and takes it back. */
+/**
+ * Turns the keys of the detail view on, and starts it with the focus on its first row: Paseo would
+ * put it on the button that closes the view, which a second Enter would then press. From there the
+ * arrows and Space scroll the view.
+ */
+function DetailKeys({ top }: { top: RefObject<View | null> }) {
+  useActionScope(SCOPES.job);
+  useActionScope(SCOPES.detail);
+  useEffect(() => focusOn(top.current), [top]);
+  return null;
+}
+
+/**
+ * Puts a job off until a day, or, for one already put off, says until when and takes it back. The
+ * days have keys only once their own key is pressed, so that no single digit puts a job off.
+ */
 function PutOff({ job, workspaceId, theme, onHandled }: { job: Job; workspaceId: string; theme: Theme; onHandled: () => void }) {
   const today = useToday();
   const { move, pending } = usePlanMove(workspaceId, job.id);
+  const [keys, setKeys] = useState(false);
+  const box = useRef<View>(null);
   const base = theme.fontSize?.base ?? 14;
   if (putOff(job, today) && job.later) {
     return (
       <Section title="あとで" icon="CalendarDays" theme={theme}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: base }}>{`${dayLabel(job.later, today)}まで、待ちから外しています。`}</Text>
-          <SmallButton theme={theme} label="いま待ちに戻す" disabled={pending} onPress={() => move({ to: "now" })} />
+          <SmallButton theme={theme} label="いま待ちに戻す" disabled={pending} shortcut={ACTIONS.undo} onPress={() => move({ to: "now" })} />
+          {pending ? null : <Key action={ACTIONS.undo} run={() => move({ to: "now" })} />}
         </View>
       </Section>
     );
   }
   return (
-    <Section title="あとでにする（その日か、エージェントが動かすまで待ちから外れます）" icon="CalendarDays" theme={theme}>
-      <DayPicker
-        theme={theme}
-        today={today}
-        disabled={pending}
-        onPick={(until) => {
-          move({ to: "later", until });
-          onHandled();
+    <Section
+      title="あとでにする（その日か、エージェントが動かすまで待ちから外れます）"
+      icon="CalendarDays"
+      theme={theme}
+      trailing={keys ? null : <Shortcut action={ACTIONS.later.id} />}
+    >
+      <Key
+        action={ACTIONS.later}
+        run={() => {
+          setKeys((on) => !on);
+          scrollTo(box.current);
         }}
       />
+      <View ref={box}>
+        <DayPicker
+          theme={theme}
+          today={today}
+          disabled={pending}
+          keys={keys}
+          onPick={(until) => {
+            move({ to: "later", until });
+            onHandled();
+          }}
+        />
+      </View>
     </Section>
   );
 }
 
-/** A button at the foot of the detail view. */
+/** A button at the foot of the detail view, which the keys of `action` press as well. */
 function FootButton({
   icon,
   label,
   accessibilityLabel,
+  action,
+  shortcut = action,
   tone,
   fontSize,
   onPress,
@@ -279,6 +360,9 @@ function FootButton({
   icon: string;
   label: string;
   accessibilityLabel: string;
+  action?: ActionSpec;
+  /** The action whose keys to show, where something else answers them. */
+  shortcut?: ActionSpec;
   tone: Tone;
   fontSize: number;
   onPress: () => void;
@@ -302,6 +386,8 @@ function FootButton({
     >
       <Icon name={icon} size={16} color={tone.label} />
       <Text style={{ color: tone.label, fontSize, fontWeight: "600" }}>{label}</Text>
+      {shortcut ? <Shortcut action={shortcut.id} /> : null}
+      {action ? <Key action={action} run={onPress} /> : null}
     </Pressable>
   );
 }
@@ -360,6 +446,13 @@ function Checklist({ job, checks, workspaceId, theme }: { job: Job; checks: read
     });
   }, [checks]);
   const shown = checks.map((item, index) => wanted.get(checkKey(index, item.text)) ?? item.done);
+  const toggle = (index: number) => {
+    const { text } = checks[index];
+    const done = !shown[index];
+    setWanted((current) => new Map(current).set(checkKey(index, text), done));
+    mutation.mutate({ index, text, done });
+  };
+  const open = shown.indexOf(false);
   const base = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
   return (
@@ -368,11 +461,15 @@ function Checklist({ job, checks, workspaceId, theme }: { job: Job; checks: read
       icon="ListChecks"
       theme={theme}
       trailing={
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontVariant: ["tabular-nums"] }}>
-          {shown.filter(Boolean).length}/{checks.length}
-        </Text>
+        <>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: small, fontVariant: ["tabular-nums"] }}>
+            {shown.filter(Boolean).length}/{checks.length}
+          </Text>
+          {open >= 0 ? <Shortcut action={ACTIONS.check.id} /> : null}
+        </>
       }
     >
+      {open >= 0 ? <Key action={ACTIONS.check} run={() => toggle(open)} /> : null}
       {checks.map((item, index) => {
         const done = shown[index];
         return (
@@ -381,10 +478,7 @@ function Checklist({ job, checks, workspaceId, theme }: { job: Job; checks: read
             accessibilityRole="checkbox"
             accessibilityState={{ checked: done }}
             accessibilityLabel={item.text}
-            onPress={() => {
-              setWanted((current) => new Map(current).set(checkKey(index, item.text), !done));
-              mutation.mutate({ index, text: item.text, done: !done });
-            }}
+            onPress={() => toggle(index)}
             style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 2 }}
           >
             <Icon name={done ? "SquareCheck" : "Square"} size={18} color={done ? theme.colors.statusSuccess : theme.colors.foregroundMuted} />
@@ -450,6 +544,7 @@ function AgentLine({ record, theme, onOpen }: { record: AgentRecord; theme: Them
         >
           <Icon name="MessageSquare" size={14} color={theme.colors.foreground} />
           <Text style={{ color: theme.colors.foreground, fontSize: small, fontWeight: "600" }}>開く</Text>
+          <Shortcut action={ACTIONS.chat.id} />
         </Pressable>
       ) : null}
     </View>
@@ -477,24 +572,15 @@ function HistoryLine({ entry, owner, theme }: { entry: HistoryEntry; owner: Agen
   );
 }
 
-/** Cmd+Enter (Ctrl+Enter off a Mac) in a text field, not while a Japanese input conversion is open. */
-function isCmdEnter(event: NativeSyntheticEvent<TextInputKeyPressEventData>): boolean {
-  const key = event.nativeEvent as TextInputKeyPressEventData & {
-    metaKey?: boolean;
-    ctrlKey?: boolean;
-    altKey?: boolean;
-    shiftKey?: boolean;
-    isComposing?: boolean;
-    keyCode?: number;
-  };
-  return key.key === "Enter" && key.metaKey !== key.ctrlKey && !key.altKey && !key.shiftKey && !key.isComposing && key.keyCode !== 229;
-}
+/** Replies begun and not sent, by `refKey` of their job, for as long as the app runs. */
+const drafts = new Map<string, string>();
 
 /**
  * A field to reply to the agent in charge while the job waits on the user: the answer to its
  * question, or what to change in a result to check. The daemon sends the reply to the agent, after
  * its running turn if there is one, and moves the job back to running. Sent, the view closes; on a
- * failure, the text stays for another try.
+ * failure, the text stays for another try. A reply the user leaves unsent is there again the next
+ * time, as when they look at another job first.
  */
 function AnswerBox({
   job,
@@ -516,7 +602,8 @@ function AnswerBox({
   const answer = useRpc(answerJobRpc);
   const toast = useToast();
   const title = useAgentTitle(agent.id, agent.title);
-  const [text, setText] = useState("");
+  const key = refKey({ workspaceId, id: job.id });
+  const [text, setText] = useState(() => drafts.get(key) ?? "");
   const [focused, setFocused] = useState(false);
   const field = useRef<NativeTextInput>(null);
   // Focused once the view has opened: a field focused while the view opens can lose the focus to it.
@@ -528,6 +615,7 @@ function AnswerBox({
   const mutation = useMutation({
     mutationFn: (value: string) => answer({ workspaceId, id: job.id, text: value }),
     onSuccess: () => {
+      drafts.delete(key);
       toast.show(`ジョブ ${job.id} の返事を送りました`, { variant: "success" });
       onSent();
     },
@@ -543,11 +631,16 @@ function AnswerBox({
   const small = theme.fontSize?.sm ?? 12;
   const muted = theme.colors.foregroundMuted;
   return (
-    <Section title={asking ? "答える" : "返事を送る"} icon="MessageSquareReply" theme={theme}>
+    <Section title={asking ? "答える" : "返事を送る"} icon="MessageSquareReply" theme={theme} trailing={<Shortcut action={ACTIONS.answer.id} />}>
+      <Key action={ACTIONS.answer} run={() => field.current?.focus()} />
+      <Key action={ACTIONS.send} run={send} />
       <TextInput
         ref={field}
         value={text}
-        onChangeText={setText}
+        onChangeText={(next) => {
+          setText(next);
+          drafts.set(key, next);
+        }}
         placeholder={asking ? "答えを書く" : "直してほしいことなどを書く"}
         placeholderTextColor={muted}
         accessibilityLabel={`ジョブ ${job.id} への返事`}
@@ -556,11 +649,6 @@ function AnswerBox({
         maxLength={LIMITS.answer}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        onKeyPress={(event) => {
-          if (!isCmdEnter(event)) return;
-          event.preventDefault();
-          send();
-        }}
         style={{
           minHeight: 72,
           maxHeight: 220,
@@ -579,7 +667,7 @@ function AnswerBox({
       />
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={{ flex: 1, color: muted, fontSize: small, lineHeight: small + 6 }}>
-          {`${title}に送ります。送ると、このジョブは作業中になります。${Platform.OS === "web" ? "⌘Enter でも送れます。" : ""}`}
+          {`${title}に送ります。送ると、このジョブは作業中になります。`}
         </Text>
         <Pressable
           accessibilityRole="button"
@@ -602,6 +690,7 @@ function AnswerBox({
           <Text style={{ color: theme.colors.accentForeground, fontSize: base, fontWeight: "600" }}>
             {mutation.isPending ? "送信中" : "送信"}
           </Text>
+          <KeysOnFill action={ACTIONS.send} theme={theme} />
         </Pressable>
       </View>
     </Section>

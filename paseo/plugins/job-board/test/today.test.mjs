@@ -5,9 +5,11 @@ import { BOARD_KEY } from "../shared/board.ts";
 import {
   minutesText,
   nextInQueue,
+  orderDown,
   orderLast,
   orderUp,
   perWorkspace,
+  previousInQueue,
   progressOf,
   reasonOf,
   sectionOf,
@@ -133,18 +135,24 @@ test("the user goes through the goals and quick ones, or the unplaced ones when 
 test("a queue passes over jobs that no longer wait on the user, and ends after the last", () => {
   const jobs = [1, 2, 3, 4].map((id) => ({ workspaceId: "w1", id }));
   const lists = listsOf(workspace("w1", [job(1, "to-check"), job(2, "running"), job(3, "needs-you", { later: "2027-01-04" }), job(4, "needs-you", { plan: plan("goal") })]));
-  const next = nextInQueue({ jobs, at: 0, skipped: 1 }, lists);
-  assert.deepEqual(next, { jobs, at: 3, skipped: 1 });
+  const skipped = new Set(["w1:1"]);
+  const next = nextInQueue({ jobs, at: 0, skipped }, lists);
+  assert.deepEqual(next, { jobs, at: 3, skipped });
   assert.equal(nextInQueue(next, lists), null);
+  assert.deepEqual(previousInQueue(next, lists), { jobs, at: 0, skipped }, "back over the same ones");
+  assert.equal(previousInQueue({ jobs, at: 0, skipped }, lists), null);
 });
 
-test("a job moves to the end of a lane, or one up in it", () => {
+test("a job moves to the end of a lane, or one up or down in it", () => {
   const lane = [1, 2, 2.5].map((order, index) => ({ id: index + 1, order }));
   assert.equal(orderLast([]), 1);
   assert.equal(orderLast(lane), 3.5);
   assert.equal(orderUp(lane, 0), null);
   assert.equal(orderUp(lane, 1), 0);
   assert.equal(orderUp(lane, 2), 1.5);
+  assert.equal(orderDown(lane, 0), 2.25);
+  assert.equal(orderDown(lane, 1), 3.5);
+  assert.equal(orderDown(lane, 2), null);
 });
 
 test("jobs are gathered per workspace, for one call each", () => {

@@ -1,4 +1,4 @@
-import { openExternalUrl, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { openExternalUrl, useAgent, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useMemo, type ReactNode } from "react";
@@ -59,6 +59,9 @@ export function openableLinks(links: readonly Link[] | undefined, navigation: Na
   });
 }
 
+/** The link the key opens: the first pull request, or the first link of a job without one. */
+export const mainLink = (links: readonly OpenableLink[]): OpenableLink | undefined => links.find((link) => link.pull) ?? links[0];
+
 /**
  * Opens a link: a pull request in the PR Review plugin, another page in the browser, an agent or a
  * workspace in Paseo. `onLeave` runs before Paseo shows something else, as a view over the page may
@@ -74,6 +77,16 @@ export function openLink(link: OpenableLink, navigation: Navigation, onLeave?: (
   onLeave?.();
   if (target.kind === "agent") navigation?.openAgent({ agentId: target.id });
   else navigation?.openWorkspace({ workspaceId: target.id });
+}
+
+/**
+ * Opens the chat of a job's agent, or the job's workspace where the app does not know the agent.
+ * Undefined where the app passes no navigation, or the workspace is not told.
+ */
+export function useChat(agentId: string | undefined, workspaceId: string | undefined, navigation: Navigation): (() => void) | undefined {
+  const known = Boolean(useAgent(workspaceId && agentId ? agentId : "", (agent) => agent.status));
+  if (!navigation || !workspaceId) return undefined;
+  return () => (known && agentId ? navigation.openAgent({ agentId }) : navigation.openWorkspace({ workspaceId }));
 }
 
 const linkIcon = (link: OpenableLink) =>

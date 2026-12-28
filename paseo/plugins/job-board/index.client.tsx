@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { ACTIONS, type ActionSpec } from "./client/actions";
 import { AttentionBadge } from "./client/attention-badge";
 import { BoardPanel } from "./client/board-panel";
 import { openDoor } from "./client/door";
@@ -55,6 +56,19 @@ export default function contribute(client: PluginClientContext) {
     // The door the other plugins of this setup, such as extra-shortcuts, open the page through.
     openDoor(globalThis, OVERVIEW_SCREEN, (input) => client.openScreen(input)),
   ];
+  // The keys of that page and of a job's detail view, which answer them while they are in front.
+  for (const action of Object.values<ActionSpec>(ACTIONS)) {
+    cleanups.push(client.addAction({ id: action.id, title: action.title, context: "global" }));
+    const when = { scope: action.scope };
+    for (const keys of [{ combo: action.combo }, ...(action.extra ?? [])]) {
+      // Keys the app refuses must not take the rest of the plugin with them.
+      try {
+        cleanups.push(client.addKeybinding({ action: action.id, ...keys, when }));
+      } catch (error) {
+        console.error(`[job-board] The keys "${keys.combo}" for ${action.id} were refused`, error);
+      }
+    }
+  }
   // Apps older than the row badge API do not have the method.
   if (client.addWorkspaceRowBadgeItem) {
     cleanups.push(

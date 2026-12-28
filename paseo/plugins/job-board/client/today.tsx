@@ -1,23 +1,27 @@
-import { useWorkspace, type PluginScreenProps, type WorkspaceRef } from "@getpaseo/plugin/client";
+import type { WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { LIMITS, tickedByUser, waitsOnUser, type Job } from "../shared/board";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
+import { LIMITS, type Job } from "../shared/board";
 import { dayLabel } from "../shared/day";
-import { boardOfWorkspace, mentionsReference } from "./board-data";
-import { DayPicker, SmallButton } from "./day-picker";
+import { ACTIONS } from "./actions";
+import type { Acts } from "./cursor";
+import { SmallButton } from "./day-picker";
 import { shortTime } from "./format";
 import { JobCard } from "./job-card";
-import { useRepo, type Navigation } from "./links";
+import { Key, KeysOnFill } from "./keys";
 import { OpenedJob } from "./opened-job";
+import { usePageCard, type CardShared } from "./page-card";
 import { TODAY_STYLES, todayTone } from "./palette";
 import { Reason } from "./reason";
 import {
   minutesText,
   nextInQueue,
+  orderDown,
   orderLast,
   orderUp,
   perWorkspace,
+  previousInQueue,
   progressOf,
   reasonOf,
   refKey,
@@ -28,20 +32,18 @@ import {
   type TodayLists,
   type TodaySection,
 } from "./today-data";
-import { usePlanMaker, usePlanMove, usePutOffAll, useTick, useTickAll, useTodayLists, type Ticked } from "./use-board";
+import { usePlanMaker, usePutOffAll, useTickAll, useTodayLists, type Undo } from "./use-board";
+import { CursorContext } from "./use-cursor";
 
-type Theme = PluginScreenProps["theme"];
+type Theme = CardShared["theme"];
 
-type Shared = {
-  today: string;
+type Shared = CardShared & {
   lists: TodayLists;
   workspaces: ReadonlyMap<string, WorkspaceRef>;
-  theme: Theme;
-  navigation: Navigation;
-  onOpen: (workspaceId: string, id: number, answer: boolean) => void;
-  /** Told the jobs the user ticked done, so that the page can offer to put them back. */
-  onTicked: (ticked: readonly Ticked[]) => void;
 };
+
+/** The sections folded until the user opens them. */
+const FOLDED: readonly TodaySection[] = ["off", "handled"];
 
 /**
  * The day's list: every workspace's jobs that wait on the user, by what the day's plan says of them.
@@ -52,35 +54,51 @@ type Shared = {
  * the detail view. The day is done when every job on it has an answer: done, replied to, or put off.
  */
 export function TodayView({
-  theme,
   compact,
-  navigation,
-  onOpen,
-  onTicked,
-}: Pick<Shared, "theme" | "navigation" | "onOpen" | "onTicked"> & { compact: boolean }) {
+  undo,
+  ...cards
+}: CardShared & {
+  compact: boolean;
+  /** The ticks of the page, the last of which the detail view goes back to. */
+  undo: Undo;
+}) {
+  const { theme, navigation, onTicked } = cards;
   const { today, lists, workspaces } = useTodayLists();
   const progress = useMemo(() => progressOf(lists), [lists]);
   const toast = useToast();
   const tickAll = useTickAll(onTicked);
   const putOffAll = usePutOffAll();
+  const [unfolded, setUnfolded] = useState<readonly TodaySection[]>([]);
+  const folded = FOLDED.filter((section) => lists[section].length > 0 && !unfolded.includes(section));
   const [queue, setQueue] = useState<Queue | null>(null);
   const latest = useRef(queue);
   latest.current = queue;
+  // The page's cursor goes along, so that it is on the last job seen once the detail view closes.
+  const cursor = useContext(CursorContext);
+  const seen = queue?.jobs[queue.at];
+  useEffect(() => {
+    if (seen) cursor?.goTo(seen);
+  }, [cursor, seen]);
   const start = (jobs: readonly TodayEntry[]) =>
-    setQueue(jobs.length > 0 ? { jobs: jobs.map(({ workspaceId, id }) => ({ workspaceId, id })), at: 0, skipped: 0 } : null);
+    setQueue(jobs.length > 0 ? { jobs: jobs.map(({ workspaceId, id }) => ({ workspaceId, id })), at: 0, skipped: new Set() } : null);
   /** Goes on from the job at `at`. A reply that arrives once the user has gone on from there moves nothing. */
   const goOn = (at: number, skipped: boolean) => {
     const current = latest.current;
     if (!current || current.at !== at) return;
-    const from = { ...current, skipped: current.skipped + (skipped ? 1 : 0) };
+    const key = refKey(current.jobs[at]);
+    const others = [...current.skipped].filter((each) => each !== key);
+    const from = { ...current, skipped: new Set(skipped ? [...others, key] : others) };
     const next = nextInQueue(from, lists);
     setQueue(next);
     if (next) return;
-    if (from.skipped > 0) toast.show(`ひととおり見ました。${from.skipped} 件は、そのままにしています`);
+    if (from.skipped.size > 0) toast.show(`ひととおり見ました。${from.skipped.size} 件は、そのままにしています`);
     else toast.show("ひととおり片付きました。お疲れさまでした", { variant: "success" });
   };
+  const before = queue && previousInQueue(queue, lists);
+  /** Where the last tick was made among the jobs gone through, or -1. */
+  const undone = queue ? queue.jobs.findIndex((job) => undo.jobs.some((each) => refKey(each) === refKey(job))) : -1;
   const work = workOf(lists);
-  const shared: Shared = { today, lists, workspaces, theme, navigation, onOpen, onTicked };
+  const shared: Shared = { ...cards, lists, workspaces };
   return (
     <>
       <Header theme={theme} today={today} progress={progress} onStart={work.length > 0 ? () => start(work) : undefined} />
@@ -144,15 +162,23 @@ export function TodayView({
       />
       <Section {...shared} section="open" />
       {progress.left === 0 ? <Finished theme={theme} handled={progress.handled} /> : null}
-      <Section {...shared} section="off" folds />
-      <Section {...shared} section="handled" folds />
+      {FOLDED.map((section) => (
+        <Section
+          key={section}
+          {...shared}
+          section={section}
+          open={unfolded.includes(section)}
+          onToggle={() => setUnfolded((shown) => (shown.includes(section) ? shown.filter((each) => each !== section) : [...shown, section]))}
+        />
+      ))}
+      <Key action={ACTIONS.more} run={() => setUnfolded(folded.length > 0 ? FOLDED : [])} />
       {queue ? (
         <OpenedJob
           opened={{ ...queue.jobs[queue.at], answer: false }}
           theme={theme}
           compact={compact}
           navigation={navigation}
-          onTicked={(ticked) => onTicked([ticked])}
+          onTicked={onTicked}
           onClose={() => setQueue(null)}
           flow={{
             position: queue.at + 1,
@@ -160,6 +186,14 @@ export function TodayView({
             last: nextInQueue(queue, lists) === null,
             onHandled: () => goOn(queue.at, false),
             onSkip: () => goOn(queue.at, true),
+            onBack: before ? () => setQueue(before) : undefined,
+            onUndo:
+              undone >= 0 && !undo.pending
+                ? () => {
+                    undo.undo();
+                    setQueue({ ...queue, at: undone });
+                  }
+                : undefined,
           }}
         />
       ) : null}
@@ -202,6 +236,8 @@ function Header({ theme, today, progress, onStart }: { theme: Theme; today: stri
           >
             <Icon name="Play" size={16} color={theme.colors.accentForeground} />
             <Text style={{ color: theme.colors.accentForeground, fontSize: base, fontWeight: "600" }}>続けて片付ける</Text>
+            <KeysOnFill action={ACTIONS.flow} theme={theme} />
+            <Key action={ACTIONS.flow} run={onStart} />
           </Pressable>
         ) : null}
       </View>
@@ -225,6 +261,7 @@ function PlanMaker({ theme }: { theme: Theme }) {
   const { status, make, starting } = usePlanMaker();
   const [note, setNote] = useState("");
   const [focused, setFocused] = useState(false);
+  const field = useRef<NativeTextInput>(null);
   const small = theme.fontSize?.sm ?? 12;
   const muted = theme.colors.foregroundMuted;
   const running = starting || status?.state === "running";
@@ -235,7 +272,9 @@ function PlanMaker({ theme }: { theme: Theme }) {
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <Key action={ACTIONS.ask} run={() => field.current?.focus()} />
         <TextInput
+          ref={field}
           value={note}
           onChangeText={setNote}
           onSubmitEditing={ask}
@@ -324,31 +363,33 @@ function Section({
   section,
   hint,
   trailing,
-  folds = false,
-  ...shared
+  open = true,
+  onToggle,
+  lists,
+  workspaces,
+  ...cards
 }: Shared & {
   section: TodaySection;
   hint?: string;
   trailing?: ReactNode;
-  /** True for a section that is folded until the user opens it. */
-  folds?: boolean;
+  open?: boolean;
+  /** Folds the section, or opens it; given for one that can be folded. */
+  onToggle?: () => void;
 }) {
-  const { lists, theme } = shared;
+  const { theme } = cards;
   const entries = lists[section];
-  const [unfolded, setUnfolded] = useState(false);
   const tone = useMemo(() => todayTone(section, theme.colors), [section, theme]);
   if (entries.length === 0 && section !== "goal") return null;
   const { label, icon } = TODAY_STYLES[section];
   const small = theme.fontSize?.sm ?? 12;
   const muted = theme.colors.foregroundMuted;
-  const open = !folds || unfolded;
   const header = (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
       <Icon name={icon} size={16} color={tone.label} />
       <Text style={{ color: tone.label, fontWeight: "700", fontSize: small }}>{label}</Text>
       <Text style={{ flexGrow: 1, color: muted, fontSize: small, fontVariant: ["tabular-nums"] }}>{entries.length}</Text>
       {trailing}
-      {folds ? <Icon name={open ? "ChevronDown" : "ChevronRight"} size={16} color={muted} /> : null}
+      {onToggle ? <Icon name={open ? "ChevronDown" : "ChevronRight"} size={16} color={muted} /> : null}
     </View>
   );
   return (
@@ -363,12 +404,12 @@ function Section({
         backgroundColor: tone.background,
       }}
     >
-      {folds ? (
+      {onToggle ? (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
           accessibilityLabel={`「${label}」のジョブを${open ? "隠す" : "表示する"}`}
-          onPress={() => setUnfolded((value) => !value)}
+          onPress={onToggle}
         >
           {header}
         </Pressable>
@@ -378,7 +419,7 @@ function Section({
       {hint && open ? <Text style={{ color: muted, fontSize: small, lineHeight: small + 6, paddingHorizontal: 4 }}>{hint}</Text> : null}
       {open
         ? entries.map((entry, index) => {
-            const workspace = shared.workspaces.get(entry.workspaceId);
+            const workspace = workspaces.get(entry.workspaceId);
             if (!workspace) return null;
             const placed = section === "goal" || section === "quick";
             return (
@@ -386,14 +427,11 @@ function Section({
                 key={refKey(entry)}
                 entry={entry}
                 workspace={workspace}
-                today={shared.today}
                 lastGoal={orderLast(lists.goal)}
                 lastQuick={orderLast(lists.quick)}
                 up={placed ? orderUp(entries, index) : null}
-                theme={theme}
-                navigation={shared.navigation}
-                onOpen={shared.onOpen}
-                onTicked={shared.onTicked}
+                down={placed ? orderDown(entries, index) : null}
+                {...cards}
               />
             );
           })
@@ -402,62 +440,60 @@ function Section({
   );
 }
 
-/** A job on the day's list, read from its own workspace's board, with the buttons that move it. */
+/** A job on the day's list, with the buttons that move it. */
 const TodayCard = memo(function TodayCard({
   entry,
   workspace,
-  today,
   lastGoal,
   lastQuick,
   up,
-  theme,
-  navigation,
-  onOpen,
-  onTicked,
-}: Pick<Shared, "today" | "theme" | "navigation" | "onOpen" | "onTicked"> & {
+  down,
+  ...cards
+}: CardShared & {
   entry: TodayEntry;
   workspace: WorkspaceRef;
   /** The orders that put a job last among the goals and among the quick ones. */
   lastGoal: number;
   lastQuick: number;
-  /** The order that moves the job one up in its section, or null when it cannot. */
+  /** The orders that move the job one up and one down in its section, or null where it cannot go. */
   up: number | null;
+  down: number | null;
 }) {
-  const job = useWorkspace(workspace, (snapshot) => boardOfWorkspace(snapshot).jobs.find((candidate) => candidate.id === entry.id) ?? null);
-  const place = useWorkspace(workspace, (snapshot) => snapshot.title || snapshot.name);
-  const repo = useRepo(entry.workspaceId, job ? mentionsReference([job]) : false);
-  const tick = useTick(entry.workspaceId, (ticked) => onTicked([ticked]));
-  const { move, pending } = usePlanMove(entry.workspaceId, entry.id);
-  const [shown, setShown] = useState(false);
-  const [picking, setPicking] = useState(false);
-  if (!job) return null;
+  const { theme } = cards;
   const { section, until } = entry;
-  const placed = section === "goal" || section === "quick";
-  const busy = pending || tick.pending.includes(job.id);
+  const page = usePageCard({ ...cards, workspace, id: entry.id, group: section });
+  const [shown, setShown] = useState(false);
+  if (!page) return null;
+  const { job, today, busy, move } = page;
+  const lane = section === "goal" || section === "quick" ? section : null;
+  const waits = section !== "off" && section !== "handled";
+  // What moves the job, by its buttons and by the keys alike.
+  const acts: Acts = {
+    goal: waits && lane !== "goal" ? () => move({ to: "lane", lane: "goal", order: lastGoal }) : undefined,
+    quick: waits && lane !== "quick" ? () => move({ to: "lane", lane: "quick", order: lastQuick }) : undefined,
+    agree: section === "close" ? page.card.onTick : section === "later" && until ? () => move({ to: "later", until }) : undefined,
+    out: lane ? () => move({ to: "out" }) : undefined,
+    raise: lane && up !== null ? () => move({ to: "lane", lane, order: up }) : undefined,
+    lower: lane && down !== null ? () => move({ to: "lane", lane, order: down }) : undefined,
+  };
   // A placed job keeps its buttons away until asked: the day's work reads better without them.
-  const buttons = placed ? shown : section !== "handled";
+  const buttons = lane ? shown : section !== "handled";
   return (
     <JobCard
-      job={job}
-      theme={theme}
-      repo={repo}
-      navigation={navigation}
-      pending={busy}
-      onOpen={(id, answer) => onOpen(entry.workspaceId, id, answer)}
-      onTick={waitsOnUser(job.state) ? () => tick.run([job.id]) : undefined}
-      onUndo={tickedByUser(job) ? () => tick.undo([job.id]) : undefined}
+      {...page.card}
+      acts={busy ? undefined : { ...page.acts, ...acts }}
       showState
-      place={place ?? undefined}
+      place={page.place}
       lead={<Lead job={job} entry={entry} today={today} theme={theme} />}
       corner={
-        placed ? (
+        lane ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`ジョブ ${job.id} を動かすボタンを${shown ? "隠す" : "出す"}`}
             accessibilityState={{ expanded: shown }}
             onPress={() => {
               setShown((value) => !value);
-              setPicking(false);
+              page.closePicker();
             }}
             hitSlop={8}
             style={{ paddingTop: 1 }}
@@ -472,7 +508,7 @@ const TodayCard = memo(function TodayCard({
             {section === "off" ? (
               <SmallButton theme={theme} icon="Undo2" label="いま待ちに戻す" disabled={busy} onPress={() => move({ to: "now" })} />
             ) : null}
-            {section === "close" ? (
+            {section === "close" && acts.agree ? (
               <SmallButton
                 theme={theme}
                 icon="CircleCheck"
@@ -480,10 +516,10 @@ const TodayCard = memo(function TodayCard({
                 accessibilityLabel={`ジョブ ${job.id} を、案のとおり完了にする`}
                 strong
                 disabled={busy}
-                onPress={() => tick.run([job.id])}
+                onPress={acts.agree}
               />
             ) : null}
-            {section === "later" && until ? (
+            {section === "later" && until && acts.agree ? (
               <SmallButton
                 theme={theme}
                 icon="CalendarDays"
@@ -491,27 +527,27 @@ const TodayCard = memo(function TodayCard({
                 accessibilityLabel={`ジョブ ${job.id} を、案のとおり${dayLabel(until, today)}まで回す`}
                 strong
                 disabled={busy}
-                onPress={() => move({ to: "later", until })}
+                onPress={acts.agree}
               />
             ) : null}
-            {section !== "goal" && section !== "off" ? (
+            {acts.goal ? (
               <SmallButton
                 theme={theme}
                 icon="Target"
                 label="ゴールへ"
                 accessibilityLabel={`ジョブ ${job.id} を今日のゴールにする`}
                 disabled={busy}
-                onPress={() => move({ to: "lane", lane: "goal", order: lastGoal })}
+                onPress={acts.goal}
               />
             ) : null}
-            {section !== "quick" && section !== "off" ? (
+            {acts.quick ? (
               <SmallButton
                 theme={theme}
                 icon="Zap"
                 label="サクッとへ"
                 accessibilityLabel={`ジョブ ${job.id} をサクッと終わるものに入れる`}
                 disabled={busy}
-                onPress={() => move({ to: "lane", lane: "quick", order: lastQuick })}
+                onPress={acts.quick}
               />
             ) : null}
             <SmallButton
@@ -519,34 +555,43 @@ const TodayCard = memo(function TodayCard({
               icon="CalendarDays"
               label={section === "later" || section === "off" ? "別の日" : "あとで"}
               accessibilityLabel={`ジョブ ${job.id} をあとでにする日を選ぶ`}
-              expanded={picking}
+              expanded={page.picking}
               disabled={busy}
-              onPress={() => setPicking((value) => !value)}
+              onPress={page.pick}
             />
-            {up !== null ? (
+            {acts.raise ? (
               <SmallButton
                 theme={theme}
                 icon="ArrowUp"
                 label="上へ"
                 accessibilityLabel={`ジョブ ${job.id} を 1 つ上へ動かす`}
                 disabled={busy}
-                onPress={() => move({ to: "lane", lane: section === "goal" ? "goal" : "quick", order: up })}
+                onPress={acts.raise}
               />
             ) : null}
-            {placed ? (
+            {acts.lower ? (
+              <SmallButton
+                theme={theme}
+                icon="ArrowDown"
+                label="下へ"
+                accessibilityLabel={`ジョブ ${job.id} を 1 つ下へ動かす`}
+                disabled={busy}
+                onPress={acts.lower}
+              />
+            ) : null}
+            {acts.out ? (
               <SmallButton
                 theme={theme}
                 icon="Inbox"
                 label="今日から外す"
                 accessibilityLabel={`ジョブ ${job.id} を、まだ分けていないものに戻す`}
                 disabled={busy}
-                onPress={() => move({ to: "out" })}
+                onPress={acts.out}
               />
             ) : null}
           </>
         ) : null
       }
-      under={buttons && picking ? <DayPicker theme={theme} today={today} disabled={busy} onPick={(day) => move({ to: "later", until: day })} /> : null}
     />
   );
 });
