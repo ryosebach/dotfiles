@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { untickText } from "../client/format.ts";
+import { errorText, untickText } from "../client/format.ts";
+
+test("a failure is told in the plugin's own words, without those Paseo puts around them", () => {
+  const said = "ジョブ 6 の担当のエージェントが、このワークスペースに見当たりません。";
+  assert.equal(errorText(new Error(`Request failed: ${said} requestType=plugin.rpc.invoke.request code=handler_error`)), said);
+  assert.equal(errorText(new Error(`${said} code=handler_error`)), said);
+  assert.equal(errorText(new Error(said)), said);
+  assert.equal(errorText("Timeout waiting for message (60000ms)"), "Timeout waiting for message (60000ms)");
+});
 
 test("the user is told where a job went back to, or how many did", () => {
   assert.equal(untickText({ restored: [{ id: 3, state: "needs-you" }], kept: [] }), "ジョブ 3 を判断待ちに戻しました");

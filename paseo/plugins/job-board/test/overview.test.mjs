@@ -8,6 +8,7 @@ import {
   boardOf,
   byAttention,
   byState,
+  countStates,
   entryOf,
   jobEntryGroups,
   listed,
@@ -17,7 +18,10 @@ import {
   totalsOf,
 } from "../client/board-data.ts";
 
+const TODAY = "2026-12-22";
 const job = (id, state, updatedAt = "2026-12-22T01:00:00.000Z") => ({ id, title: `Job ${id}`, state, note: "", checkedByUser: false, updatedAt });
+/** The same job, put off by the user until the next day. */
+const off = (item) => ({ ...item, later: "2026-12-23" });
 const workspace = (id, jobs, extra = {}) => ({
   id,
   hostId: "host",
@@ -30,13 +34,13 @@ const workspace = (id, jobs, extra = {}) => ({
 
 test("the overview shows the jobs that wait on the user, or every open job", () => {
   const board = boardOf({ nextId: 6, jobs: [job(1, "running"), job(2, "needs-you"), job(3, "to-check"), job(4, "parked"), job(5, "done")] });
-  assert.deepEqual(shownJobs(board, "waiting").map((item) => item.id), [2, 3]);
-  assert.deepEqual(shownJobs(board, "all").map((item) => item.id), [1, 2, 3, 4]);
+  assert.deepEqual(shownJobs(board, "waiting", TODAY).map((item) => item.id), [2, 3]);
+  assert.deepEqual(shownJobs(board, "all", TODAY).map((item) => item.id), [1, 2, 3, 4]);
 });
 
 test("a workspace's jobs go in the order of the board's sections, then by number", () => {
   const jobs = [job(7, "running"), job(3, "to-check"), job(9, "needs-you"), job(1, "running"), job(4, "parked")];
-  assert.deepEqual(byState(jobs).map((item) => item.id), [9, 3, 1, 7, 4]);
+  assert.deepEqual(byState(jobs, TODAY).map((item) => item.id), [9, 3, 1, 7, 4]);
 });
 
 test("workspaces that wait on the user most come first", () => {
@@ -46,7 +50,7 @@ test("workspaces that wait on the user most come first", () => {
   const busier = workspace("busier", [job(1, "running"), job(2, "running")]);
   const later = workspace("later", [job(1, "running", "2026-12-22T10:00:00.000Z")]);
   const none = workspace("none", null);
-  const order = [quiet, none, checks, busier, decides, later].sort(byAttention).map((item) => item.id);
+  const order = [quiet, none, checks, busier, decides, later].sort(byAttention(TODAY)).map((item) => item.id);
   assert.deepEqual(order, ["decides", "checks", "busier", "later", "quiet", "none"]);
 });
 
@@ -67,22 +71,41 @@ test("the totals count every open job of every workspace by state, through the S
     workspace("helper", [job(1, "needs-you")], { background: true }),
     workspace("leaving", [job(1, "needs-you")], { archivingAt: "2026-12-22T11:00:00.000Z" }),
   ];
-  const groups = project(snapshots, { where: listed, groupBy: openJobKeys });
+  const groupBy = openJobKeys(TODAY);
+  const groups = project(snapshots, { where: listed, groupBy });
   assert.equal(groups.length, 4, "one group per open job; a workspace with none is in no group");
   assert.deepEqual(groups[0].items, [snapshots[0].ref]);
   assert.deepEqual(totalsOf(groups.map((group) => group.key)), { "needs-you": 1, "to-check": 2, running: 1, parked: 0, done: 0 });
-  assert.equal(project(snapshots, { where: listed, groupBy: openJobKeys }), groups, "the same groups come back while nothing changed");
+  assert.equal(project(snapshots, { where: listed, groupBy }), groups, "the same groups come back while nothing changed");
 });
 
 const at = (minute) => `2026-12-22T10:${String(minute).padStart(2, "0")}:00.000Z`;
 
 test("each job becomes an entry the board can lay out, and done ones only when asked", () => {
   const snapshot = workspace("w1", [job(1, "needs-you", at(5)), job(2, "done", at(6))], { projectId: "p1", projectDisplayName: "dotfiles" });
-  const open = jobEntryGroups(snapshot, false).map(entryOf);
+  const open = jobEntryGroups(snapshot, false, TODAY).map(entryOf);
   assert.deepEqual(open, [{ state: "needs-you", updatedAt: at(5), projectId: "p1", projectName: "dotfiles", workspaceId: "w1", id: 1 }]);
-  assert.equal(jobEntryGroups(snapshot, true).length, 2);
+  assert.equal(jobEntryGroups(snapshot, true, TODAY).length, 2);
   assert.equal(entryOf({ key: "needs-you|w1|1", title: null }), null, "a key it did not make is no entry");
   assert.equal(entryOf({ key: JSON.stringify(["lost", at(1), "p", "w", 1]), title: "x" }), null);
+});
+
+test("a job the user put off stands with those set aside until its day, everywhere jobs are counted or listed", () => {
+  const jobs = [off(job(1, "needs-you")), job(2, "to-check"), job(3, "parked"), off(job(4, "running"))];
+  const board = boardOf({ nextId: 5, jobs });
+  const ids = (list) => list.map((item) => item.id);
+  assert.deepEqual(ids(shownJobs(board, "waiting", TODAY)), [2]);
+  assert.deepEqual(ids(shownJobs(board, "all", TODAY)), [1, 2, 3, 4]);
+  assert.deepEqual(ids(byState(jobs, TODAY)), [2, 4, 1, 3]);
+  assert.deepEqual(countStates(jobs, TODAY), { "needs-you": 0, "to-check": 1, running: 1, parked: 2, done: 0 });
+  assert.deepEqual(totalsOf(openJobKeys(TODAY)(workspace("w", jobs))), { "needs-you": 0, "to-check": 1, running: 1, parked: 2, done: 0 });
+  assert.equal(entryOf(jobEntryGroups(workspace("w", jobs), false, TODAY)[0]).state, "parked");
+  // On its day it waits again, without anyone touching it.
+  assert.deepEqual(ids(shownJobs(board, "waiting", "2026-12-23")), [1, 2]);
+  assert.equal(countStates(jobs, "2026-12-23")["needs-you"], 1);
+  const waiting = workspace("waiting", [job(1, "to-check")]);
+  const putOff = workspace("putOff", [off(job(1, "needs-you")), off(job(2, "needs-you"))]);
+  assert.deepEqual([putOff, waiting].sort(byAttention(TODAY)).map((item) => item.id), ["waiting", "putOff"]);
 });
 
 const entry = (id, state, minute, workspaceId, projectId, projectName = projectId) => ({ state, updatedAt: at(minute), projectId, projectName, workspaceId, id });

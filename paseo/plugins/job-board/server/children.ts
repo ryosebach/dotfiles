@@ -1,10 +1,9 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { BOARD_KEY, JOB_STATES, parseBoard, waitsOnUser, type Job } from "../shared/board";
+import { BOARD_KEY, JOB_STATES, parseBoard, putOff, waitsOnUser, type Job } from "../shared/board";
+import { openWorkspaces } from "./workspaces";
 
 type Paseo = PluginHandlerContext["paseo"];
 
-/** Workspaces asked for at a time, the most the daemon hands out. */
-const PAGE = 200;
 /** Jobs shown over all child workspaces, so that a large family keeps the tool's text short. */
 const SHOWN = 10;
 
@@ -13,23 +12,17 @@ export type ChildJobs = { id: string; title: string; jobs: Job[] };
 
 /**
  * The child workspaces of a workspace, which are those its agents created, each with the jobs that
- * wait on the user. Children of a child are left to it. Helpers' workspaces and those being archived
- * are left out, as on the overview page; the daemon does not list archived ones.
+ * wait on the user. Children of a child are left to it, and jobs the user put off are left out.
  */
-export async function childJobs(paseo: Paseo, workspaceId: string): Promise<ChildJobs[]> {
-  const children: ChildJobs[] = [];
-  let cursor: string | null = null;
-  do {
-    const page: { limit: number; cursor?: string } = { limit: PAGE, ...(cursor ? { cursor } : {}) };
-    const { entries, pageInfo } = await paseo.workspaces.list({ page });
-    for (const workspace of entries) {
-      if (workspace.parentWorkspaceId !== workspaceId || workspace.background || workspace.archivingAt) continue;
-      const { jobs } = parseBoard(workspace.metadata?.[BOARD_KEY]);
-      children.push({ id: workspace.id, title: workspace.title || workspace.name, jobs: jobs.filter((job) => waitsOnUser(job.state)) });
-    }
-    cursor = pageInfo.hasMore ? pageInfo.nextCursor : null;
-  } while (cursor);
-  return children;
+export async function childJobs(paseo: Paseo, workspaceId: string, today: string): Promise<ChildJobs[]> {
+  const workspaces = await openWorkspaces(paseo);
+  return workspaces
+    .filter((workspace) => workspace.parentWorkspaceId === workspaceId)
+    .map((workspace) => ({
+      id: workspace.id,
+      title: workspace.title || workspace.name,
+      jobs: parseBoard(workspace.metadata?.[BOARD_KEY]).jobs.filter((job) => waitsOnUser(job.state) && !putOff(job, today)),
+    }));
 }
 
 /** Text of another board on one line, so that it cannot pass for lines of this board. */
@@ -68,9 +61,9 @@ export function childJobsText(children: readonly ChildJobs[]): string {
  * What the tool adds under the board about child workspaces. It never fails the call: the board may
  * just have been changed, and an agent told that the call failed would make the change again.
  */
-export async function childJobsNote(paseo: Paseo, workspaceId: string): Promise<string> {
+export async function childJobsNote(paseo: Paseo, workspaceId: string, today: string): Promise<string> {
   try {
-    return childJobsText(await childJobs(paseo, workspaceId));
+    return childJobsText(await childJobs(paseo, workspaceId, today));
   } catch {
     return "Child workspaces could not be read, so their jobs are not shown.";
   }

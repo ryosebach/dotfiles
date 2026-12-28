@@ -19,7 +19,7 @@
     "test": "node --import ./test/helpers/setup.mjs --test \"test/*.test.mjs\""
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.21.5",
+    "@getpaseo/plugin": "0.22.1",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^20.9.0",
     "@types/react": "~19.2.0",

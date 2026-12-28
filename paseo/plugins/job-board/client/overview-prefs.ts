@@ -4,24 +4,27 @@ import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 /**
- * How the user last left the overview, kept on this device: the list or the board, how the board
- * groups its jobs, and whether it shows done jobs. Device settings outlive app restarts and plugin
- * reloads. Nothing shows them as a setting; they follow the user's last choice on the page.
+ * How the user last left the overview, kept on this device: the day's list, the list or the board,
+ * how the board groups its jobs, and whether it shows done jobs. Device settings outlive app
+ * restarts and plugin reloads. Nothing shows them as a setting; they follow the user's last choice
+ * on the page.
  */
 export const overviewSettings = defineSettings({
   id: "overview",
   scope: "device",
-  version: 1,
+  version: 2,
   schema: z.object({
-    view: z.enum(["list", "board"]).default("list"),
+    view: z.enum(["today", "list", "board"]).default("today"),
     grouping: z.enum(["none", "workspace", "project"]).default("workspace"),
     showDone: z.boolean().default(false),
   }),
+  // The day's list came with version 2. The page opens with it once, whatever it showed before.
+  migrate: (values) => ({ ...(values as object), view: "today" }),
 });
 
 export type OverviewPrefs = z.output<(typeof overviewSettings)["schema"]>;
 
-const DEFAULTS: OverviewPrefs = { view: "list", grouping: "workspace", showDone: false };
+const DEFAULTS: OverviewPrefs = { view: "today", grouping: "workspace", showDone: false };
 
 /**
  * The choices while the app runs. The page opens with them at once; the device's settings fill them

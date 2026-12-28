@@ -6,6 +6,7 @@ import { answerJob, answerMessage, answerTarget, applyChanges, boardBytes, board
 const T1 = "2026-12-22T01:00:00.000Z";
 const T2 = "2026-12-22T02:00:00.000Z";
 const T3 = "2026-12-22T03:00:00.000Z";
+const TODAY = "2026-12-22";
 const alice = { id: "agent-a", title: "Login fix" };
 const bob = { id: "agent-b", title: null };
 
@@ -189,7 +190,7 @@ test("the agent's text shows open jobs' checks with the user's ticks, and their 
   );
   board = checkItem(board, { id: 1, index: 1, text: "B", done: true }).board;
   assert.equal(
-    boardText(board),
+    boardText(board, TODAY),
     "#1 [to-check] Job (look)\n" +
       "  checks ([x] ticked by the user): [ ] A; [x] B\n" +
       "  links: PR (https://github.com/me/dotfiles/pull/31)\n" +
@@ -366,9 +367,9 @@ test("a job put back in a full board takes the room of the oldest done job", () 
 
 test("the agent's text says that the user put a job back, until its state changes", () => {
   let { board } = untickJobs(tickedBoard(["to-check", "to-check"]), [1], T3);
-  assert.equal(boardText(board), "#1 [to-check] Job 1 [the user ticked it done, then took that back]\nDone: #2 Job 2 [ticked by the user]");
+  assert.equal(boardText(board, TODAY), "#1 [to-check] Job 1 [the user ticked it done, then took that back]\nDone: #2 Job 2 [ticked by the user]");
   board = applyChanges(board, [{ id: 1, note: "look again" }], T3, alice);
-  assert.match(boardText(board), /^#1 \[to-check\] Job 1 \(look again\) \[the user ticked it done, then took that back\]$/m);
+  assert.match(boardText(board, TODAY), /^#1 \[to-check\] Job 1 \(look again\) \[the user ticked it done, then took that back\]$/m);
   board = applyChanges(board, [{ id: 1, state: "running" }], T3, alice);
-  assert.match(boardText(board), /^#1 \[running\] Job 1 \(look again\)$/m);
+  assert.match(boardText(board, TODAY), /^#1 \[running\] Job 1 \(look again\)$/m);
 });

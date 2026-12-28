@@ -25,6 +25,8 @@ test("a board with the new fields reads them", () => {
     links: [{ name: "PR #31", url: "https://github.com/me/dotfiles/pull/31" }],
     agent: { id: "agent-1", title: "Login fix" },
     history: [{ state: "running", at: "2026-12-20T01:00:00.000Z", by: "agent-1" }],
+    plan: { day: "2026-12-20", lane: "later", order: 1.5, days: 2, by: "ai", minutes: 5, why: "waits", until: "2026-12-22", moved: true },
+    later: "2026-12-22",
   };
   const board = { nextId: 2, jobs: [job] };
   assert.deepEqual(parseBoard(structuredClone(board)), board);
@@ -41,6 +43,8 @@ test("a new field that does not fit is left out, and the board stays", () => {
         links: "not a list",
         agent: { title: "no id" },
         history: [{ state: "lost", at: "x", by: null }, { state: "done", at: "y", by: null }],
+        plan: { day: "today", lane: "goal", order: 1, days: 1, by: "ai" },
+        later: "2026-13-01",
       },
     ],
   });
@@ -52,6 +56,8 @@ test("a new field that does not fit is left out, and the board stays", () => {
   assert.equal(job.links, undefined);
   assert.equal(job.agent, undefined);
   assert.deepEqual(job.history, [{ state: "done", at: "y", by: null }]);
+  assert.equal(job.plan, undefined);
+  assert.equal(job.later, undefined);
 });
 
 test("a board whose old fields do not fit reads as empty, as before", () => {
