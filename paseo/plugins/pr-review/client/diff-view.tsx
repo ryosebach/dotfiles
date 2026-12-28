@@ -1,7 +1,8 @@
+import type { VoiceGuide } from "./door";
 import { commentTag } from "./voice-notes";
-import { FlatList, Icon, Loading, ScrollView } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Loading, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View, type ViewStyle, type ViewToken } from "react-native";
+import { Pressable, Text, View, useWindowDimensions, type ViewStyle, type ViewToken } from "react-native";
 import type { PrDetail, PrFile, PrRef, Thread } from "../shared/contracts";
 import { prName } from "../shared/hosts";
 import { JUMP_STEP_MS, afterJumpMove, jumpMove, startJump, type JumpLook } from "../shared/jump";
@@ -14,7 +15,7 @@ import { SuggestionCard, markHandled, type PlacedSuggestion } from "./prereview"
 import { ViewedToggle } from "./file-list";
 import { discussedFiles, isHeldBack } from "./filter";
 import { GENERATED_BADGE, fileStatus, timeAgo } from "./labels";
-import { MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
+import { isDarkBackground, MONOSPACE, diffColors, focusRingColor, selectionColors, syntaxColors } from "./palette";
 import { Avatar, Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { MarkdownBody } from "./markdown-body";
 import { useFilePatch, useFileText, type ReviewActions } from "./queries";
@@ -22,7 +23,7 @@ import { quoteOf } from "./quote";
 import { isSingleLine, parseRangeKey, rangeBetween, rangeKey, rowsOfRange, type CommentRange } from "./selection";
 import { lineKey, pendingCount, placeThreads } from "./threads";
 import { suggestedLinesOf } from "./suggestion";
-import { clearTextSelection, onNextPointerRelease, onUserMove, placeInView, pointerUi, scrollViewBy } from "./web";
+import { voiceRowPlace, clearTextSelection, onNextPointerRelease, onUserMove, placeInView, pointerUi, scrollViewBy } from "./web";
 import { useKeyScroll, type ScrollControl } from "./scroll";
 
 /** Space before thread cards, so they line up with the code rather than the line numbers. */
@@ -188,6 +189,7 @@ const LARGE_DIFF_ROWS = 400;
 
 /** One diff row with the threads and comment boxes under it. */
 function RowItem({
+  guided,
   theme,
   prRef,
   file,
@@ -203,6 +205,7 @@ function RowItem({
   theme: Theme;
   prRef: PrRef;
   file: PrFile;
+  guided?: "start" | "rest";
   row: DiffRow;
   index: number;
   comments: FileComments;
@@ -236,12 +239,13 @@ function RowItem({
   const target = commentTarget(row);
   const key = target ? lineKey(target.side, target.line) : null;
   return (
-    <View>
+    <View testID={`pr-row:${index}`}>
       <DiffLine
         theme={theme}
         row={row}
         index={index}
         tokens={tokens}
+        guided={guided}
         highlighted={comments.highlighted.has(index)}
         dragging={comments.dragging}
         onGutterPress={key ? () => comments.openComposer(key, true) : undefined}
@@ -575,6 +579,7 @@ export function DiffPane({
   suggestions,
   ask,
   scrollRef,
+  jump,
 }: {
   theme: Theme;
   prRef: PrRef;
@@ -588,9 +593,11 @@ export function DiffPane({
   suggestions: readonly PlacedSuggestion[];
   ask: AskAgent;
   /** Where the screen's arrow keys find this file's list, to scroll it without leaving the file. */
+  jump?: Jump;
   scrollRef?: { current: ScrollControl | null };
 }) {
   const keyScroll = useKeyScroll<DiffRow>(scrollRef);
+  const windowHeight = useWindowDimensions().height;
   const patch = useFilePatch(prRef, pr.headSha, file.path, file.hasPatch);
   const rows = useMemo(() => (patch.data?.patch ? parsePatch(patch.data.patch) : []), [patch.data]);
   const stale = patch.data?.stale === true;
@@ -601,6 +608,58 @@ export function DiffPane({
   const comments = useFileComments(prRef, file, expansion.display, threads, actions);
   const tokens = useMemo(() => highlightRows(expansion.display, grammarFor(file.path)), [expansion.display, file.path]);
   const fileSuggestions = useMemo(() => suggestionsByLine(suggestions, file.path), [suggestions, file.path]);
+
+  const toast = useToast();
+  const list = keyScroll.listRef;
+  const display = expansion.display;
+  const openComposer = comments.openComposer;
+  useEffect(() => {
+    if (jump?.draftKey) openComposer(jump.draftKey, true);
+  }, [jump, openComposer]);
+  const target = jump?.voice && jump.line ? display.findIndex(row => voiceLine(row, jump) === jump.line) : 0;
+  const notify = useRef(toast);
+  notify.current = toast;
+  useEffect(() => {
+    if (!jump?.voice || jump.guide?.signal.aborted || !patch.data || stale || !display.length) return;
+    if (target < 0) {
+      notify.current.show("指定の行は表示中の差分にありません");
+      return;
+    }
+    const scroller = list.current?.getScrollableNode();
+    const find = () => list.current?.scrollToIndex({ index: target, viewPosition: 0.38, animated: false });
+    if (!pointerUi || !jump.line) { find(); return; }
+    // A successful scrollToIndex only means an estimate was requested.
+    // Recheck the painted row after each batch, including variable-height threads.
+    let state = startJump(Date.now());
+    let timer: ReturnType<typeof setInterval>;
+    const cancel = () => {
+      clearInterval(timer);
+      removeListener();
+      jump.guide?.signal.removeEventListener("abort", cancel);
+    };
+    const removeListener = onUserMove(scroller, cancel);
+    const step = () => {
+      const box = voiceRowPlace(scroller, target);
+      const look: JumpLook = {
+        now: Date.now(), listed: !jump.guide?.signal.aborted, loadingAbove: false,
+        target: box && { top: box.top - box.height * 0.35 },
+        lastAbove: null, firstBelow: null,
+      };
+      const move = jumpMove(state, look);
+      let moved = 0;
+      if (move.kind === "find") find();
+      if (move.kind === "place" && move.by) moved = scrollViewBy(scroller, move.by) ?? 0;
+      const next = afterJumpMove(state, move, moved, look);
+      state = next.state;
+      if (!next.done) return;
+      cancel();
+      if (!box || box.top < -1 || box.top >= box.height) notify.current.show("指定の行まで移動できませんでした");
+    };
+    jump.guide?.signal.addEventListener("abort", cancel, { once: true });
+    timer = setInterval(step, JUMP_STEP_MS);
+    step();
+    return cancel;
+  }, [jump, target, display.length, list, patch.data, stale]);
 
   const message = patchMessage(theme, file, patch, stale);
   const onFile =
@@ -629,8 +688,17 @@ export function DiffPane({
         <FlatList
           ref={keyScroll.listRef}
           {...keyScroll.listProps}
+          // Keep the last change above the bottom call bar, even when the
+          // file ends at the selected line. Regular scrolling stays unchanged.
+          ListFooterComponent={jump?.guide || jump?.draftKey ? <View style={{ height: windowHeight * 0.45 }} /> : null}
+          maxToRenderPerBatch={jump?.voice ? 80 : 10}
+          updateCellsBatchingPeriod={jump?.voice ? 16 : 50}
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            if (!jump?.voice || jump.guide?.signal.aborted || index !== target) return;
+            list.current?.scrollToOffset({ offset: index * Math.max(18, averageItemLength), animated: false });
+          }}
           data={expansion.display}
-          extraData={{ comments, expansion, fileSuggestions, ask }}
+          extraData={{ comments, expansion, fileSuggestions, ask, jump }}
           keyExtractor={rowKey}
           initialNumToRender={80}
           windowSize={15}
@@ -646,6 +714,7 @@ export function DiffPane({
           }
           renderItem={({ item, index }) => (
             <RowItem
+              guided={guidedRow(item, jump)}
               theme={theme}
               prRef={prRef}
               file={file}
@@ -667,7 +736,18 @@ export function DiffPane({
 }
 
 /** Asks the all-files view to scroll to a file; a new token scrolls again to the same file. */
-export type Jump = { path: string | null; token: number };
+export type Jump = { path: string | null; token: number; voice?: boolean; line?: number; draftKey?: string; guide?: VoiceGuide };
+
+function voiceLine(row: DiffRow, jump: Jump) {
+  if (jump.guide?.old || jump.draftKey?.startsWith("LEFT:")) return "oldLine" in row ? row.oldLine : undefined;
+  return "newLine" in row ? row.newLine : undefined;
+}
+
+function guidedRow(row: DiffRow, jump?: Jump) {
+  if (!jump?.guide || jump.guide.signal.aborted || !jump.line) return;
+  const n = voiceLine(row, jump);
+  if (n !== undefined && n >= jump.line && n <= jump.guide.end) return n === jump.line ? "start" : "rest";
+}
 
 /**
  * Every file in one scrolling list, as in GitHub's "Files changed". A viewed file starts folded,
@@ -817,7 +897,13 @@ export function AllFilesView({
   useEffect(() => {
     if (jump.token === 0 || jump.path === null) return;
     const index = filesRef.current.findIndex((file) => file.path === jump.path);
-    if (index >= 0) jumpTo(index);
+    if (index < 0) return;
+    if (jump.voice) {
+      const path = jump.path;
+      setFolded(current => new Map(current).set(path, false));
+      setShown(current => new Set(current).add(path));
+    }
+    jumpTo(index);
   }, [jump]);
 
   // FlatList keeps the first callback it gets, so it reads the latest props through a ref.
@@ -1036,6 +1122,7 @@ const DiffLine = memo(function DiffLine({
   row,
   index,
   tokens,
+  guided,
   highlighted,
   dragging,
   onGutterPress,
@@ -1047,6 +1134,7 @@ const DiffLine = memo(function DiffLine({
   index: number;
   /** Colored parts of the line, or null to draw it in one color. */
   tokens: Token[] | null;
+  guided?: "start" | "rest";
   highlighted: boolean;
   dragging: boolean;
   onGutterPress?: () => void;
@@ -1085,8 +1173,9 @@ const DiffLine = memo(function DiffLine({
     );
   }
   const numberStyle = { ...code, width: 44, paddingRight: 6, textAlign: "right" as const, fontSize: font - 1, color: theme.colors.foregroundMuted };
-  const background = highlighted
-    ? selection.background
+  const background = guided
+    ? isDarkBackground(theme.colors.surface0) ? "#403460" : "#eee7ff"
+    : highlighted ? selection.background
     : row.kind === "expanded"
       ? theme.colors.surface1
     : row.kind === "add"
@@ -1101,11 +1190,12 @@ const DiffLine = memo(function DiffLine({
   return (
     <View
       {...pointer}
+      testID={guided ? "pr-voice-highlight" : undefined}
       style={{
         flexDirection: "row",
         backgroundColor: background,
         borderLeftWidth: 3,
-        borderLeftColor: highlighted ? selection.edge : "transparent",
+        borderLeftColor: guided ? "#9663ff" : highlighted ? selection.edge : "transparent",
       }}
     >
       {/*
@@ -1123,8 +1213,15 @@ const DiffLine = memo(function DiffLine({
             { flexDirection: "row", backgroundColor: pressed || hovered ? theme.colors.surface2 : "transparent" },
           ]}
         >
-          <Text style={numberStyle}>{row.kind === "add" ? "" : String(row.oldLine)}</Text>
-          <Text style={numberStyle}>{row.kind === "del" ? "" : String(row.newLine)}</Text>
+          {guided ? (
+            <View style={{ width: 88, flexDirection: "row", alignItems: "center" }}>
+              <Text style={{ width: 44, textAlign: "center", backgroundColor: guided === "start" ? "#6634cc" : "transparent", color: "#ffffff", fontSize: 11, fontWeight: "700", lineHeight }}>{guided === "start" ? "解説" : ""}</Text>
+              <Text style={{ ...numberStyle, fontWeight: "700", color: theme.colors.foreground }}>{row.kind === "del" ? row.oldLine : row.newLine}</Text>
+            </View>
+          ) : <>
+            <Text style={numberStyle}>{row.kind === "add" ? "" : String(row.oldLine)}</Text>
+            <Text style={numberStyle}>{row.kind === "del" ? "" : String(row.newLine)}</Text>
+          </>}
         </Pressable>
         {showPlus ? (
           <View

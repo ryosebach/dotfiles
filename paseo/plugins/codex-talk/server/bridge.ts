@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { Script } from "node:vm";
 import relay from "./relay.txt";
 
-type Command =
+export type Command =
   | { action: "status"; session?: string }
   | { action: "start"; session: string; offer: string }
   | { action: "append"; session: string; text: string }
   | { action: "stop"; session: string };
-type Reply = { threadId?: string; session?: string; answer?: string };
+export type Reply = { threadId?: string; session?: string; answer?: string };
 
 const home = () => process.env.PASEO_HOME || join(homedir(), ".paseo");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 24);

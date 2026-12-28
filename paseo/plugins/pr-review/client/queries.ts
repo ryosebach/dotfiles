@@ -95,6 +95,16 @@ export function usePrOverview(ref: PrRef, enabled: boolean) {
   });
 }
 
+/** Read the same immutable, per-revision cache as the visible diff. */
+export function useVoicePatch() {
+  const client = useQueryClient();
+  const patch = useRpc(filePatchRpc);
+  return useCallback((ref: PrRef, headSha: string, path: string) => client.fetchQuery({
+    queryKey: patchKey(ref, headSha, path), queryFn: () => patch({ ...ref, headSha, path }),
+    staleTime: Infinity, retry: false,
+  }), [client, patch]);
+}
+
 export function useFilePatch(ref: PrRef, headSha: string, path: string | null, enabled: boolean) {
   const filePatch = useRpc(filePatchRpc);
   return useScreenQuery({

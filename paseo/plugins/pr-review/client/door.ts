@@ -28,18 +28,28 @@ export type PullRequestTarget = { host?: string; owner: string; repo: string; nu
 export type ScreenTarget = { screenId: string; params: Record<string, string> };
 export type ReadVoiceText = (body: unknown) => string | undefined;
 export type VoiceNote = { label: string; path?: string; text: string };
-export type VoiceContext = { notes?: VoiceNote[]; hostId: string; kind: "pr"; number: number; path?: string; line?: number; text?: string };
+export type VoiceSource = {
+  ref: Required<PullRequestTarget>;
+  headSha: string;
+  files: readonly { path: string; previousPath: string | null; generated: boolean; hasPatch: boolean }[];
+  truncated: boolean;
+  ask?: { label: string; send(text: string): Promise<void> };
+  load(path: string): Promise<{ patch: string | null; stale: boolean }>;
+};
+export type VoiceGuide = { old: boolean; end: number; signal: AbortSignal };
+export type VoiceJump = { path: string; line?: number; headSha: string; draft?: { text: string; old: boolean }; guide?: VoiceGuide };
+export type VoiceContext = { source?: VoiceSource; old?: boolean; pointed?: boolean; notes?: VoiceNote[]; hostId: string; kind: "pr"; number: number; path?: string; line?: number; text?: string };
 export type PrReviewDoor = {
   openPullRequest(target: PullRequestTarget): void;
   openScreen(target: ScreenTarget): void;
-  navigateVoice(hostId: string, action: "open" | "next" | "previous", target?: PullRequestTarget): string | null;
-  getVoiceContext(readText?: ReadVoiceText): VoiceContext | null;
+  navigateVoice(hostId: string, action: "open" | "next" | "previous" | VoiceJump, target?: PullRequestTarget): string | null;
+  getVoiceContext(readText?: ReadVoiceText, positionOnly?: boolean): VoiceContext | null;
 };
 type OpenScreen = (input: ScreenTarget) => void;
 
 // Paseo keeps covered screens mounted. During a transition even two scopes can be active.
-const reviews = new Set<(readText?: ReadVoiceText) => VoiceContext | null>();
-export function registerVoiceReview(read: (readText?: ReadVoiceText) => VoiceContext | null): () => void {
+const reviews = new Set<(readText?: ReadVoiceText, positionOnly?: boolean) => VoiceContext | null>();
+export function registerVoiceReview(read: (readText?: ReadVoiceText, positionOnly?: boolean) => VoiceContext | null): () => void {
   reviews.add(read);
   return () => {
     reviews.delete(read);
@@ -48,7 +58,7 @@ export function registerVoiceReview(read: (readText?: ReadVoiceText) => VoiceCon
 
 type Navigation = { hostId: string } & (
   | { open(): string | null }
-  | { pr: Required<PullRequestTarget>; step(direction: 1 | -1): string | null }
+  | { pr: Required<PullRequestTarget>; step(direction: 1 | -1): string | null; jump?(target: VoiceJump): string | null }
 );
 const screens = new Set<Navigation>();
 export function registerVoiceNavigation(screen: Navigation) {
@@ -86,14 +96,16 @@ export function openDoor(realm: object, openScreen: OpenScreen): () => void {
       const [screen] = screens;
       if (screen.hostId !== hostId) return null;
       if (action === "open") return "open" in screen && !target ? screen.open() : null;
-      if ((action !== "next" && action !== "previous") || !("pr" in screen) || !target) return null;
+      if (!("pr" in screen) || !target) return null;
       const { host, owner, repo, number } = screen.pr;
       if (host !== target.host || owner !== target.owner || repo !== target.repo || number !== target.number) return null;
+      if (action && typeof action === "object") return screen.jump?.(action) ?? null;
+      if (action !== "next" && action !== "previous") return null;
       return screen.step(action === "next" ? 1 : -1);
     },
-    getVoiceContext(readText?: ReadVoiceText) {
+    getVoiceContext(readText?: ReadVoiceText, positionOnly?: boolean) {
       if (doors[DOOR] !== door || reviews.size !== 1) return null;
-      return [...reviews][0](readText);
+      return [...reviews][0](readText, positionOnly);
     },
     openPullRequest(target) {
       const { host = GITHUB_HOST, owner, repo, number } = (target ?? {}) as Partial<PullRequestTarget>;

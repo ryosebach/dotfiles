@@ -1,20 +1,22 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { sanitize, allowedPath, type Frame } from "../shared/context";
+import { sanitize, allowedPath, pathIssue, type Frame } from "../shared/context";
+import type { Source } from "./review-diff";
 import { activePage, chatExcerpt, fileExcerpt, reviewExcerpt, visibleDiff } from "./web";
 
 type Layout = ReturnType<PluginClientContext["workspaceLayout"]>;
 type ReviewNote = { label: string; path?: string; text: string };
-type DoorFrame = Frame & { hostId: string; workspaceId?: string; notes?: ReviewNote[] };
-type Door = { getVoiceList?(hostId: string): string | undefined; getVoiceContext?(readText?: typeof reviewExcerpt): DoorFrame | null };
+type DoorFrame = Frame & { old?: boolean; hostId: string; workspaceId?: string; source?: Source; notes?: ReviewNote[] };
+type Door = { getVoiceList?(hostId: string): string | undefined; getVoiceContext?(readText?: typeof reviewExcerpt, positionOnly?: boolean): DoorFrame | null };
 
-function door(id: string) {
+function door(id: string, positionOnly = false) {
   const registry = (globalThis as { __paseoPluginDoors?: Record<string, Door> }).__paseoPluginDoors;
-  return registry?.[id]?.getVoiceContext?.(id === "pr-review" ? reviewExcerpt : undefined);
+  return registry?.[id]?.getVoiceContext?.(id === "pr-review" && !positionOnly ? reviewExcerpt : undefined, positionOnly);
 }
 
 // Host, route, foreground screen and focused pane must agree. Never fall back
 // to a previously focused chat, a terminal title, or the text of the page.
-export function readFrame(client: Pick<PluginClientContext, "workspaceLayout">, host: string): Frame | null {
+export function readFrame(client: Pick<PluginClientContext, "workspaceLayout">, host: string,
+  waiting?: (message: string) => void, source?: (value: Source) => void, positionOnly = false): Frame | null {
   try {
     const page = activePage();
     if (!page) return null;
@@ -39,11 +41,21 @@ export function readFrame(client: Pick<PluginClientContext, "workspaceLayout">, 
       if (screen === "prs") return { kind: "prs" };
       const number = Number(new URLSearchParams(page.search).get("param.number"));
       if (screen !== "pr" || !Number.isSafeInteger(number) || number <= 0) return null;
-      const pr = door("pr-review");
+      const pr = door("pr-review", positionOnly);
       if (pr === undefined) return { kind: "pr", number };
-      if (!pr) return null;
-      if (pr.hostId !== host || pr.kind !== "pr" || pr.number !== number) return null;
-      return reviewFrame(pr, number);
+      if (!pr || pr.hostId !== host || pr.kind !== "pr" || pr.number !== number) {
+        waiting?.("前面の PR を確認できません");
+        return null;
+      }
+      if (pr.source) {
+        const params = new URLSearchParams(page.search);
+        const ref = pr.source.ref;
+        if (ref.number !== number || ref.host !== (params.get("param.host") ?? "github.com") ||
+            ref.owner !== params.get("param.owner") || ref.repo !== params.get("param.repo")) return null;
+      }
+      const frame = reviewFrame(pr, number, waiting);
+      if (frame && pr.source) source?.(pr.source);
+      return frame;
     }
     if (!workspace) return null;
     return tabFrame(client.workspaceLayout(decodeURIComponent(id)).get());
@@ -52,26 +64,55 @@ export function readFrame(client: Pick<PluginClientContext, "workspaceLayout">, 
   }
 }
 
-function reviewFrame(pr: DoorFrame, number: number): Frame | null {
-  const frame = sanitize({ kind: "pr", number, path: pr.path, line: pr.line, text: pr.text });
-  if (!frame || !pr.notes?.length) return frame;
-  // Keep the comment before the diff so a long code block cannot crowd it out.
-  // Check each unabridged excerpt before budgeting room for the other comments.
-  const notes = new Set<string>();
-  const ordered = pr.notes.slice().sort((a, b) => Number(b.path === pr.path) - Number(a.path === pr.path));
-  for (const { path, label, text } of ordered) {
-    if (path && !allowedPath(path)) continue;
-    const entry = `【${label}${path ? " " + path : ""}】\n${text}`;
-    if (!sanitize({ kind: "pr", text: entry })) return null;
-    notes.add(entry);
+function reviewFrame(pr: DoorFrame, number: number, report?: (reason: string) => void): Frame | null {
+  // The active path gates the whole sample. A rejected excerpt must not
+  // replace that check with a comment from an unrelated file.
+  const reasons = new Set<string>();
+  const skip = (reason: string) => reasons.add(reason);
+  const location = sanitize({ kind: "pr", number, path: pr.path, line: pr.line }, skip);
+  if (!location) {
+    report?.("PR 共有停止 · " + ([...reasons][0] ?? "位置を確認できません"));
+    return null;
   }
+  const visible = sanitize({ ...location, text: pr.text }, skip);
+  const frame: Frame = visible ?? { kind: "pr", number };
+  if (visible && pr.old) frame.old = true;
+  if (visible && pr.pointed) frame.pointed = true;
+
+  // A review body and each comment are independent units. Check the full
+  // text of each unit before budgeting it, including off-budget comments.
+  const notes = new Set<string>();
+  let omitted = 0;
+  const ordered = (pr.notes ?? []).slice().sort((a, b) => Number(b.path === pr.path) - Number(a.path === pr.path));
+  for (const { path, label, text } of ordered) {
+    const issue = path !== undefined && pathIssue(path, true);
+    if (issue) {
+      skip(issue);
+      omitted++;
+      continue;
+    }
+    const entry = `【${label}${path ? " " + path : ""}】\n${text}`;
+    const note = sanitize({ kind: "pr", text: entry }, skip);
+    if (!note?.text) { omitted++; continue; }
+    notes.add(note.text);
+  }
+  const removed = [!visible && "表示中の抜粋", omitted && "コメント" + omitted + "件"].filter(Boolean);
+  const reason = [...reasons].join("・");
+  if (!visible && !notes.size) {
+    report?.("PR 共有停止 · " + reason);
+    return null;
+  }
+  if (removed.length) report?.(removed.join("と") + "を除外（" + reason + "）");
   if (!notes.size) return frame;
   const shown = [...notes].slice(0, 6);
   const limit = Math.floor((frame.text ? 1350 : 1760) / shown.length) - 2;
   const lines = shown.map(note => note.length > limit ? note.slice(0, limit) + "…" : note);
   if (notes.size > shown.length) lines.push("ほかのコメントは省略");
   if (frame.text) lines.push(pr.path ? `【表示中の差分 ${pr.path}】\n${frame.text}` : frame.text);
-  return sanitize({ ...frame, text: lines.join("\n") });
+  // Recheck the composed, clipped text as well as the original units.
+  const result = sanitize({ ...frame, text: lines.join("\n") }, skip);
+  if (!result) report?.("PR 共有停止 · 結合後の抜粋を保護");
+  return result;
 }
 
 export function tabFrame(layout: ReturnType<Layout["get"]>): Frame | null {

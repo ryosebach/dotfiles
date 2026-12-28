@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { createController } from "./client/controller";
 import { PictureSettings } from "./client/settings";
+import { registerReview, showReviewError } from "./client/review";
 import { registerKeys } from "./client/shortcuts";
 import { supported, trackChat, type ReplyMode } from "./client/web";
 
@@ -16,7 +17,9 @@ function ChatAnchor({ agentId }: PluginChatFooterItemProps) {
 export default function contribute(client: PluginClientContext) {
   if (!supported()) return () => {};
   const controller = createController(client);
-  const keys = registerKeys(client, controller);
+  const review = registerReview(async () => (await client.paseo.hosts.list()).self.serverId,
+    controller, openExternalUrl, showReviewError);
+  const keys = registerKeys(client, controller, review.start);
   function TalkButton({ agentId, host, workspaceId }: PluginComposerPillItemProps) {
     const agent = useAgent(agentId);
     const current = useSyncExternalStore(controller.subscribe, controller.snapshot);
@@ -39,7 +42,7 @@ export default function contribute(client: PluginClientContext) {
     </>;
   }
   const cleanups = [
-    keys.remove,
+    keys.remove, review.remove,
     client.addSettingsScreen({ id: "pictures", title: "画面共有と画像の読み取り", icon: "Image", Component: PictureSettings }),
     client.addComposerPillItem({ id: "talk", title: "Codex と話す", Component: TalkButton }),
     client.addChatFooterItem({ id: "anchor", Component: ChatAnchor }),

@@ -2,9 +2,8 @@ import script from "./window.txt";
 import { modelName, type ReadingInfo } from "../shared/models";
 import { jpeg } from "../shared/call";
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { codexEnv } from "./codex-env";
+import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 
 type ModelEntry = { model?: string; hidden?: boolean; inputModalities?: string[]; supportedReasoningEfforts?: { reasoningEffort: string }[] };
@@ -38,11 +37,7 @@ function run(signal: AbortSignal, request?: Request): Promise<Reading | string[]
     const started = Date.now();
     signal.throwIfAborted();
     const cwd = tmpdir();
-    // A desktop daemon may start without the shell's local bin directory.
-    const local = join(homedir(), ".local", "bin");
-    const env = { ...process.env };
-    if (existsSync(join(local, "codex"))) env.PATH = [env.PATH, local].filter(Boolean).join(":");
-    const child = spawn("codex", ["app-server"], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn("codex", ["app-server"], { cwd, env: codexEnv(), stdio: ["pipe", "pipe", "ignore"] });
     const lines = createInterface({ input: child.stdout });
     const timeout = setTimeout(fail, 35_000);
     let finished = false;

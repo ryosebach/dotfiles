@@ -1,3 +1,5 @@
+import { playback, type ContextConstructor, type PlaybackInfo, type Receiver } from "./playback";
+import type { Feedback } from "./feedback";
 import type { StillState } from "./still";
 import { Platform } from "react-native";
 import { allowedPath, sanitize, type Frame } from "../shared/context";
@@ -22,7 +24,7 @@ type AudioPeer = BrowserEvents & {
   connectionState: string;
   iceGatheringState: string;
   localDescription: { sdp: string } | null;
-  ontrack: ((event: { track: AudioTrack }) => void) | null;
+  ontrack: ((event: { track: AudioTrack; receiver?: Receiver }) => void) | null;
   createDataChannel(label: string): DataChannel;
   addTrack(track: AudioTrack, stream: AudioInput): void;
   createOffer(): Promise<unknown>;
@@ -38,6 +40,7 @@ type BarNode = BrowserEvents & {
   removeAttribute(key: string): void;
   append(...nodes: BarNode[]): void;
   remove(): void;
+  replaceChildren(...nodes: BarNode[]): void;
 };
 type AudioBrowser = BrowserEvents & {
   navigator: {
@@ -51,6 +54,7 @@ type AudioBrowser = BrowserEvents & {
   RTCPeerConnection: new () => AudioPeer;
   MediaStream: new (tracks: AudioTrack[]) => unknown;
   Audio: new () => AudioOutput;
+  AudioContext?: ContextConstructor;
 };
 
 function audioBrowser(): AudioBrowser | null {
@@ -70,8 +74,9 @@ export type ReplyMode = "voice" | "text";
 type AudioOptions = {
   signal: AbortSignal;
   replyMode: ReplyMode;
+  reviewCall?: boolean;
   onUtterance(text: string): void;
-  onReply(text: string): void;
+  onReply(text: string, final?: boolean, currentTurn?: boolean): void;
   exchange(offer: string): Promise<string>;
   onReady(): void;
   onDisconnect(message: string): void;
@@ -105,6 +110,8 @@ export async function connectAudio(opts: AudioOptions) {
   // Start silent *before* attaching the remote stream, including when an
   // answer arrives early. Keep consuming the stream so no old speech is queued.
   speaker.muted = opts.replyMode === "text";
+  let silent = speaker.muted;
+  let output: ReturnType<typeof playback> | undefined;
   const peer = new host.RTCPeerConnection();
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -112,7 +119,10 @@ export async function connectAudio(opts: AudioOptions) {
   let ready = false;
   let playing = false;
 
-  return new Promise<{ mute(muted: boolean): void; reply(mode: ReplyMode): void }>((resolve, reject) => {
+  return new Promise<{
+    mute(muted: boolean): void; reply(mode: ReplyMode): void;
+    diagnostics(): Promise<PlaybackInfo | undefined>; togglePlayback(): Promise<void>;
+  }>((resolve, reject) => {
     const timer = setTimeout(() => close("接続に時間がかかっています。もう一度お試しください。"), 45_000);
     const cancel = () => close();
     function close(reason?: string) {
@@ -123,8 +133,8 @@ export async function connectAudio(opts: AudioOptions) {
       input?.getTracks().forEach((track) => track.stop());
       peer.ontrack = null;
       peer.close();
-      speaker.pause();
-      speaker.srcObject = null;
+      if (output) output.close();
+      else { speaker.pause(); speaker.srcObject = null; }
       if (!ready) reject(reason ? new Error(reason) : cancelled());
       else if (reason) opts.onDisconnect(reason);
     }
@@ -148,6 +158,7 @@ export async function connectAudio(opts: AudioOptions) {
       const channel = peer.createDataChannel("oai-events");
       let turnId: string | undefined;
       let partial = "";
+      let currentTurn = false;
       const heard = new Set<string>();
       channel.addEventListener("message", ({ data }) => {
         if (signal.aborted || typeof data !== "string" || data.length > 128_000) return;
@@ -157,7 +168,9 @@ export async function connectAudio(opts: AudioOptions) {
           const { id, transcript } = event.turn;
           if (typeof id !== "string" || !id || heard.has(id)) return;
           heard.add(id);
-          if (ready && mic.enabled && !mic.muted && typeof transcript === "string") opts.onUtterance(transcript);
+          if (typeof transcript !== "string" || !transcript.trim()) return;
+          currentTurn = false;
+          if (ready && mic.enabled && !mic.muted) opts.onUtterance(transcript);
           return;
         }
         // The user and assistant streams can overlap. Never append a fragment
@@ -166,12 +179,13 @@ export async function connectAudio(opts: AudioOptions) {
           if (!turnId || event.turn_id !== turnId || typeof event.delta !== "string") return;
           if (partial.length + event.delta.length > 32_000) return;
           partial += event.delta;
-          if (partial.trim()) opts.onReply(partial.trim());
+          if (partial.trim()) opts.onReply(partial.trim(), false, currentTurn);
           return;
         }
         if (event?.turn?.role !== "assistant") return;
         const text = event.turn.transcript || event.turn.text;
         if (event.type === "turn.created") {
+          currentTurn = true;
           turnId = typeof event.turn.id === "string" ? event.turn.id : undefined;
           partial = typeof text === "string" ? text : "";
         } else if (event.type === "turn.done") {
@@ -179,7 +193,8 @@ export async function connectAudio(opts: AudioOptions) {
           turnId = undefined;
           partial = "";
         } else return;
-        if (typeof text === "string" && text.trim()) opts.onReply(text.trim());
+        if (typeof text === "string" && text.trim()) opts.onReply(text.trim(), event.type === "turn.done", currentTurn);
+        if (event.type === "turn.done") currentTurn = false;
       }, { signal });
       const report = () => opts.onMic(mic.enabled && !mic.muted);
       const mute = (muted: boolean) => {
@@ -198,7 +213,15 @@ export async function connectAudio(opts: AudioOptions) {
         if (signal.aborted) return;
         clearTimeout(timer);
         ready = true;
-        resolve({ mute, reply(mode) { if (!signal.aborted) speaker.muted = mode === "text"; } });
+        resolve({
+          mute,
+          reply(mode) {
+            silent = mode === "text";
+            if (!signal.aborted) output?.mute(silent);
+          },
+          async diagnostics() { if (!signal.aborted) return output?.info(); },
+          async togglePlayback() { if (!signal.aborted) await output?.toggle(); },
+        });
       };
       mic.addEventListener("ended", () => close("マイクとの接続が切れました。"), { signal });
       mic.addEventListener("mute", report, { signal });
@@ -210,13 +233,18 @@ export async function connectAudio(opts: AudioOptions) {
         if (["failed", "closed", "disconnected"].includes(peer.connectionState)) disconnected();
         else check();
       }, { signal });
-      peer.ontrack = ({ track }) => {
-        track.addEventListener("ended", disconnected, { signal });
-        speaker.srcObject = new host.MediaStream([track]);
-        speaker.play().then(() => {
+      peer.ontrack = ({ track, receiver }) => {
+        if (signal.aborted) return;
+        playing = false;
+        output?.close();
+        const next = output = playback(host.AudioContext, speaker, new host.MediaStream([track]),
+          receiver, silent, !!opts.reviewCall, playbackFailed);
+        track.addEventListener("ended", () => { if (output === next) disconnected(); }, { signal });
+        next.start().then(() => {
+          if (output !== next || signal.aborted) return;
           playing = true;
           check();
-        }, playbackFailed);
+        }, () => { if (output === next) playbackFailed(); });
       };
       peer.addTrack(mic, stream);
       const offer = await peer.createOffer();
@@ -240,9 +268,12 @@ export async function connectAudio(opts: AudioOptions) {
 
 type CallState = {
   title: string; phase: string; mic: boolean; sharing: boolean; context: string; detail: string;
-  mode: ReplyMode; reply: string; notice: string; still: StillState;
+  mode: ReplyMode; reply: string; notice: string; canShareHere?: boolean; canGuide?: boolean; guide?: string; canFeedback?: boolean; feedback?: Feedback; still: StillState;
 };
-type BarActions = { astra(): void; sendPicture(): void; retake(): void; cancelPicture(): void; stop(): void; toggleMic(): void; toggleShare(): void; toggleReply(): void };
+type BarActions = {
+  diagnostics(): Promise<PlaybackInfo | undefined>;
+  togglePlayback(): Promise<void>;
+  shareHere(): void; openFeedback(): void; closeFeedback(result?: string): void; previousGuide(): void; startGuide(): void; nextGuide(): void; stopGuide(): void; astra(): void; sendPicture(): void; retake(): void; cancelPicture(): void; stop(): void; toggleMic(): void; toggleShare(): void; toggleReply(): void };
 
 // Paseo's composer and header controls disappear on other screens. Keep the stop button
 // on the page itself, outside any panel or modal that may be hidden during navigation.
@@ -294,11 +325,28 @@ const callStyles = `
 [data-codex-talk] .info { border-top: 1px solid var(--line); margin-top: 7px; padding: 8px; overflow-wrap: anywhere }
 [data-codex-talk] .info div { white-space: pre-wrap; user-select: text; height: min(145px, 30vh); overflow: auto }
 [data-codex-talk] .info button { margin-top: 8px; padding: 4px 8px }
+[data-codex-talk] .quality { display: block; margin-top: 8px; color: var(--muted); font-size: 12px }
+[data-codex-talk] .quality[hidden] { display: none }
+[data-codex-talk] .output { margin-left: 6px; color: var(--active) }
 [data-codex-talk] .reply {
   margin: 6px 4px 3px; padding: 9px 12px; color: var(--fg); background: var(--soft);
   border-radius: 10px; font-size: 15px; line-height: 1.6; max-height: 22vh;
   white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; user-select: text;
 }
+[data-codex-talk] .guide:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; margin-top:6px; background:var(--tint); color:var(--active); border-radius:10px }
+[data-codex-talk] .guide span { flex:1; min-width:110px; overflow-wrap:anywhere }
+[data-codex-talk] .guide { flex-wrap:wrap }
+[data-codex-talk] .guide[data-active=true] { background:#6634cc; color:white }
+[data-codex-talk] .guide[data-active=true] button { color:var(--fg) }
+[data-codex-talk] .feedback:not([hidden]) { display:grid; gap:8px; padding:10px 6px; border-top:1px solid var(--line); margin-top:6px }
+[data-codex-talk] .feedback :is(input,textarea,select) { width:100%; min-width:0; box-sizing:border-box; padding:7px; font:inherit; background:var(--base); color:inherit; border:1px solid var(--line); border-radius:7px }
+[data-codex-talk] .feedback button:disabled { opacity:.5 }
+[data-codex-talk] .feedback .primary { color:white; background:#6634cc }
+[data-codex-talk] .feedback .row { flex-wrap:wrap }
+[data-codex-talk] [hidden] { display:none !important }
+[data-codex-talk] .feedback .row input { flex:1 }
+[data-codex-talk] .feedback .hint { overflow-wrap:anywhere; color:var(--muted) }
+[data-codex-talk] .guide button { flex:none; padding:4px 8px; background:var(--base) }
 [data-codex-talk] .still img { width: 100%; max-height: 40vh; object-fit: contain; border-radius: 6px }
 [data-codex-talk][data-zoom=true] { width: calc(100vw - 20px) }
 [data-codex-talk][data-zoom=true] .still img { max-height: 65vh }
@@ -338,8 +386,36 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
   const panel = node("div", "info");
   const full = node("div");
   panel.hidden = true;
+  const quality = node("span", "quality");
+  quality.hidden = true;
+  let refresh: ReturnType<typeof setTimeout> | undefined;
+  let epoch = 0;
+  let changing = false;
+  const output = button(() => {
+    if (changing || panel.hidden || output.hidden) return;
+    changing = true;
+    output.textContent = "切り替え中…";
+    void actions.togglePlayback().catch(() => {}).finally(() => {
+      changing = false;
+      if (!lifetime.signal.aborted) void measure();
+    });
+  }, "output");
+  output.hidden = true;
+  async function measure() {
+    const current = ++epoch;
+    clearTimeout(refresh);
+    if (panel.hidden || changing || !actions.diagnostics) return;
+    const reading = await actions.diagnostics().catch(() => undefined);
+    if (lifetime.signal.aborted || current !== epoch || changing || panel.hidden) return;
+    quality.hidden = !reading;
+    if (reading) quality.textContent = "再生 " + reading.label + "　" + reading.stats;
+    output.hidden = !reading?.alternate;
+    if (reading?.alternate) output.textContent = "「" + reading.alternate + "」に切り替え";
+    refresh = setTimeout(measure, 2000);
+  }
   const summary = button(() => {
     panel.hidden = !panel.hidden;
+    void measure();
     summary.setAttribute("aria-expanded", String(!panel.hidden));
   }, "summary");
   summary.setAttribute("aria-expanded", "false");
@@ -359,7 +435,7 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
     move.textContent = bottom ? "画面上に移す" : "画面下に移す";
   });
   move.textContent = "画面下に移す";
-  panel.append(full, move);
+  panel.append(full, quality, move, output);
   row.append(summary, mode, mic, share, stop);
   const notice = node("div", "info");
   notice.setAttribute("role", "status");
@@ -388,7 +464,119 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
   still.append(image, hint, controls);
   still.hidden = true;
   let shown: string | undefined;
-  root.append(sheet, row, reply, panel, notice, still);
+  const edit = button(actions.openFeedback);
+  edit.textContent = "改善点を残す";
+  const editor = node("div", "feedback");
+  editor.hidden = true;
+  let current: Feedback | undefined;
+  function showFeedback(data?: Feedback) {
+    if (data === current) return;
+    current = data;
+    editor.hidden = !data;
+    editor.replaceChildren();
+    if (!data) return;
+    const field = (tag: string, label: string) => {
+      const el = node(tag) as BarNode & { value: string; disabled: boolean };
+      el.setAttribute("aria-label", label);
+      return el;
+    };
+    const caption = node("strong");
+    caption.textContent = "改善点を残す · 送信前に確認";
+    const body = field("textarea", "改善点の本文");
+    body.setAttribute("rows", "4");
+    body.setAttribute("maxlength", "4000");
+    body.value = data.text;
+    const choices = node("div", "row");
+    const mine = button(() => { body.value = data.text; });
+    const theirs = button(() => { body.value = data.lastReply.slice(0, 4000); });
+    mine.textContent = "自分の直前の発言";
+    theirs.textContent = "直前の返答";
+    choices.append(mine, theirs);
+    const destination = field("select", "残す場所");
+    const chats = field("select", "チャットの宛先");
+    const option = (value: string, title: string) => {
+      const el = node("option");
+      el.setAttribute("value", value);
+      el.textContent = title;
+      return el;
+    };
+    destination.append(option("chat", "指定したチャット"));
+    if (data.ask) destination.append(option("review", data.ask));
+    if (data.line) destination.append(option("line", "行コメントの下書き（GitHub）"));
+    const search = node("div", "row");
+    const query = field("input", "チャット名を検索");
+    query.setAttribute("placeholder", "チャット名で検索");
+    query.setAttribute("maxlength", "100");
+    let serial = 0;
+    async function load() {
+      const turn = ++serial;
+      chats.replaceChildren(option("", "読み込み中…"));
+      try {
+        const rows = await data!.chats(query.value);
+        if (turn !== serial || data !== current) return;
+        chats.replaceChildren(option("", rows.length ? "チャットを選択" : "候補なし"), ...rows.map(r => option(r.id, r.title)));
+      } catch { if (turn === serial) chats.replaceChildren(option("", "読み込めません。再検索してください")); }
+    }
+    const find = button(() => void load());
+    find.textContent = "検索";
+    search.append(query, find);
+    const description = node("div", "hint");
+    const footer = node("div", "row");
+    const error = node("div", "hint");
+    const cancel = button(() => actions.closeFeedback());
+    cancel.textContent = "閉じる";
+    let busy = false;
+    const submit = button(async () => {
+      if (current !== data || busy) return;
+      const dest = destination.value;
+      if (!body.value.trim() || (dest === "chat" && !chats.value)) { error.textContent = "宛先と本文を確認してください"; return; }
+      if (dest !== "chat" && dest !== "review" && dest !== "line") return;
+      busy = true;
+      footer.setAttribute("inert", "");
+      editor.setAttribute("inert", "");
+      error.textContent = "処理中…";
+      try {
+        const result = await data.submit(dest, body.value, chats.value);
+        if (current === data) actions.closeFeedback(result);
+      } catch (e) {
+        error.textContent = e instanceof Error ? e.message.split(" requestType=")[0] : "送信できませんでした";
+      } finally {
+        footer.removeAttribute("inert");
+        editor.removeAttribute("inert");
+        busy = false;
+      }
+    }, "primary");
+    const update = () => {
+      const chat = destination.value === "chat";
+      const line = destination.value === "line";
+      search.hidden = chats.hidden = !chat;
+      description.textContent = chat ? "選んだチャットに本文だけを送ります。通話を終了すると未送信の内容は消えます。" +
+        (data.review && !data.line ? " 行コメントは対象行にマウスを置いてから開いてください。" : "")
+        : data.review + (line ? " · " + data.line + "。コメント欄で確認してからレビューを送信します。" : " に本文だけを送ります。");
+      submit.textContent = chat ? "チャットに送信" : line ? "行コメント欄へ転記" : "エージェントに送信";
+      error.textContent = "";
+    };
+    destination.addEventListener("change", update, { signal: lifetime.signal });
+    footer.append(submit, cancel);
+    editor.append(caption, choices, body, destination, search, chats, description, error, footer);
+    update();
+    void load();
+  }
+  const guide = node("div", "guide");
+  const place = node("span");
+  const startGuide = button(actions.startGuide);
+  startGuide.textContent = "自動移動を開始";
+  const prevGuide = button(actions.previousGuide);
+  prevGuide.textContent = "前の箇所";
+  const nextGuide = button(actions.nextGuide);
+  nextGuide.textContent = "次の箇所";
+  const cancelGuide = button(actions.stopGuide);
+  cancelGuide.textContent = "自動移動を止める";
+  guide.hidden = true;
+  const here = button(actions.shareHere);
+  here.textContent = "表示範囲を送る";
+  guide.append(place, startGuide, prevGuide, nextGuide, cancelGuide, edit, here);
+  root.append(sheet, row, reply, panel, notice, editor, guide, still);
   host.document.body.append(root);
 
   return {
@@ -398,6 +586,14 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
       context.textContent = state.context;
       notice.textContent = state.notice;
       notice.hidden = !state.notice;
+      showFeedback(state.feedback);
+      here.hidden = !state.canShareHere;
+      guide.hidden = !!state.feedback || (!state.canShareHere && !state.guide && !state.canGuide && !state.canFeedback);
+      guide.setAttribute("data-active", String(!!state.guide));
+      edit.hidden = !state.canFeedback;
+      startGuide.hidden = !!state.guide || !state.canGuide;
+      prevGuide.hidden = nextGuide.hidden = cancelGuide.hidden = !state.guide;
+      place.textContent = state.guide ? "解説中 · " + state.guide : state.canGuide ? "解説に合わせて差分を表示" : "PR レビュー";
       const { preview, progress, pinned, reading } = state.still ?? {};
       still.hidden = !preview && !progress && !pinned;
       if (shown !== preview?.data) {
@@ -434,6 +630,7 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
     },
     remove() {
       lifetime.abort();
+      clearTimeout(refresh);
       root.remove();
     },
   };

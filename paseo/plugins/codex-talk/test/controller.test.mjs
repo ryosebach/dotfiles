@@ -8,6 +8,7 @@ import { call } from "../shared/call.ts";
 const first = randomUUID();
 const other = randomUUID();
 const pr = { kind: "pr", number: 4, path: "index.ts", line: 24, text: "りんご" };
+const place = { kind: "pr", number: pr.number };
 const job = { kind: "job", number: 6, text: "みかん" };
 
 // Drive the real screen sampler and heartbeat. Only the browser and the RPC transport are fakes.
@@ -38,7 +39,12 @@ function app(t) {
       return { page: "home", kind, data: "/9j/AAAA" };
     },
     nativePreview: (_, signal, capture) => capture(),
-    readFrame(_, host) { a.reads.push(host); return a.frame && { ...a.frame }; },
+    readFrame(_, host, waiting, source) {
+      a.reads.push(host);
+      if (a.reason) waiting?.(a.reason);
+      if (a.source) source?.(a.source);
+      return a.frame && { ...a.frame };
+    },
     mountBar(actions) {
       const bar = { ...actions, removed: 0, update(state) { this.state = state; }, remove() { this.removed++; } };
       a.bars.push(bar);
@@ -95,8 +101,8 @@ test("the mic and sharing switch independently, with the actual shared excerpt i
   await a.tick();
   assert.equal(a.bar.state.mic, false);
   assert.equal(a.bar.state.sharing, true);
-  assert.match(a.bar.state.context, /PR 4 index\.ts 24 行目/);
-  assert.match(a.bar.state.detail, /りんご/);
+  assert.match(a.bar.state.context, /PR 4$/);
+  assert.doesNotMatch(a.bar.state.detail, /りんご/);
   a.bar.toggleMic();
   a.bar.toggleShare();
   assert.equal(a.bar.state.mic, true);
@@ -106,7 +112,7 @@ test("the mic and sharing switch independently, with the actual shared excerpt i
   a.frame = job;
   await a.tick(5000);
   assert.equal(a.reads.length, reads);
-  assert.deepEqual(a.updates(), [pr, null]);
+  assert.deepEqual(a.updates(), [place, null]);
 });
 
 test("rapid navigation skips transient frames, coalesces identical frames and clears excluded screens", async (t) => {
@@ -117,19 +123,19 @@ test("rapid navigation skips transient frames, coalesces identical frames and cl
   assert.deepEqual(a.updates(), []);
   await a.tick(1);
   await a.tick(1080);
-  assert.deepEqual(a.updates(), [pr]);
+  assert.deepEqual(a.updates(), [place]);
   a.frame = { kind: "chat", text: "一瞬だけ" };
   await a.tick();
   assert.doesNotMatch(a.bar.state.detail, /りんご|一瞬だけ/);
   a.frame = job;
   await a.tick();
-  assert.deepEqual(a.updates(), [pr]);
+  assert.deepEqual(a.updates(), [place]);
   await a.tick();
   assert.match(a.bar.state.detail, /みかん/);
   a.frame = null;
   await a.tick();
   await a.tick(1080);
-  assert.deepEqual(a.updates(), [pr, job, null]);
+  assert.deepEqual(a.updates(), [place, job, null]);
   assert.doesNotMatch(a.bar.state.detail, /みかん/);
   assert.equal(a.bar.state.sharing, true);
   assert.equal(a.calls.snapshot(), first);
@@ -162,10 +168,10 @@ test("switching off while an update is in flight clears it after delivery withou
   await a.tick();
   a.bar.toggleShare();
   await a.tick(2000);
-  assert.deepEqual(a.updates(), [pr]);
+  assert.deepEqual(a.updates(), [place]);
   pending.resolve();
   await flush();
-  assert.deepEqual(a.updates(), [pr, null]);
+  assert.deepEqual(a.updates(), [place, null]);
   assert.equal(a.bar.state.sharing, false);
   assert.doesNotMatch(a.bar.state.detail, /りんご/);
 });
@@ -341,7 +347,7 @@ test("a spoken request previews locally; only a second explicit command shares o
   a.bar.cancelPicture();
   await a.tick();
   await a.tick();
-  assert.deepEqual(a.updates().at(-1), pr);
+  assert.deepEqual(a.updates().at(-1), place);
 });
 
 test("a native retake goes back to preview; navigation, muting or sharing off invalidate it", async t => {
@@ -384,7 +390,7 @@ test("sharing off aborts a read; its late result cannot replace the live text", 
   await a.tick();
   await a.tick();
   assert.equal(a.bar.state.still.pinned, false);
-  assert.deepEqual(a.updates(), [pr]);
+  assert.deepEqual(a.updates(), [place]);
 });
 
 test("a preview times out and a late confirmation sends no image", async t => {
@@ -409,13 +415,13 @@ test("text starts only on connection and continues across mute, without any imag
   a.bar.toggleMic();
   await a.audio.onUtterance("この画像を見て");
   await a.tick();
-  assert.deepEqual(a.updates(), [pr]);
+  assert.deepEqual(a.updates(), [place]);
   assert.equal(a.shots, undefined);
   a.bar.toggleMic();
   assert.equal(a.bar.state.mic, true);
   a.bar.toggleShare();
   await a.tick();
-  assert.deepEqual(a.updates(), [pr, null]);
+  assert.deepEqual(a.updates(), [place, null]);
 });
 
 test("an explicit repeat sends only the previous image, overrides once, and forgets on sharing off", async t => {
@@ -442,4 +448,336 @@ test("an explicit repeat sends only the previous image, overrides once, and forg
   a.bar.toggleShare();
   await say("さっきの画像をアストラでもう一回");
   assert.equal(photos().length, 3);
+});
+
+test("a temporary call follows the PR list into a diff and explains skipped samples locally", async t => {
+  const a = app(t);
+  a.handle = data => data.action === "start" ? { answer: "answer", shareText: true } : undefined;
+  a.frame = { kind: "prs" };
+  await a.start("pr-review");
+  await a.tick();
+  assert.equal(a.bar.state.context, "PR 一覧");
+  a.frame = null;
+  a.reason = "前面の PR を確認できません";
+  await a.tick();
+  assert.equal(a.bar.state.context, a.reason);
+  a.reason = "安全チェックで PR の共有を一時停止中";
+  await a.tick();
+  assert.equal(a.bar.state.context, a.reason);
+  a.reason = "";
+  a.frame = pr;
+  await a.tick(720);
+  assert.match(a.bar.state.context, /PR 4$/);
+  assert.deepEqual(a.updates(), [{ kind: "prs" }, null, place]);
+  assert.ok(a.requests.every(r => r.agentId === "pr-review"));
+});
+
+test("PR background delivery follows the switch and never posts a late patch after sharing stops", async t => {
+  const a = app(t);
+  const pending = Promise.withResolvers();
+  let loads = 0;
+  a.source = {
+    ref: { host: "github.com", owner: "sample", repo: "project", number: pr.number },
+    headSha: "a".repeat(40), files: [{ path: "index.ts", hasPatch: true }], truncated: false,
+    load() { loads++; return pending.promise; },
+  };
+  await a.start("pr-review");
+  await a.tick(720);
+  assert.equal(loads, 0);
+  a.bar.toggleShare();
+  await a.tick();
+  assert.equal(loads, 1);
+  a.bar.toggleShare();
+  pending.resolve({ patch: "+late", stale: false });
+  await flush();
+  assert.ok(!a.actions().includes("review"));
+  a.bar.toggleShare();
+  await a.tick();
+  assert.match(a.bar.state.context, /PR 差分 1\/1/);
+  a.frame = { ...pr, line: 33 };
+  await a.tick(720);
+  assert.equal(a.actions().filter(action => action === "review").length, 1);
+  assert.equal(a.updates().at(-1).line, undefined);
+  await a.audio.onUtterance("今ここを見て");
+  await flush();
+  assert.equal(a.updates().at(-1).line, 33);
+});
+
+function reviewApp(t) {
+  const a = app(t);
+  const location = { pathname: "/h/local/plugin/pr-review/surface/pr", search: "?param.owner=x&param.repo=y&param.number=4" };
+  const document = { hasFocus: () => true, querySelectorAll: () => [] };
+  const moves = [];
+  const review = { navigateVoice(_, action) { moves.push(action); return "index.ts 24 行目"; } };
+  Object.assign(globalThis, { document, location, __paseoPluginDoors: { "pr-review": review } });
+  t.after(() => { delete globalThis.location; delete globalThis.document; delete globalThis.__paseoPluginDoors; });
+  const source = a.source = {
+    ref: { host: "github.com", owner: "x", repo: "y", number: 4 },
+    headSha: "a".repeat(40), files: [{ path: "index.ts", hasPatch: true }], truncated: false,
+    async load() { return { patch: "@@ -0,0 +24,2 @@\n+a\n+b", stale: false }; },
+  };
+  return { a, source, moves };
+}
+
+test("PR cursor movement during playback stays local until a pointing utterance or button press", async t => {
+  const { a } = reviewApp(t);
+  await a.start("pr-review");
+  a.bar.toggleShare();
+  await a.tick();
+  assert.equal(a.bar.state.canShareHere, true);
+  for (let line = 1; line <= 16; line++) {
+    a.frame = { ...pr, line, pointed: true, text: "メモ" + line };
+    a.audio.onReply("ここは" + line, false, true);
+    await a.tick(1080);
+  }
+  for (const text of ["ありがとう", "ここまでありがとう", "ここを送らないで", "ここは共有しないで", "カーソルを動かすと音が途切れる", "PR全体を説明して"]) {
+    await a.audio.onUtterance(text);
+  }
+  await flush();
+  assert.deepEqual(a.updates(), [{ ...place, review: 1 }]);
+  assert.equal(a.actions().filter(action => action === "review").length, 1);
+  assert.doesNotMatch(a.bar.state.detail, /メモ/);
+  a.frame = { ...pr, line: 17, pointed: true, text: "指摘の本文" };
+  await a.audio.onUtterance("今、ここを見て。");
+  await flush();
+  assert.deepEqual(a.updates().at(-1), { ...a.frame, review: 1 });
+  assert.match(a.bar.state.detail, /指定箇所 1/);
+  assert.match(a.bar.state.detail, /最後に送った位置 .*17 行目\n指摘の本文/);
+  a.frame = pr;
+  await a.tick(1440);
+  assert.equal(a.updates().length, 2);
+  await a.audio.onUtterance("このコメントの意味は？");
+  await flush();
+  a.bar.shareHere();
+  await flush();
+  assert.equal(a.updates().length, 4);
+  assert.equal(a.updates().at(-1).line, 24);
+  a.bar.toggleShare();
+  await flush();
+  assert.doesNotMatch(a.bar.state.detail, /りんご|指摘/);
+  assert.equal(a.updates().at(-1), null);
+});
+
+test("on-demand PR snapshots respect the active revision, failed safety checks and queued cancellation", async t => {
+  const { a, source } = reviewApp(t);
+  await a.start("pr-review");
+  a.bar.toggleShare();
+  await a.tick();
+  a.source = { ...source, headSha: "b".repeat(40) };
+  a.bar.shareHere();
+  a.source = source;
+  a.frame = null;
+  a.reason = "PR 共有停止";
+  a.bar.shareHere();
+  assert.match(a.bar.state.notice, /共有停止/);
+  a.frame = pr;
+  a.reason = "";
+  a.bar.shareHere();
+  a.bar.toggleShare();
+  a.bar.shareHere();
+  await flush();
+  assert.deepEqual(a.updates(), [{ ...place, review: 1 }, null]);
+});
+
+test("only a requested explanation follows the current streamed reply; stop, mute, sharing off and navigation cancel", async t => {
+  const { a, source, moves } = reviewApp(t);
+  await a.start("pr-review");
+  a.bar.toggleShare();
+  await a.tick();
+  const ask = () => a.audio.onUtterance("ここを解説して");
+  const answer = "index.tsの24〜25行目";
+  a.audio.onReply(answer, false, true);
+  assert.equal(moves.length, 0);
+  await ask();
+  assert.equal(moves.length, 1); // No reply yet.
+  a.audio.onReply("index.tsの25行目", false, false);
+  a.audio.onReply("ジョブ一覧を開いて", false, true);
+  assert.equal(moves.length, 1);
+  a.audio.onReply(answer, false, true);
+  await a.audio.onUtterance("  ");
+  a.audio.onReply(answer + "の定数です。", true, true);
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].line, 24);
+  assert.equal(moves[0].guide.signal.aborted, false);
+  a.bar.stopGuide();
+  assert.equal(moves[0].guide.signal.aborted, true);
+  assert.equal(a.bar.state.guide, undefined);
+  a.audio.onReply("index.tsの25行目", true, true);
+  assert.equal(moves.length, 1);
+  await ask();
+  a.audio.onReply(answer, true);
+  await a.tick(30000);
+  assert.ok(moves.at(-1).guide.signal.aborted);
+  await ask();
+  a.audio.onReply(answer);
+  a.bar.toggleMic();
+  assert.ok(moves.at(-1).guide.signal.aborted);
+  a.bar.toggleMic();
+  await ask();
+  a.source = { ...source, headSha: "b".repeat(40) };
+  a.audio.onReply("index.tsの25行目");
+  assert.equal(moves.length, 4);
+  assert.ok(moves.at(-1).guide.signal.aborted);
+  a.source = source;
+  await ask();
+  a.audio.onReply(answer);
+  a.bar.toggleShare();
+  assert.equal(moves.length, 5);
+  assert.ok(moves.at(-1).guide.signal.aborted);
+  assert.equal(a.bar.state.phase, "通話中");
+});
+
+test("a guide requested before the first stable sample waits for delivery; changing PR or cancelling discards it", async t => {
+  const { a, moves } = reviewApp(t);
+  let pending = Promise.withResolvers();
+  a.source.load = () => pending.promise;
+  const patch = { patch: "@@ -23 +23,2 @@\n line\n+added", stale: false };
+  await a.start("pr-review");
+  a.bar.toggleShare();
+  await a.audio.onUtterance("移動しながら喋って");
+  assert.match(a.bar.state.guide, /準備/);
+  await a.tick();
+  assert.equal(moves.length, 0);
+  a.bar.stopGuide();
+  pending.resolve(patch);
+  await flush();
+  assert.equal(moves.length, 0);
+  assert.equal(a.bar.state.canGuide, true);
+  a.bar.toggleShare();
+  await flush();
+  pending = Promise.withResolvers();
+  a.bar.toggleShare();
+  await a.audio.onUtterance("解説して");
+  await a.tick();
+  a.source = { ...a.source, headSha: "f".repeat(40) };
+  await a.tick();
+  pending.resolve(patch);
+  await a.tick();
+  assert.equal(moves.length, 0);
+  assert.equal(a.bar.state.guide, undefined);
+  a.bar.toggleShare();
+  await flush();
+  a.bar.toggleShare();
+  await a.audio.onUtterance("コードを見せながら教えて");
+  await a.tick();
+  assert.deepEqual(moves.map(m => m.line), [24]);
+});
+
+test("button follows across replies, moves to the next change and clears the mark even without a spoken citation", async t => {
+  const { a, source, moves } = reviewApp(t);
+  source.files.push({ path: "other.ts", hasPatch: true });
+  await a.start("pr-review");
+  a.bar.startGuide();
+  assert.equal(moves.length, 0);
+  a.bar.toggleShare();
+  await a.tick();
+  a.bar.startGuide();
+  assert.equal(moves[0].path, "index.ts");
+  await a.audio.onUtterance("何が変わった？");
+  a.audio.onReply("差分を見ていきましょう", true);
+  await a.tick(13000);
+  assert.ok(!moves[0].guide.signal.aborted);
+  a.bar.nextGuide();
+  assert.equal(moves[1].path, "other.ts");
+  await a.audio.onUtterance("自動移動を止めて");
+  assert.ok(moves[1].guide.signal.aborted);
+  assert.equal(a.bar.state.guide, undefined);
+  a.bar.startGuide();
+  await a.audio.onUtterance("次の箇所へ");
+  assert.equal(moves.at(-1).path, "other.ts");
+});
+
+test("temporary feedback is editable and never sent by a transcript or an assistant turn", async t => {
+  const a = app(t);
+  await a.start("pr-review");
+  await a.audio.onUtterance("行の色をもっと濃くしたい");
+  a.audio.onReply("改善点を残して", true);
+  assert.equal(a.bar.state.feedback, undefined);
+  await a.audio.onUtterance("改善点を残して");
+  const pending = a.bar.state.feedback;
+  assert.equal(pending.text, "行の色をもっと濃くしたい");
+  await a.audio.onUtterance("チャットに送って");
+  assert.deepEqual(a.actions(), ["start"]);
+  const target = randomUUID();
+  await pending.submit("chat", "色を見直して", target);
+  assert.equal(a.requests.at(-1).target, target);
+  assert.equal(a.requests.at(-1).body, "色を見直して");
+  a.bar.closeFeedback();
+  assert.equal(a.bar.state.feedback, undefined);
+  await assert.rejects(pending.submit("chat", "追加", target));
+  a.calls.stop();
+  await a.start();
+  a.bar.openFeedback();
+  assert.equal(a.bar.state.feedback, undefined);
+});
+
+test("automated narration across distant rows sends no extra screen context or PR patches", async t => {
+  const { a, moves, source } = reviewApp(t);
+  source.load = async () => ({ patch: "@@ -0,0 +1,2 @@\n+a\n+b\n@@ -1198,0 +1199,2 @@\n+x\n+y", stale: false });
+  await a.start("pr-review");
+  assert.equal(a.audio.reviewCall, true);
+  a.bar.toggleShare();
+  await a.tick();
+  await a.audio.onUtterance("この差分全体を順番に解説して");
+  let reply = "";
+  for (const point of [1, 2, 1, 2]) {
+    reply += !reply ? "まず、インデックスでは初期設定を変えます。"
+      : "次に、" + (point === 1 ? 1 : 1199) + "行目では、この行を見てください。";
+    a.audio.onReply(reply, false, true);
+    a.frame = { ...pr, pointed: true, line: moves.at(-1).line };
+    await a.tick(2160);
+  }
+  assert.deepEqual(moves.map(m => m.line), [1, 1199, 1, 1199]);
+  assert.deepEqual(a.actions(), ["start", "update", "review", "check", "check"]);
+  assert.match(a.bar.state.detail, /画面 1 · PR 差分 1 · 指定箇所 0 · 解除 0/);
+  await a.audio.onUtterance("今ここを見て");
+  await flush();
+  assert.equal(a.updates().at(-1).line, 1199);
+  assert.match(a.bar.state.detail, /指定箇所 1/);
+});
+
+test("a natural tour introduction can lead an ephemeral review without turn.done from the user; stopping blocks late cues", async t => {
+  const { a, moves, source } = reviewApp(t);
+  source.load = async () => ({ patch: "@@ -0,0 +1,2 @@\n+a\n+b\n@@ -1198,0 +1199,2 @@\n+x\n+y", stale: false });
+  await a.start("pr-review");
+  a.bar.toggleShare();
+  await a.tick();
+  a.audio.onReply("ポイント4、範囲外です。", false, true);
+  a.audio.onReply("まず、インデックスでは", false, false);
+  a.audio.onReply("まず、インデックスの1行", false, true);
+  assert.equal(moves.length, 0);
+  a.audio.onReply("まず、インデックスでは画面を準備します。", false, true);
+  a.audio.onReply("まず、インデックスでは画面を準備します。次に、1199行目では長さを確認します。", true, true);
+  assert.deepEqual(moves.map(m => [m.line, m.guide.end]), [[1, 2], [1199, 1199]]);
+  await flush();
+  assert.doesNotMatch(a.bar.state.guide, /ポイント/);
+  a.bar.previousGuide();
+  assert.equal(moves.at(-1).line, 1);
+  a.bar.stopGuide();
+  a.audio.onReply("続いてインデックスの1199行目では", true, true);
+  assert.equal(moves.length, 3);
+  await a.audio.onUtterance("もう一度解説して");
+  assert.equal(moves.length, 4);
+  a.calls.stop();
+  await a.start();
+  a.bar.toggleShare();
+  await a.tick();
+  a.audio.onReply("まず、インデックスの1199行目では", true, true);
+  assert.equal(moves.length, 4);
+});
+
+test("a partial PR exclusion changes the call bar without changing the shared bytes", async t => {
+  const a = app(t);
+  await a.start("pr-review");
+  a.bar.toggleShare();
+  await a.tick();
+  a.reason = "コメント1件を除外（認証情報の疑い）";
+  await a.tick();
+  assert.match(a.bar.state.context, /コメント1件を除外.*PR 4/);
+  assert.ok(a.bar.state.detail.includes(a.reason));
+  assert.deepEqual(a.updates(), [place]);
+  a.reason = "";
+  await a.tick();
+  assert.doesNotMatch(a.bar.state.context, /除外/);
+  assert.deepEqual(a.updates(), [place]);
 });

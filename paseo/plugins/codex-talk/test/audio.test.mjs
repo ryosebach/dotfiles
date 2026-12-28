@@ -40,7 +40,7 @@ function browser(t) {
     async setLocalDescription(offer) { this.localDescription = offer; },
     async setRemoteDescription(answer) {
       this.answer = answer;
-      this.ontrack({ track: remote });
+      this.ontrack({ track: remote, receiver: this.receiver });
       this.connectionState = "connected";
       fire(this, "connectionstatechange");
     },
@@ -84,13 +84,32 @@ function browser(t) {
   return { page, mediaDevices, stream, mic, body, speaker, peer, channel, remote, owner, events, start, open, released };
 }
 
+test("review calls request playout headroom only when supported and preserve playback on rejection", async t => {
+  const b = browser(t);
+  const receiver = { jitterBufferTarget: null };
+  b.peer.receiver = receiver;
+  const call = b.start({ reviewCall: true });
+  await nextTick();
+  b.open();
+  await call;
+  assert.equal(receiver.jitterBufferTarget, 100);
+  const locked = { set jitterBufferTarget(value) { throw Error("unsupported"); } };
+  b.peer.ontrack({ track: b.remote, receiver: locked });
+  b.peer.ontrack({ track: b.remote });
+  assert.equal(b.speaker.srcObject.tracks[0], b.remote);
+  assert.equal(b.mic.enabled, true);
+  assert.equal(b.peer.connectionState, "connected");
+});
+
 test("opens the mic after playback and data are ready; muting never silences the reply", async (t) => {
   const b = browser(t);
+  b.peer.receiver = { jitterBufferTarget: null };
   const playing = Promise.withResolvers();
   b.speaker.play = () => playing.promise;
   const call = b.start();
   await nextTick();
   assert.equal(b.peer.sent, b.mic);
+  assert.equal(b.peer.receiver.jitterBufferTarget, null);
   assert.deepEqual(b.peer.answer, { type: "answer", sdp: "remote" });
   b.open();
   assert.equal(b.mic.enabled, false);
@@ -188,6 +207,26 @@ test("a failing ready callback never leaves the microphone enabled", async (t) =
   b.released();
 });
 
+test("a stale playback failure cannot end the replacement track", async t => {
+  const b = browser(t);
+  const pending = Promise.withResolvers();
+  b.speaker.play = () => pending.promise;
+  const call = b.start();
+  await nextTick();
+  b.speaker.play = async () => {};
+  const track = new EventTarget();
+  b.peer.ontrack({ track });
+  b.open();
+  await call;
+  pending.reject(Error("superseded"));
+  fire(b.remote, "ended");
+  await nextTick();
+  assert.equal(b.peer.connectionState, "connected");
+  assert.equal(b.speaker.srcObject.tracks[0], track);
+  fire(track, "ended");
+  b.released();
+});
+
 test("a stuck connection times out and stops recording", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const b = browser(t);
@@ -229,6 +268,10 @@ test("the persistent bar uses plain text, independent controls, and no listeners
   const bar = mountBar({
     stop: () => clicked.push("stop"),
     toggleMic: () => clicked.push("mic"),
+    startGuide: () => clicked.push("start"),
+    shareHere: () => clicked.push("here"),
+    nextGuide: () => clicked.push("next"),
+    stopGuide: () => clicked.push("guide"),
     toggleReply: () => clicked.push("reply"),
     toggleShare: () => clicked.push("share"),
   });
@@ -259,13 +302,67 @@ test("the persistent bar uses plain text, independent controls, and no listeners
   assert.equal(reply.textContent, "");
   bar.update({ ...state, still: { pinned: true, reading: { model: "image-1", elapsedMs: 1280 } } });
   assert.match(root.children.at(-1).children[1].textContent, /image-1 · 1.3 秒/);
+  const guidance = root.children.at(-2);
+  bar.update({ ...state, canGuide: true });
+  assert.equal(guidance.children[1].hidden, false);
+  assert.equal(guidance.children[2].hidden, true);
+  const here = guidance.children.at(-1);
+  assert.equal(here.hidden, true);
+  bar.update({ ...state, canShareHere: true });
+  assert.equal(here.hidden, false);
+  fire(here, "click");
+  bar.update({ ...state, canGuide: true });
+  fire(guidance.children[1], "click");
+  bar.update({ ...state, guide: "client.ts 8 行目" });
+  assert.equal(guidance.children[1].hidden, true);
+  assert.equal(guidance.hidden, false);
+  assert.match(guidance.children[0].textContent, /client.ts 8 行目/);
+  fire(guidance.children[3], "click");
+  fire(guidance.children[4], "click");
+  bar.update(state);
+  assert.equal(guidance.hidden, true);
   fire(share, "click");
   fire(mic, "click");
   fire(stop, "click");
   bar.remove();
   fire(stop, "click");
-  assert.deepEqual(clicked, ["reply", "share", "mic", "stop"]);
+  assert.deepEqual(clicked, ["reply", "here", "start", "next", "guide", "share", "mic", "stop"]);
   assert.ok(root.removed);
+});
+
+test("output measurements stay local to the open details and switching does not restart the call", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const b = browser(t);
+  let count = 0;
+  let standard = false;
+  const bar = mountBar({
+    async diagnostics() {
+      count++;
+      return { label: standard ? "標準" : "安定優先", alternate: standard ? "安定優先" : "標準", stats: "受信補間 4 回" };
+    },
+    async togglePlayback() { standard = !standard; },
+  });
+  const [, row, , panel] = b.body.children[0].children;
+  const [, summary, , toggle] = panel.children;
+  assert.equal(count, 0);
+  fire(row.children[0], "click");
+  await nextTick();
+  assert.match(summary.textContent, /安定優先.*受信補間 4 回/);
+  assert.equal(toggle.hidden, false);
+  fire(toggle, "click");
+  await nextTick();
+  assert.match(summary.textContent, /標準/);
+  t.mock.timers.tick(2000);
+  await nextTick();
+  assert.equal(count, 3);
+  fire(row.children[0], "click");
+  t.mock.timers.tick(4000);
+  assert.equal(count, 3);
+  fire(row.children[0], "click");
+  bar.remove();
+  await nextTick();
+  t.mock.timers.tick(4000);
+  assert.equal(count, 4);
 });
 
 test("no controls or audio on mobile browsers or without a microphone API", async (t) => {

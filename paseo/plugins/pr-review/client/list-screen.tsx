@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import type { PrList, PrSummary } from "../shared/contracts";
 import { GITHUB_HOST, prName, prParams, repoKey, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
+import { TalkButton } from "./talk-button";
 import { registerVoiceNavigation } from "./door";
 import { inFront } from "./web";
 import { InFront, useIsInFront } from "./front";
@@ -104,6 +105,7 @@ function PrSections({ host, theme, layout, openScreen }: PluginScreenProps) {
           {list.data ? `${timeAgo(list.data.fetchedAt)}に取得。新しいレビュー依頼は 2 分ごとに確認します。` : ""}
           {list.data?.movedAway ? `GitHub Enterprise に移行したリポジトリの、${GITHUB_HOST} 側の PR ${list.data.movedAway} 件は出していません。` : ""}
         </Text>
+        <TalkButton theme={theme} hostId={host.id} />
         <Button
           theme={theme}
           icon="RefreshCw"

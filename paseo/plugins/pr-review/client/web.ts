@@ -152,6 +152,7 @@ type ReviewNode = {
   contains(node: unknown): boolean;
   getAttribute(name: string): string | null;
   querySelectorAll(selector: string): Iterable<ReviewNode>;
+  querySelector?(selector: string): ReviewNode | null;
   innerText: string;
   scrollWidth: number;
   clientWidth: number;
@@ -159,7 +160,7 @@ type ReviewNode = {
 
 /** Read only our tagged code rows or overview blocks. A mounted row can be well outside the
  * viewport, and the all-files list can still point to the previous file while scrolling. */
-export function visibleReview(node: unknown, hostId: string, number: number, mode: "overview" | "file" | "all", selected: string | null, readText?: ReadVoiceText): VoiceContext | null {
+export function visibleReview(node: unknown, hostId: string, number: number, mode: "overview" | "file" | "all", selected: string | null, readText?: ReadVoiceText, requestedLine?: number, positionOnly = false): VoiceContext | null {
   if (!inFront(node) || typeof document === "undefined") return null;
   const page = document;
   const root = node as ReviewNode;
@@ -173,7 +174,7 @@ export function visibleReview(node: unknown, hostId: string, number: number, mod
   const context: VoiceContext = { kind: "pr", hostId, number };
   // Only the voice client asks for comments. It checks which text runs are
   // actually visible and applies the same selection rules as for chat messages.
-  if (readText) {
+  if (!positionOnly && readText) {
     for (const body of root.querySelectorAll(`[data-testid^="${notePrefix}"]`)) {
       const tag = body.getAttribute("data-testid");
       if (!tag?.startsWith(notePrefix)) continue;
@@ -184,25 +185,49 @@ export function visibleReview(node: unknown, hostId: string, number: number, mod
     }
   }
   if (mode === "overview") {
+    if (positionOnly) return context;
     const blocks = root.querySelectorAll('[data-testid="pr-voice-title"],[data-testid="pr-voice-body"]');
     return { ...context, text: [...blocks].filter(visible).map((part) => part.innerText).join("\n") };
   }
   const files = [...root.querySelectorAll('[data-testid^="pr-file:"]')];
   const pathOf = (part: ReviewNode) => part.getAttribute("data-testid")?.slice("pr-file:".length);
-  files.sort((a, b) => Number(pathOf(b) === selected) - Number(pathOf(a) === selected));
+  const hovered = root.querySelector?.('[data-testid^="pr-line:"]:hover');
+  const rank = (file: ReviewNode) => hovered && file.contains(hovered) ? 2 : Number(pathOf(file) === selected);
+  files.sort((a, b) => rank(b) - rank(a));
   for (const file of files) {
     const path = pathOf(file);
     const { top, bottom } = file.getBoundingClientRect();
     if (!path || bottom <= view.top || top >= view.bottom) continue;
     if (/secret|_key|(?:^|\/)\.env|\.(?:pem|key)$/i.test(path)) return null;
+    if (positionOnly) {
+      // During playback the call only needs local coordinates for navigation
+      // and drafts. Avoid measuring every row and reading rendered text.
+      const target = hovered && file.contains(hovered) ? hovered
+        : path === selected && requestedLine ? file.querySelector?.(
+          `[data-testid="pr-line:${requestedLine}"],[data-testid="pr-line:+${requestedLine}"]`) : null;
+      const label = target?.getAttribute("data-testid")?.slice("pr-line:".length);
+      if (target && label && /^[+-]?\d+$/.test(label) && visible(target)) {
+        return { ...context, path, line: Math.abs(Number(label)), old: label.startsWith("-"), pointed: true };
+      }
+      return { ...context, path };
+    }
     const rows: string[] = [];
     let line: number | undefined;
     for (const part of file.querySelectorAll('[data-testid^="pr-line:"]')) {
       if (!visible(part)) continue;
       const label = part.getAttribute("data-testid")?.slice("pr-line:".length);
       if (!label || !/^[+-]?\d+$/.test(label)) continue;
+      if (!line) context.old = label.startsWith("-");
       line ??= Math.abs(Number(label));
-      rows.push(`${label} ${part.innerText}`);
+      const row = `${label} ${part.innerText}`;
+      const pointed = part === hovered;
+      if (pointed || (!context.pointed && path === selected && requestedLine === Number(label))) {
+        if (pointed && context.pointed) rows[0] = rows[0].replace(/^【ここ】/, "");
+        context.pointed = true;
+        context.old = label.startsWith("-");
+        line = Math.abs(Number(label));
+        rows.unshift("【ここ】" + row);
+      } else rows.push(row);
     }
     if (rows.length || mode === "file") return { ...context, path, line, text: rows.join("\n") };
     // A folded selection is still the target. Do not describe the next file's lines.
@@ -380,4 +405,11 @@ type Styled = { style: { setProperty(name: string, value: string): void } };
 export function fitToText(field: unknown): void {
   if (!pointerUi || typeof (field as Partial<Styled> | null)?.style?.setProperty !== "function") return;
   (field as Styled).style.setProperty("field-sizing", "content");
+}
+
+// The virtual list may not have mounted the requested row yet. Measure within
+// this list only, so another mounted review cannot satisfy a voice jump.
+export function voiceRowPlace(scroller: unknown, index: number) {
+  const row = (scroller as ReviewNode | null)?.querySelector?.(`[data-testid="pr-row:${index}"]`);
+  return placeInView(scroller, row);
 }
