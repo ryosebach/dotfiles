@@ -11,7 +11,7 @@
  * which extra-shortcuts goes back to a screen with. The names and the shapes are what those two
  * plugins look for.
  *
- * The door only opens a screen, which reads the pull request as it always does; it writes nothing.
+ * A voice client can also ask the front review for its visible excerpt. Nothing is stored here.
  *
  * This module imports only shared/hosts.ts, so that the tests can load it.
  */
@@ -26,8 +26,22 @@ const SCREENS = ["prs", "pr"];
 
 export type PullRequestTarget = { host?: string; owner: string; repo: string; number: number };
 export type ScreenTarget = { screenId: string; params: Record<string, string> };
-export type PrReviewDoor = { openPullRequest(target: PullRequestTarget): void; openScreen(target: ScreenTarget): void };
+export type VoiceContext = { hostId: string; kind: "pr"; number: number; path?: string; line?: number; text?: string };
+export type PrReviewDoor = {
+  openPullRequest(target: PullRequestTarget): void;
+  openScreen(target: ScreenTarget): void;
+  getVoiceContext(): VoiceContext | null;
+};
 type OpenScreen = (input: ScreenTarget) => void;
+
+// Paseo keeps covered screens mounted. During a transition even two scopes can be active.
+const reviews = new Set<() => VoiceContext | null>();
+export function registerVoiceReview(read: () => VoiceContext | null): () => void {
+  reviews.add(read);
+  return () => {
+    reviews.delete(read);
+  };
+}
 
 /** An owner's or a repository's name as the pull request's screen takes it; none of dots alone. */
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
@@ -44,6 +58,10 @@ export function openDoor(realm: object, openScreen: OpenScreen): () => void {
   const found = holder[DOORS];
   const doors = (found !== null && typeof found === "object" ? found : (holder[DOORS] = {})) as Record<string, unknown>;
   const door: PrReviewDoor = {
+    getVoiceContext() {
+      if (doors[DOOR] !== door || reviews.size !== 1) return null;
+      return [...reviews][0]();
+    },
     openPullRequest(target) {
       const { host = GITHUB_HOST, owner, repo, number } = (target ?? {}) as Partial<PullRequestTarget>;
       if (typeof host !== "string" || !isGitHubHost(host) || !isName(owner) || !isName(repo) || typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {

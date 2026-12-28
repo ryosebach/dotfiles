@@ -5,12 +5,16 @@
  */
 
 import { Platform } from "react-native";
+import type { VoiceContext } from "./door";
 
 type Listener = () => void;
 
 declare const document:
   | {
       activeElement: { tagName?: string; isContentEditable?: boolean } | null;
+      hasFocus(): boolean;
+      elementFromPoint(x: number, y: number): unknown;
+      querySelector(selector: string): unknown;
       head?: { appendChild(node: unknown): unknown } | null;
       createElement?: (tag: "style") => { textContent: string | null; remove(): void };
     }
@@ -132,6 +136,58 @@ export function rectOf(node: unknown): PageRect | null {
   if (!pointerUi || !isBox(node)) return null;
   const box = node.getBoundingClientRect() as PageRect;
   return { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
+}
+
+type ReviewNode = {
+  getBoundingClientRect(): PageRect;
+  contains(node: unknown): boolean;
+  getAttribute(name: string): string | null;
+  querySelectorAll(selector: string): Iterable<ReviewNode>;
+  innerText: string;
+  scrollWidth: number;
+  clientWidth: number;
+};
+
+/** Read only our tagged code rows or overview blocks. A mounted row can be well outside the
+ * viewport, and the all-files list can still point to the previous file while scrolling. */
+export function visibleReview(node: unknown, hostId: string, number: number, mode: "overview" | "file" | "all", selected: string | null): VoiceContext | null {
+  if (!pointerUi || !isBox(node) || typeof document === "undefined" || !document.hasFocus()) return null;
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return null;
+  const page = document;
+  const root = node as ReviewNode;
+  const view = root.getBoundingClientRect();
+  if (!root.contains(page.elementFromPoint((view.left + view.right) / 2, (view.top + view.bottom) / 2))) return null;
+  const visible = (part: ReviewNode) => {
+    const { left, right, top, bottom } = part.getBoundingClientRect();
+    if (top < view.top || bottom > view.bottom || right - left <= 2 || bottom - top <= 2 || part.scrollWidth > part.clientWidth) return false;
+    const x = (left + right) / 2;
+    return part.contains(page.elementFromPoint(x, top + 1)) && part.contains(page.elementFromPoint(x, bottom - 1));
+  };
+  const context: VoiceContext = { kind: "pr", hostId, number };
+  if (mode === "overview") {
+    const blocks = root.querySelectorAll('[data-testid="pr-voice-title"],[data-testid="pr-voice-body"]');
+    return { ...context, text: [...blocks].filter(visible).map((part) => part.innerText).join("\n") };
+  }
+  const files = [...root.querySelectorAll('[data-testid^="pr-file:"]')];
+  const pathOf = (part: ReviewNode) => part.getAttribute("data-testid")?.slice("pr-file:".length);
+  files.sort((a, b) => Number(pathOf(b) === selected) - Number(pathOf(a) === selected));
+  for (const file of files) {
+    const path = pathOf(file);
+    const { top, bottom } = file.getBoundingClientRect();
+    if (!path || bottom <= view.top || top >= view.bottom) continue;
+    if (/secret|_key|(?:^|\/)\.env|\.(?:pem|key)$/i.test(path)) return null;
+    const rows: string[] = [];
+    let line: number | undefined;
+    for (const part of file.querySelectorAll('[data-testid^="pr-line:"]')) {
+      if (!visible(part)) continue;
+      const label = part.getAttribute("data-testid")?.slice("pr-line:".length);
+      if (!label || !/^[+-]?\d+$/.test(label)) continue;
+      line ??= Math.abs(Number(label));
+      rows.push(`${label} ${part.innerText}`);
+    }
+    if (rows.length || mode === "file") return { ...context, path, line, text: rows.join("\n") };
+  }
+  return context;
 }
 
 /** An element of the page, as far as finding what it is in goes. */

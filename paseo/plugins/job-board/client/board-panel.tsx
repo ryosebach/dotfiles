@@ -27,7 +27,7 @@ function sortJobs(state: JobState, jobs: Job[]): Job[] {
  * board for a while, and from its card and detail view later. The writes made from here, such as
  * ticking jobs and sending replies, go through the daemon.
  */
-export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
+export function BoardPanel({ host, theme, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
   const board = useBoard(workspaceId);
   const today = useToday();
   const undo = useUndo();
@@ -76,6 +76,7 @@ export function BoardPanel({ theme, layout, workspaceId, navigation }: PluginWor
       <UndoBar undo={undo} theme={theme} padding={padding} />
       {openJob ? (
         <JobDetail
+          hostId={host.id}
           job={openJob}
           onClose={() => setOpened(null)}
           focusAnswer={opened?.answer ?? false}

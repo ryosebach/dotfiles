@@ -505,9 +505,10 @@ function Checks({ theme, checks, truncated }: { theme: Theme; checks: Check[]; t
   );
 }
 
-function Card({ theme, children }: { theme: Theme; children: ReactNode }) {
+function Card({ theme, children, testID }: { theme: Theme; children: ReactNode; testID?: string }) {
   return (
     <View
+      testID={testID}
       style={{
         gap: 8,
         padding: 12,
@@ -524,7 +525,7 @@ function Card({ theme, children }: { theme: Theme; children: ReactNode }) {
 
 function Body({ theme, body, images }: { theme: Theme; body: string; images: Record<string, string> }) {
   return (
-    <Card theme={theme}>
+    <Card theme={theme} testID="pr-voice-body">
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>説明</Text>
       <MarkdownBody
         theme={theme}

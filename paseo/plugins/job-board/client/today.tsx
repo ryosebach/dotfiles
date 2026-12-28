@@ -54,10 +54,12 @@ const FOLDED: readonly TodaySection[] = ["off", "handled"];
  * the detail view. The day is done when every job on it has an answer: done, replied to, or put off.
  */
 export function TodayView({
+  hostId,
   compact,
   undo,
   ...cards
 }: CardShared & {
+  hostId: string;
   compact: boolean;
   /** The ticks of the page, the last of which the detail view goes back to. */
   undo: Undo;
@@ -174,6 +176,7 @@ export function TodayView({
       <Key action={ACTIONS.more} run={() => setUnfolded(folded.length > 0 ? FOLDED : [])} />
       {queue ? (
         <OpenedJob
+          hostId={hostId}
           opened={{ ...queue.jobs[queue.at], answer: false }}
           theme={theme}
           compact={compact}

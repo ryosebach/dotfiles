@@ -14,7 +14,17 @@ export const DOORS = "__paseoPluginDoors";
 export const DOOR = "job-board";
 
 export type ScreenTarget = { screenId: string; params: Record<string, string> };
-export type JobBoardDoor = { openScreen(target: ScreenTarget): void };
+export type VoiceContext = { hostId: string; kind: "job"; number: number; workspaceId: string; text?: string };
+export type JobBoardDoor = { openScreen(target: ScreenTarget): void; getVoiceContext(): VoiceContext | null };
+
+// Only the detail dialog, never the cursor or the board behind it. Read on demand.
+const dialogs = new Set<() => VoiceContext | null>();
+export function registerVoiceJob(read: () => VoiceContext | null): () => void {
+  dialogs.add(read);
+  return () => {
+    dialogs.delete(read);
+  };
+}
 
 /**
  * Puts the door on `realm` (globalThis in the app), beside the doors of other plugins. The cleanup
@@ -27,6 +37,10 @@ export function openDoor(realm: object, ownScreenId: string, openScreen: (target
   const found = holder[DOORS];
   const doors = (found !== null && typeof found === "object" ? found : (holder[DOORS] = {})) as Record<string, unknown>;
   const door: JobBoardDoor = {
+    getVoiceContext() {
+      if (doors[DOOR] !== door || dialogs.size !== 1) return null;
+      return [...dialogs][0]();
+    },
     openScreen({ screenId, params }) {
       if (screenId !== ownScreenId) throw new Error(`Job Board: no screen "${screenId}" to open`);
       openScreen({ screenId, params });

@@ -1,12 +1,13 @@
 import { useActionHandler, useActionScope, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Loading, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type TextInput as NativeTextInput } from "react-native";
 import { z } from "zod";
 import { prRefSchema, type PrDetail, type PrFile, type PrList, type PrRef, type ReviewEvent, type Stack, type Thread } from "../shared/contracts";
 import { prName, prParams, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
+import { registerVoiceReview } from "./door";
 import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
@@ -27,7 +28,7 @@ import { stackLayer, stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
 import { pendingCount, threadCounts } from "./threads";
 import type { ScrollControl, ScrollSize } from "./scroll";
-import { editingText } from "./web";
+import { editingText, visibleReview } from "./web";
 
 /** The params are all text. An address from before pull requests had a host leads to github.com. */
 const paramsSchema = prRefSchema.extend({ number: z.coerce.number().int().positive() });
@@ -56,7 +57,7 @@ const PANE_MIN = 300;
 const PANE_SCREEN_MIN = 900;
 
 /** One pull request: its files on the left, the diff of the selected file on the right. */
-export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScreenProps) {
+export function PrReviewScreen({ host, theme, layout, params, openScreen }: PluginScreenProps) {
   // The screen's box, where cards show for the links to pull requests and issues in its texts.
   const root = useRef<View>(null);
   const inFront = useIsInFront();
@@ -85,6 +86,7 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
         <View ref={root} style={{ flex: 1 }}>
           <Review
             key={prName(prRef)}
+            hostId={host.id}
             prRef={prRef}
             theme={theme}
             compact={layout.compact}
@@ -99,12 +101,14 @@ export function PrReviewScreen({ theme, layout, params, openScreen }: PluginScre
 }
 
 function Review({
+  hostId,
   prRef,
   theme,
   compact,
   onBack,
   onOpenPr,
 }: {
+  hostId: string;
   prRef: PrRef;
   theme: Theme;
   compact: boolean;
@@ -155,6 +159,7 @@ function Review({
     <LoadedReview
       // A new head commit starts the review state over, so nothing refers to lines of the old diff.
       key={detail.data.headSha}
+      hostId={hostId}
       prRef={prRef}
       pr={detail.data}
       theme={theme}
@@ -171,6 +176,7 @@ function Review({
 }
 
 function LoadedReview({
+  hostId,
   prRef,
   pr,
   theme,
@@ -183,6 +189,7 @@ function LoadedReview({
   onRefresh,
   onStale,
 }: {
+  hostId: string;
   prRef: PrRef;
   pr: PrDetail;
   theme: Theme;
@@ -349,6 +356,11 @@ function LoadedReview({
   // and none work while an image is open over the whole window.
   const previewing = usePreviewOpen();
   const scope = useActionScope(SCOPES.review, { active: !previewing });
+  const root = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (!scope || previewing || submitting) return;
+    return registerVoiceReview(() => visibleReview(root.current, hostId, prRef.number, mode, selected));
+  }, [scope, previewing, submitting, hostId, prRef.number, mode, selected]);
   const step = (offset: number) => {
     if (visible.length === 0) return;
     const index = visible.findIndex((candidate) => candidate.path === selected);
@@ -512,7 +524,7 @@ function LoadedReview({
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+    <View ref={root} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <Header
         theme={theme}
         prRef={prRef}
@@ -688,7 +700,7 @@ function Header({
           />
         ) : null}
       </View>
-      <Text selectable style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 18, fontWeight: "700" }}>
+      <Text testID="pr-voice-title" selectable style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 18, fontWeight: "700" }}>
         {pr.title}
       </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>

@@ -65,7 +65,7 @@ function sameFields<Value extends Record<string, unknown>>(left: Value | null, r
  * workspaces and those being archived are left out; archived ones are not in the app's list. The
  * view, the board's grouping and its done column are kept on this device.
  */
-export function OverviewScreen({ theme, layout, params, navigation }: PluginScreenProps) {
+export function OverviewScreen({ host, theme, layout, params, navigation }: PluginScreenProps) {
   const [prefs, setPrefs] = useOverviewPrefs();
   const [filter, setFilter] = useState<OverviewFilter>(() => readParams(params).filter);
   const [parent, setParent] = useState<string | null>(() => readParams(params).parent);
@@ -148,7 +148,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
             }}
           />
           {view === "today" ? (
-            <TodayView {...cards} compact={layout.compact} undo={undo} />
+            <TodayView {...cards} hostId={host.id} compact={layout.compact} undo={undo} />
           ) : boardView ? (
             <KanbanBoard
               entries={boardEntries}
@@ -201,6 +201,7 @@ export function OverviewScreen({ theme, layout, params, navigation }: PluginScre
         {listing ? <KeyList theme={theme} compact={layout.compact} onClose={() => setListing(false)} /> : null}
         {opened ? (
           <OpenedJob
+            hostId={host.id}
             opened={opened}
             theme={theme}
             compact={layout.compact}

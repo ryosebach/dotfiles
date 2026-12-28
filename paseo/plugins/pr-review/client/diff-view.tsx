@@ -605,7 +605,7 @@ export function DiffPane({
   const onFile =
     comments.placed.wholeFile.length > 0 ? <WholeFileThreads theme={theme} threads={comments.placed.wholeFile} state={comments.threadState} /> : null;
   return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+    <View testID={`pr-file:${file.path}`} style={{ flex: 1, minHeight: 0 }}>
       <View style={{ borderBottomWidth: 1, borderColor: theme.colors.border }}>
         <FileHeader theme={theme} file={file} onToggleViewed={onToggleViewed} onBack={onClose} />
         {file.hasPatch ? (
@@ -953,6 +953,7 @@ function FileSection({
   return (
     <View
       ref={sectionRef}
+      testID={`pr-file:${file.path}`}
       style={[
         {
           borderWidth: 1,
@@ -1154,7 +1155,11 @@ const DiffLine = memo(function DiffLine({
       <Text style={{ ...code, width: 16, paddingLeft: 4, color: markerColor, userSelect: "none" }}>
         {row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}
       </Text>
-      <Text selectable style={{ ...code, flex: 1, paddingRight: 8, color: theme.colors.foreground }}>
+      <Text
+        testID={`pr-line:${row.kind === "del" ? "-" + row.oldLine : (row.kind === "add" ? "+" : "") + row.newLine}`}
+        selectable
+        style={{ ...code, flex: 1, paddingRight: 8, color: theme.colors.foreground }}
+      >
         {row.text === ""
           ? " "
           : tokens && row.text.length <= MAX_COLORED_LINE

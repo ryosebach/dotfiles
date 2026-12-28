@@ -2,7 +2,7 @@
 // where it is put, what it opens, what it refuses, and that a cleanup takes away only its own door.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DOOR, DOORS, openDoor } from "../client/door.ts";
+import { DOOR, DOORS, openDoor, registerVoiceReview } from "../client/door.ts";
 
 /** A door on `realm`, opening screens into `opened`. */
 function setup(realm = {}) {
@@ -91,4 +91,48 @@ test("a cleanup takes away its own door, and leaves one that took its place", ()
   assert.deepEqual([first.opened.length, second.opened.length], [0, 1], "the newer door stays, and is the one that opens");
   second.close();
   assert.equal(realm.__paseoPluginDoors["pr-review"], undefined);
+});
+
+test("voice reads one front review on demand and skips overlapping screens and covered lines", async (t) => {
+  await import("./helpers/screens.mjs");
+  const { visibleReview } = await import("../client/web.ts");
+  const { door, close } = setup();
+  const read = door().getVoiceContext;
+  const part = (id, y, text) => ({
+    getAttribute: () => id,
+    getBoundingClientRect: () => ({ left: 5, right: 95, top: y, bottom: y + 10 }),
+    contains: (hit) => hit === id,
+    get innerText() { return text ?? assert.fail("read a hidden row"); },
+  });
+  const file = part("pr-file:src/a.ts", 10);
+  file.querySelectorAll = () => [part("pr-line:-4", 20, "old"), part("pr-line:+5", 30, "new"), part("pr-line:6", 40), part("pr-line:7", 100)];
+  const root = {
+    getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 100 }),
+    contains: (hit) => hit === "screen",
+    querySelectorAll: (selector) => selector.includes("pr-file") ? [part("pr-file:old.ts", -100), file] : [part("title", 0, "予定")],
+  };
+  globalThis.document = {
+    hasFocus: () => true,
+    querySelector: () => null,
+    elementFromPoint: (_, y) => ["title", "", "pr-line:-4", "pr-line:+5", "covered"][Math.floor(y / 10)] ?? "screen",
+  };
+  t.after(() => { delete globalThis.document; });
+  assert.equal(read(), null);
+  let mode = "all";
+  const leave = registerVoiceReview(() => visibleReview(root, "local", 91, mode, "old.ts"));
+  t.after(leave);
+  const identity = { kind: "pr", hostId: "local", number: 91 };
+  assert.deepEqual(read(), { ...identity, path: "src/a.ts", line: 4, text: "-4 old\n+5 new" });
+  const other = registerVoiceReview(() => assert.fail("ambiguous screen"));
+  assert.equal(read(), null);
+  other();
+  file.getAttribute = () => "pr-file:.env.local";
+  assert.equal(read(), null);
+  mode = "overview";
+  assert.deepEqual(read(), { ...identity, text: "予定" });
+  globalThis.document.querySelector = () => ({});
+  assert.equal(read(), null);
+  globalThis.document.querySelector = () => null;
+  close();
+  assert.equal(read(), null);
 });
