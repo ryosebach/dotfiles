@@ -7,7 +7,7 @@ import { prRefSchema, type PrDetail, type PrFile, type PrList, type PrRef, type 
 import { prName, prParams, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
-import { registerVoiceReview } from "./door";
+import { moveVoiceFile, registerVoiceNavigation, registerVoiceReview } from "./door";
 import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
 import { filterFiles } from "./filter";
@@ -28,7 +28,7 @@ import { stackLayer, stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
 import { pendingCount, threadCounts } from "./threads";
 import type { ScrollControl, ScrollSize } from "./scroll";
-import { editingText, visibleReview } from "./web";
+import { editingText, inFront, visibleReview } from "./web";
 
 /** The params are all text. An address from before pull requests had a host leads to github.com. */
 const paramsSchema = prRefSchema.extend({ number: z.coerce.number().int().positive() });
@@ -359,8 +359,18 @@ function LoadedReview({
   const root = useRef<View>(null);
   useLayoutEffect(() => {
     if (!scope || previewing || submitting) return;
-    return registerVoiceReview(() => visibleReview(root.current, hostId, prRef.number, mode, selected));
+    return registerVoiceReview(readText => visibleReview(root.current, hostId, prRef.number, mode, selected, readText));
   }, [scope, previewing, submitting, hostId, prRef.number, mode, selected]);
+  useLayoutEffect(() => {
+    if (!scope || previewing || submitting) return;
+    return registerVoiceNavigation({
+      hostId, pr: prRef,
+      step(direction) {
+        if (editingText() || !inFront(root.current)) return null;
+        return moveVoiceFile(visible, mode === "overview" ? null : selected, direction, selectByKey);
+      },
+    });
+  });
   const step = (offset: number) => {
     if (visible.length === 0) return;
     const index = visible.findIndex((candidate) => candidate.path === selected);

@@ -22,6 +22,7 @@ type PageElement = {
   scrollWidth: number;
   scrollHeight: number;
   innerText: string;
+  getAttribute(name: string): string | null;
   contains(node: unknown): boolean;
   firstElementChild: PageElement | null;
   querySelectorAll(selector: string): Iterable<PageElement>;
@@ -97,19 +98,44 @@ export function widenDialog(node: unknown, maxWidth: number): () => void {
   };
 }
 
-/** Read only the detail's heading and its marked, fully visible note and description. The
- * dialog also contains a reply field, links and history, so never read the dialog as a whole. */
+export function inFront(node: unknown): boolean {
+  const element = elementOf(node);
+  if (!element || typeof document === "undefined" || !document.hasFocus()) return false;
+  const box = element.getBoundingClientRect();
+  return box.right > box.left && box.bottom > box.top &&
+    element.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2));
+}
+
+export function detailInFront(node: unknown): boolean {
+  return inFront(elementOf(node)?.closest('[role="dialog"][aria-modal="true"]'));
+}
+
+function visible(part: PageElement) {
+  if (typeof document === "undefined") return false;
+  const { left, right, top, bottom } = part.getBoundingClientRect();
+  return right - left > 2 && bottom - top > 2 && part.scrollWidth <= part.clientWidth && part.scrollHeight <= part.clientHeight
+    && part.contains(document.elementFromPoint(left + 1, top + 1)) && part.contains(document.elementFromPoint(right - 1, bottom - 1));
+}
+
+export function voiceTitles(node: unknown, current: unknown): string {
+  const root = elementOf(node);
+  if (!root || !inFront(root)) return "";
+  const lines: string[] = [];
+  for (const part of root.querySelectorAll('[data-testid^="job-voice-title:"]')) {
+    if (!visible(part)) continue;
+    const label = part.getAttribute("data-testid")?.slice("job-voice-title:".length);
+    if (!label) continue;
+    const line = `ジョブ ${label} ${part.innerText}`;
+    if (elementOf(current)?.contains(part)) lines.unshift("選択中 " + line);
+    else lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+/** Only the heading and marked fields, never replies, links or history. */
 export function visibleJobText(node: unknown, title: string): string | null {
   const dialog = elementOf(node)?.closest('[role="dialog"][aria-modal="true"]');
-  if (!dialog || typeof document === "undefined" || !document.hasFocus()) return null;
-  const page = document;
-  const box = dialog.getBoundingClientRect();
-  if (!dialog.contains(page.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2))) return null;
-  const visible = (part: PageElement) => {
-    const { left, right, top, bottom } = part.getBoundingClientRect();
-    return right - left > 2 && bottom - top > 2 && part.scrollWidth <= part.clientWidth && part.scrollHeight <= part.clientHeight
-      && part.contains(page.elementFromPoint(left + 1, top + 1)) && part.contains(page.elementFromPoint(right - 1, bottom - 1));
-  };
+  if (!dialog || !inFront(dialog)) return null;
   // The header is a sibling of the scrolling content. Omit a title cut short by an ellipsis.
   const header = dialog.firstElementChild;
   const lines: string[] = [];
@@ -118,8 +144,11 @@ export function visibleJobText(node: unknown, title: string): string | null {
       if (!part.firstElementChild && visible(part) && part.innerText.replace(/^#\d+ /, "") === title) lines.push(title);
     }
   }
-  for (const part of dialog.querySelectorAll('[data-testid="job-voice-text"]')) {
-    if (visible(part)) lines.push(part.innerText);
+  for (const part of dialog.querySelectorAll('[data-testid="job-voice-text"],[data-testid="job-voice-checked"],[data-testid="job-voice-unchecked"]')) {
+    if (!visible(part)) continue;
+    const checked = part.getAttribute("data-testid");
+    const prefix = checked === "job-voice-checked" ? "確認済み " : checked === "job-voice-unchecked" ? "未確認 " : "";
+    lines.push(prefix + part.innerText);
   }
   return lines.join("\n");
 }

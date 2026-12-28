@@ -5,7 +5,8 @@
  */
 
 import { Platform } from "react-native";
-import type { VoiceContext } from "./door";
+import type { ReadVoiceText, VoiceContext } from "./door";
+import { notePrefix } from "./voice-notes";
 
 type Listener = () => void;
 
@@ -138,6 +139,14 @@ export function rectOf(node: unknown): PageRect | null {
   return { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
 }
 
+export function inFront(node: unknown): boolean {
+  if (!pointerUi || !isBox(node) || typeof document === "undefined" || !document.hasFocus()) return false;
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+  const root = node as ReviewNode;
+  const view = root.getBoundingClientRect();
+  return root.contains(document.elementFromPoint((view.left + view.right) / 2, (view.top + view.bottom) / 2));
+}
+
 type ReviewNode = {
   getBoundingClientRect(): PageRect;
   contains(node: unknown): boolean;
@@ -150,13 +159,11 @@ type ReviewNode = {
 
 /** Read only our tagged code rows or overview blocks. A mounted row can be well outside the
  * viewport, and the all-files list can still point to the previous file while scrolling. */
-export function visibleReview(node: unknown, hostId: string, number: number, mode: "overview" | "file" | "all", selected: string | null): VoiceContext | null {
-  if (!pointerUi || !isBox(node) || typeof document === "undefined" || !document.hasFocus()) return null;
-  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return null;
+export function visibleReview(node: unknown, hostId: string, number: number, mode: "overview" | "file" | "all", selected: string | null, readText?: ReadVoiceText): VoiceContext | null {
+  if (!inFront(node) || typeof document === "undefined") return null;
   const page = document;
   const root = node as ReviewNode;
   const view = root.getBoundingClientRect();
-  if (!root.contains(page.elementFromPoint((view.left + view.right) / 2, (view.top + view.bottom) / 2))) return null;
   const visible = (part: ReviewNode) => {
     const { left, right, top, bottom } = part.getBoundingClientRect();
     if (top < view.top || bottom > view.bottom || right - left <= 2 || bottom - top <= 2 || part.scrollWidth > part.clientWidth) return false;
@@ -164,6 +171,18 @@ export function visibleReview(node: unknown, hostId: string, number: number, mod
     return part.contains(page.elementFromPoint(x, top + 1)) && part.contains(page.elementFromPoint(x, bottom - 1));
   };
   const context: VoiceContext = { kind: "pr", hostId, number };
+  // Only the voice client asks for comments. It checks which text runs are
+  // actually visible and applies the same selection rules as for chat messages.
+  if (readText) {
+    for (const body of root.querySelectorAll(`[data-testid^="${notePrefix}"]`)) {
+      const tag = body.getAttribute("data-testid");
+      if (!tag?.startsWith(notePrefix)) continue;
+      const { label, path } = JSON.parse(tag.slice(notePrefix.length));
+      if (path && /secret|_key|(?:^|\/)\.env|\.(?:pem|key)$/i.test(path)) continue;
+      const text = readText(body);
+      if (text) (context.notes ??= []).push({ label, path, text });
+    }
+  }
   if (mode === "overview") {
     const blocks = root.querySelectorAll('[data-testid="pr-voice-title"],[data-testid="pr-voice-body"]');
     return { ...context, text: [...blocks].filter(visible).map((part) => part.innerText).join("\n") };
@@ -186,6 +205,8 @@ export function visibleReview(node: unknown, hostId: string, number: number, mod
       rows.push(`${label} ${part.innerText}`);
     }
     if (rows.length || mode === "file") return { ...context, path, line, text: rows.join("\n") };
+    // A folded selection is still the target. Do not describe the next file's lines.
+    if (path === selected && inFront(file)) return { ...context, path };
   }
   return context;
 }

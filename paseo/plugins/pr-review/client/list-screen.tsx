@@ -1,10 +1,12 @@
 import { useActionHandler, useActionScope, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Loading, Shortcut } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useMemo, useRef, type Ref } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, type Ref } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PrList, PrSummary } from "../shared/contracts";
 import { GITHUB_HOST, prName, prParams, repoKey, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
+import { registerVoiceNavigation } from "./door";
+import { inFront } from "./web";
 import { InFront, useIsInFront } from "./front";
 import { checksBadge, reviewBadge, timeAgo } from "./labels";
 import { SECTIONS, type Section } from "./last-viewed";
@@ -55,7 +57,7 @@ export function PrListScreen(props: PluginScreenProps) {
   );
 }
 
-function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
+function PrSections({ host, theme, layout, openScreen }: PluginScreenProps) {
   const list = usePrList();
   const { refreshing, refreshList } = useHardRefresh();
   const items = useMemo(() => (list.data ? toItems(list.data) : []), [list.data]);
@@ -78,6 +80,17 @@ function PrSections({ theme, layout, openScreen }: PluginScreenProps) {
   const refresh = useCallback(() => void refreshList().catch(() => undefined), [refreshList]);
 
   const scope = useActionScope(SCOPES.list);
+  useLayoutEffect(() => {
+    if (!scope || !current) return;
+    return registerVoiceNavigation({
+      hostId: host.id,
+      open() {
+        if (!inFront(rowRef.current)) return null;
+        open(current.pr);
+        return `PR ${current.pr.number} へ`;
+      },
+    });
+  }, [scope, current, host.id, open, rowRef]);
   useActionHandler(ACTIONS.listNext.id, () => move(1), { scope });
   useActionHandler(ACTIONS.listPrevious.id, () => move(-1), { scope });
   useActionHandler(ACTIONS.listOpen.id, () => (current ? open(current.pr) : undefined), { scope });

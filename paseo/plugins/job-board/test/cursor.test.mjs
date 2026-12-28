@@ -226,3 +226,16 @@ test("those who listen are told when the cursor moves, and when its card is draw
   cursor.move(-1);
   assert.equal(told, 2);
 });
+
+test("voice selects a unique workspace and number together and subsequent movement starts there", async () => {
+  const { cursor, cards, at } = await over(["a:1", "a:2", "a:3", "b:2"]);
+  cards.get("b:2").card.workspaceId = "w2";
+  assert.equal(cursor.pickJob(2), null);
+  assert.equal(cursor.pickJob(9), null);
+  assert.equal(at(), "a:1");
+  assert.equal(cursor.pickJob(3).id, 3);
+  assert.equal(cursor.pickJob("current").id, 3);
+  assert.equal(cursor.moveFrom(ref(3), -1).id, 2);
+  assert.equal(at(), "a:2");
+  assert.equal(cursor.pickJob("first").id, 1);
+});

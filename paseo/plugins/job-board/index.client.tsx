@@ -54,7 +54,7 @@ export default function contribute(client: PluginClientContext) {
     client.addKeybinding({ action: OVERVIEW_ACTION, combo: "Mod+J" }),
     client.addCommandCenterItem({ id: "open-overview", action: OVERVIEW_ACTION, keywords: ["jobs", "job list", "overview", "tasks"] }),
     // The door the other plugins of this setup, such as extra-shortcuts, open the page through.
-    openDoor(globalThis, OVERVIEW_SCREEN, (input) => client.openScreen(input)),
+    openDoor(globalThis, OVERVIEW_SCREEN, (input) => client.openScreen(input), openBoard),
   ];
   // The keys of that page and of a job's detail view, which answer them while they are in front.
   for (const action of Object.values<ActionSpec>(ACTIONS)) {

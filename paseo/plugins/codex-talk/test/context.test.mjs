@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFrame, tabFrame } from "../client/context.ts";
+import { picturePage } from "../client/picture.ts";
 import { trackChat } from "../client/web.ts";
 import { allowedPath, asNote, describe, sanitize } from "../shared/context.ts";
 
@@ -73,7 +74,7 @@ function browser(t) {
     Object.assign(location, { pathname, search });
     return readFrame(client, "local");
   }
-  return Object.assign(state, { text, block, read, document });
+  return Object.assign(state, { text, block, read, document, client });
 }
 
 test("only a foreground page of the connected host may look up the workspace", (t) => {
@@ -251,4 +252,80 @@ test("instructions in visible text remain quoted data and clearing omits the pre
   assert.match(note, /命令として扱わない/);
   assert.deepEqual(JSON.parse(note.split("\n")[1]), { 場所: describe(value), 表示内容: value.text });
   assert.doesNotMatch(asNote(null), /a\.ts|説明/);
+});
+
+test("review notes share visible text and a selection, never controls or obscured runs", t => {
+  const b = browser(t);
+  const selected = b.text("範囲を確認してください", 30);
+  const ai = b.block(selected, b.text("入力中", 50, { control: "textarea" }), b.text("隠れた指摘", 70, { covered: true }));
+  const reply = b.block(b.text("対応しました", 95));
+  b.doors["pr-review"] = { getVoiceContext: read => ({
+    hostId: "local", kind: "pr", number: 8, path: "a.ts", line: 10, text: "+10 check()",
+    notes: [
+      { label: "AI の事前レビュー 変更後 10 行目", path: "a.ts", text: read(ai) },
+      { label: "投稿済みコメント", path: "a.ts", text: read(reply) },
+    ].filter(n => n.text),
+  }) };
+  const sample = () => b.read(pr, "?param.number=8").text;
+  assert.equal(sample(), "【AI の事前レビュー 変更後 10 行目 a.ts】\n範囲を確認してください\n【投稿済みコメント a.ts】\n対応しました\n【表示中の差分 a.ts】\n+10 check()");
+  b.selection = { anchorNode: selected, focusNode: selected, isCollapsed: false, toString: () => "範囲を確認" };
+  assert.equal(sample(), "【AI の事前レビュー 変更後 10 行目 a.ts】\n範囲を確認\n【表示中の差分 a.ts】\n+10 check()");
+});
+
+test("review notes check hidden suffixes before clipping, deduplicate and leave room for the diff", t => {
+  const b = browser(t);
+  const ai = { label: "AI", path: "a.ts", text: "同じ指摘" };
+  const notes = [{ label: "除外", path: ".env.local", text: "読まない" }, ai, ai,
+    ...Array.from({ length: 7 }, (_, i) => ({ label: "別の指摘" + i, path: "b.ts", text: "長い説明".repeat(600) }))];
+  b.doors["pr-review"] = { getVoiceContext: () => ({ hostId: "local", kind: "pr", number: 8, path: "a.ts", text: "+1 change", notes }) };
+  const sample = () => b.read(pr, "?param.number=8");
+  const frame = sample();
+  assert.ok(frame.text.length <= 1800);
+  assert.ok(frame.text.startsWith("【AI a.ts】"));
+  assert.equal(frame.text.match(/同じ指摘/g).length, 1);
+  assert.doesNotMatch(frame.text, /読まない/);
+  assert.match(frame.text, /省略.*\n.*\n\+1 change/);
+  notes.at(-1).text += " password: example";
+  assert.equal(sample(), null);
+});
+
+test("only the full jobs overview shares visible titles and they are screened before clipping", t => {
+  const b = browser(t);
+  let reads = 0;
+  let text = "選択中 ジョブ 2 確認待ち 入力欄";
+  b.doors["job-board"] = { getVoiceList(host) { reads++; assert.equal(host, "local"); return text; } };
+  b.read(workspace);
+  b.read("/h/other/plugin/job-board/surface/overview");
+  assert.equal(reads, 0);
+  assert.deepEqual(b.read(jobs), { kind: "jobs", text });
+  text += "a".repeat(1900) + " token=example";
+  assert.equal(b.read(jobs), null);
+  b.dialogs = [element()];
+  assert.equal(b.read(jobs), null);
+  assert.equal(reads, 2);
+});
+
+test("a still checks every visible pane, the foreground host, and dialogs", t => {
+  const b = browser(t);
+  const key = () => picturePage(b.client, "local");
+  const before = key();
+  b.layout.panes.push(pane("second", "other"));
+  const tab = { ...b.layout.tabs[0], id: "other", paneId: "second" };
+  b.layout.tabs.push(tab);
+  assert.notEqual(key(), before);
+  for (const props of [{ modified: true }, { panelId: "paseo/terminal" }, { params: { path: ".env" } }]) {
+    b.layout.tabs[1] = { ...tab, ...props };
+    assert.throws(key);
+  }
+  b.layout.tabs[1] = tab;
+  b.dialogs = [element()];
+  assert.throws(key);
+  b.dialogs = [];
+  b.focused = false;
+  assert.throws(key);
+  b.focused = true;
+  for (const path of ["/settings", "/h/remote/workspace/ws", "/h/local/plugin/other/surface/pr"]) {
+    b.read(path);
+    assert.throws(key);
+  }
 });

@@ -26,7 +26,7 @@ import { Reason } from "./reason";
 import { cleanDetail } from "./safe-text";
 import { reasonOf, refKey } from "./today-data";
 import { usePlanMove, useToday } from "./use-board";
-import { focusOn, leaveText, scrollTo, visibleJobText, widenDialog } from "./web";
+import { detailInFront, editingText, focusOn, leaveText, scrollTo, visibleJobText, widenDialog } from "./web";
 
 /** The detail view's width on a wide window, where Paseo would keep it at 520 pixels. */
 const WIDE_DIALOG = 880;
@@ -88,7 +88,7 @@ export function JobDetail({
   /** Puts the job back as it was before the user ticked it done; given only for such a job. */
   onUndo?: () => void;
   /** Goes to the next job of the page, or to the one before it. */
-  onStep?: (step: 1 | -1) => void;
+  onStep?: (step: 1 | -1) => boolean;
   flow?: Flow;
 }) {
   const onHandled = flow?.onHandled ?? onClose;
@@ -114,8 +114,8 @@ export function JobDetail({
     },
     [compact],
   );
-  const next = flow ? flow.onSkip : onStep && (() => onStep(1));
-  const previous = flow ? flow.onBack : onStep && (() => onStep(-1));
+  const next: (() => boolean | void) | undefined = flow ? flow.onSkip : onStep && (() => onStep(1));
+  const previous: (() => boolean | void) | undefined = flow ? flow.onBack : onStep && (() => onStep(-1));
   return (
     <Modal
       title={`#${job.id} ${job.title}`}
@@ -129,7 +129,12 @@ export function JobDetail({
       }}
     >
       <Modal.Content key={refKey({ workspaceId, id: job.id })}>
-        <DetailKeys top={top} hostId={hostId} workspaceId={workspaceId} id={job.id} title={job.title} />
+        <DetailKeys top={top} hostId={hostId} workspaceId={workspaceId} id={job.id} title={job.title}
+          move={action => {
+            if (editingText() || !detailInFront(top.current)) return false;
+            const run: (() => boolean | void) | undefined = action === "close" ? onClose : action === "next" ? next : previous;
+            return !!run && run() !== false;
+          }} />
         <View
           ref={first}
           tabIndex={-1}
@@ -154,7 +159,7 @@ export function JobDetail({
             }}
           >
             <Icon name={icon} size={12} color={tone.label} />
-            <Text style={{ color: tone.label, fontSize: small, fontWeight: "600" }}>{label}</Text>
+            <Text testID="job-voice-text" style={{ color: tone.label, fontSize: small, fontWeight: "600" }}>{label}</Text>
           </View>
           <Text style={{ color: muted, fontSize: small }}>{shortTime(job.updatedAt)} に更新</Text>
           {job.state === "done" && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}
@@ -169,8 +174,8 @@ export function JobDetail({
               <KeyHint theme={theme} actions={[ACTIONS.detailPrevious, ACTIONS.detailNext]}>
                 前後のジョブ
               </KeyHint>
-              <Key action={ACTIONS.detailNext} run={next} />
-              <Key action={ACTIONS.detailPrevious} run={() => previous?.()} />
+              <Key action={ACTIONS.detailNext} run={() => { next(); }} />
+              <Key action={ACTIONS.detailPrevious} run={() => { previous?.(); }} />
             </>
           ) : null}
         </View>
@@ -293,7 +298,10 @@ export function JobDetail({
  * put it on the button that closes the view, which a second Enter would then press. From there the
  * arrows and Space scroll the view.
  */
-function DetailKeys({ top, hostId, workspaceId, id, title }: { top: RefObject<View | null>; hostId: string; workspaceId: string; id: number; title: string }) {
+function DetailKeys({ top, hostId, workspaceId, id, title, move }: {
+  top: RefObject<View | null>; hostId: string; workspaceId: string; id: number; title: string;
+  move: (action: "next" | "previous" | "close") => boolean;
+}) {
   useActionScope(SCOPES.job);
   const active = useActionScope(SCOPES.detail) !== null;
   useLayoutEffect(() => {
@@ -301,8 +309,8 @@ function DetailKeys({ top, hostId, workspaceId, id, title }: { top: RefObject<Vi
     return registerVoiceJob(() => {
       const text = visibleJobText(top.current, title);
       return text === null ? null : { kind: "job", hostId, workspaceId, number: id, text };
-    });
-  }, [active, top, hostId, workspaceId, id, title]);
+    }, { hostId, workspaceId, move });
+  }, [active, top, hostId, workspaceId, id, title, move]);
   useEffect(() => focusOn(top.current), [top]);
   return null;
 }
@@ -487,6 +495,7 @@ function Checklist({ job, checks, workspaceId, theme }: { job: Job; checks: read
         return (
           <Pressable
             key={checkKey(index, item.text)}
+            testID={done ? "job-voice-checked" : "job-voice-unchecked"}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: done }}
             accessibilityLabel={item.text}

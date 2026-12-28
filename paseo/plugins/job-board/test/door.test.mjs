@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { openDoor, registerVoiceJob } from "../client/door.ts";
+import { openDoor, registerVoiceBoard, registerVoiceJob } from "../client/door.ts";
 
 /** A door on `realm`, opening screens into `opened`. */
 function setup(realm = {}) {
@@ -58,6 +58,7 @@ test("voice reads only marked text in the open detail and stops when covered or 
   const { realm, close } = setup();
   const read = realm.__paseoPluginDoors["job-board"].getVoiceContext;
   const part = (top) => ({
+    getAttribute: () => "job-voice-text",
     clientWidth: 90, scrollWidth: 90, clientHeight: 10, scrollHeight: 10,
     getBoundingClientRect: () => ({ left: 5, right: 95, top, bottom: top + 10 }),
     contains: (y) => y >= top && y <= top + 10,
@@ -67,8 +68,11 @@ test("voice reads only marked text in the open detail and stops when covered or 
     firstElementChild: { contains: () => false, querySelectorAll: () => [{ ...part(0), innerText: "#17 件名" }] },
     contains: (y) => typeof y === "number",
     querySelectorAll(selector) {
-      assert.equal(selector, '[data-testid="job-voice-text"]');
-      return [{ ...part(10), innerText: "見えている説明" }, { ...part(200), get innerText() { assert.fail("off screen"); } }];
+      assert.equal(selector, '[data-testid="job-voice-text"],[data-testid="job-voice-checked"],[data-testid="job-voice-unchecked"]');
+      return [{ ...part(10), innerText: "見えている説明" },
+        { ...part(30), innerText: "項目 1", getAttribute: () => "job-voice-checked" },
+        { ...part(50), innerText: "項目 2", getAttribute: () => "job-voice-unchecked" },
+        { ...part(200), get innerText() { assert.fail("off screen"); } }];
     },
     get innerText() { assert.fail("reply field"); },
   };
@@ -85,7 +89,7 @@ test("voice reads only marked text in the open detail and stops when covered or 
     return text === null ? null : { ...job, text };
   });
   t.after(leave);
-  assert.deepEqual(read(), { ...job, text: "件名\n見えている説明" });
+  assert.deepEqual(read(), { ...job, text: "件名\n見えている説明\n確認済み 項目 1\n未確認 項目 2" });
   const other = registerVoiceJob(() => assert.fail("overlap"));
   assert.equal(read(), null);
   other();
@@ -99,4 +103,40 @@ test("voice reads only marked text in the open detail and stops when covered or 
   leave();
   assert.equal(read(), null);
   close();
+});
+
+test("voice moves only on a unique matching board, never through an unrelated dialog", t => {
+  const { realm, close } = setup();
+  const { navigateVoice: go, getVoiceList: list } = realm.__paseoPluginDoors["job-board"];
+  const calls = [];
+  const board = { hostId: "mac", workspaceId: null, open: id => { calls.push(id); return "詳細"; }, titles: () => "一覧" };
+  t.after(registerVoiceBoard(board));
+  t.after(registerVoiceBoard({ ...board, workspaceId: "ws", open: id => "パネル " + id }));
+  assert.equal(list("mac"), "一覧");
+  assert.equal(list("remote"), undefined);
+  assert.equal(go("mac", null, 5), "詳細");
+  assert.equal(go("mac", "ws", 5), "パネル 5");
+  for (const invalid of [0, -1, 2.4, "answer", "done", "agree", "later", "undo", "link", "next", "close"]) {
+    assert.equal(go("mac", null, invalid), null);
+  }
+  const overlap = registerVoiceBoard({ ...board });
+  assert.equal(go("mac", null, 5), null);
+  overlap();
+  const leave = registerVoiceJob(() => assert.fail("actions must not read the job"), {
+    hostId: "mac", workspaceId: "ws", move(action) { calls.push(action); return action !== "previous"; },
+  });
+  t.after(leave);
+  assert.equal(list("mac"), undefined);
+  assert.equal(go("mac", "ws", 5), null);
+  assert.equal(go("mac", "other", "close"), null);
+  assert.equal(go("remote", null, "next"), null);
+  assert.equal(go("mac", "ws", "next"), "次のジョブへ");
+  assert.equal(go("mac", null, "previous"), null);
+  assert.equal(go("mac", null, "close"), "ジョブを閉じました");
+  const other = registerVoiceJob(() => null);
+  assert.equal(go("mac", null, "next"), null);
+  other();
+  close();
+  assert.equal(go("mac", "ws", "close"), null);
+  assert.deepEqual(calls, [5, "next", "previous", "close"]);
 });

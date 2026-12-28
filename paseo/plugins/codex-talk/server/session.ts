@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asNote, sanitize } from "../shared/context";
 import type { call } from "../shared/call";
+import { captureWindow, readPicture } from "./picture";
 import { talk, wrapFor } from "./bridge";
 
 type Identity = { agentId: string; session: string };
 type Ref = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
-type Current = Identity & { deadline: number; connected: boolean };
+type Current = Identity & { picture?: AbortController; deadline: number; connected: boolean };
 const busy = "作業中のチャットは開き直しません。作業が終わってから音声を開始してください。";
 const disconnected = "通話が切れました。もう一度開始してください。";
 
@@ -31,7 +32,11 @@ function mark(active: boolean) {
   }
 }
 
-export function createSessions(bridge = { talk, wrapFor }, signal = mark) {
+type Reader = (data: string, signal: AbortSignal, override?: "astra") => ReturnType<typeof readPicture>;
+
+export function createSessions(bridge = { talk, wrapFor }, signal = mark,
+  read: Reader = (data, signal, override) => readPicture(data, signal, override ? "@astra" : null),
+  capture = captureWindow) {
   let current: Current | undefined;
   let opening: Current | undefined;
   let closed = false;
@@ -105,6 +110,7 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark) {
     if (current !== owner) return;
     current = undefined;
     opening = undefined;
+    owner.picture?.abort();
     signal(false);
     await bridge.talk(owner.agentId, { action: "stop", session: owner.session }).catch(() => {});
   }
@@ -143,6 +149,27 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark) {
       await stop(owner);
     } else if (!owner.connected) {
       throw new Error("音声を準備中です。");
+    } else if (action === "cancelPicture") {
+      owner.picture?.abort();
+      owner.picture = undefined;
+    } else if (action === "picture" || action === "capture") {
+      if (owner.picture) throw new Error("画像を読み取り中です");
+      const job = owner.picture = new AbortController();
+      try {
+        const status = await bridge.talk(agentId, { action: "status", session });
+        ensure(owner);
+        if (status.session !== session || job.signal.aborted) throw new Error(disconnected);
+        if (action === "capture") {
+          const image = await capture(input.token, job.signal);
+          ensure(owner);
+          return job.signal.aborted ? {} : { image };
+        }
+        const { text, reading } = await read(input.data, job.signal, input.override);
+        ensure(owner);
+        return job.signal.aborted ? {} : { description: sanitize({ kind: "picture", text })?.text, reading };
+      } finally {
+        if (owner.picture === job) owner.picture = undefined;
+      }
     } else if (action === "check") {
       const status = await bridge.talk(agentId, { action: "status", session });
       ensure(owner);

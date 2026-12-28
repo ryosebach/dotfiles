@@ -35,7 +35,6 @@ export function PageKeys({
   /** Shows the list of keys. */
   onList: () => void;
 }) {
-  useActionScope(SCOPES.page);
   useActionScope(SCOPES.job);
   /** The focus goes where the cursor is, so that Tab goes on from its card. */
   const follow = () => focusOn(cursor.current?.node());

@@ -31,7 +31,7 @@ export function OpenedJob({
   onTicked: (ticked: readonly Ticked[]) => void;
   onClose: () => void;
   /** Goes to the next job on the page, or to the one before it. */
-  onStep?: (step: 1 | -1) => void;
+  onStep?: (step: 1 | -1) => boolean;
   flow?: Flow;
 }) {
   const board = useBoard(opened.workspaceId);

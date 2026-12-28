@@ -1,4 +1,5 @@
 import {
+  useActionScope,
   useWorkspace,
   useWorkspaces,
   type PluginScreenParams,
@@ -6,10 +7,12 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { BOARD_KEY, JOB_STATES, type JobState } from "../shared/board";
-import { ACTIONS } from "./actions";
+import { ACTIONS, SCOPES } from "./actions";
+import { registerVoiceBoard } from "./door";
+import { editingText, inFront, voiceTitles } from "./web";
 import {
   boardOf,
   boardOfWorkspace,
@@ -80,6 +83,23 @@ export function OverviewScreen({ host, theme, layout, params, navigation }: Plug
   const [listing, setListing] = useState(false);
   const undo = useUndo();
   const cursor = usePageCursor();
+  const root = useRef<View>(null);
+  const active = useActionScope(SCOPES.page) !== null;
+  useLayoutEffect(() => {
+    if (!active || !cursor || listing || opened) return;
+    return registerVoiceBoard({
+      hostId: host.id, workspaceId: null,
+      titles: () => voiceTitles(root.current, cursor.current?.node()),
+      open(target) {
+        if (editingText() || !inFront(root.current)) return null;
+        const card = cursor.pickJob(target);
+        if (!card) return "一覧でジョブを一つ選んでください";
+        if (target === "current" && !inFront(card.node())) return "選択中のジョブを表示してください";
+        cursor.goTo(card);
+        return cursor.run("open") ? `ジョブ ${card.id} へ` : null;
+      },
+    });
+  }, [active, cursor, listing, opened, host.id]);
   const totals = useJobTotals();
   const today = useToday();
   // Opened for the child workspaces of one, the page shows the list: the day's list is not narrowed.
@@ -124,7 +144,7 @@ export function OverviewScreen({ host, theme, layout, params, navigation }: Plug
   const undoable = undo.jobs.length > 0;
   return (
     <CursorContext.Provider value={cursor}>
-      <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <View ref={root} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={{ padding, gap: 14, width: "100%", ...(boardView ? {} : { maxWidth: 960, alignSelf: "center" as const }) }}
@@ -211,6 +231,7 @@ export function OverviewScreen({ host, theme, layout, params, navigation }: Plug
             onStep={(step) => {
               const next = cursor?.moveFrom(opened, step);
               if (next) onOpen(next.workspaceId, next.id, false);
+              return !!next;
             }}
           />
         ) : null}

@@ -1,3 +1,4 @@
+import { noteTag, suggestionTag } from "./voice-notes";
 import { AgentChat, Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -489,7 +490,11 @@ function ReviewView({
         </Text>
       ) : null}
       {/* An agent's text loads no images: an image's address would be a way out for an agent with no network. */}
-      {review.summary ? <AgentMarkdown text={review.summary} /> : null}
+      {review.summary ? (
+        <View testID={noteTag(stale ? "AI の事前レビュー要約 以前のコミット" : "AI の事前レビュー要約")}>
+          <AgentMarkdown text={review.summary} />
+        </View>
+      ) : null}
       {review.suggestions.length === 0 ? (
         <Text style={muted}>コメントの案はありません。</Text>
       ) : (
@@ -510,6 +515,7 @@ function ReviewView({
               key={suggestionKey(review.headSha, suggestion)}
               theme={theme}
               suggestion={suggestion}
+              stale={stale}
               handled={isHandled(suggestionKey(review.headSha, suggestion))}
             />
           ))}
@@ -524,7 +530,7 @@ function ReviewView({
  * header and the folded text open and close it. The full text sits outside the pressable part: on
  * the web that part is a button, whose styles center text and break the Markdown's lines and lists.
  */
-function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggestion: Suggestion; handled: boolean }) {
+function SuggestionEntry({ theme, suggestion, handled, stale }: { theme: Theme; suggestion: Suggestion; handled: boolean; stale: boolean }) {
   const [open, setOpen] = useState(false);
   const badge = severityBadge(suggestion.severity);
   const small = theme.fontSize?.sm ?? 12;
@@ -564,7 +570,7 @@ function SuggestionEntry({ theme, suggestion, handled }: { theme: Theme; suggest
         )}
       </Pressable>
       {open ? (
-        <View style={{ alignItems: "stretch" }}>
+        <View testID={suggestionTag(suggestion, badge.label, stale, handled)} style={{ alignItems: "stretch" }}>
           <AgentMarkdown text={suggestion.body} />
         </View>
       ) : null}
@@ -643,7 +649,9 @@ export function SuggestionCard({
         <Button theme={theme} icon="MessageSquarePlus" label="コメントにする" onPress={onAdopt} />
         <Button theme={theme} icon="X" label="閉じる" onPress={onDismiss} />
       </View>
-      <AgentMarkdown text={suggestion.body} />
+      <View testID={suggestionTag(suggestion, badge.label)}>
+        <AgentMarkdown text={suggestion.body} />
+      </View>
     </View>
   );
 }
