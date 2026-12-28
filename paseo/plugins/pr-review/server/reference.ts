@@ -313,11 +313,14 @@ export async function readPatch(paseo: PluginHandlerContext["paseo"], pr: PrRef,
   return [`What ${name} "${item.title}" changes in ${path}. It is not under review, so its lines take no comments of yours.`, "", cut(patch, MAX_PATCH, "\n… (the rest of the diff is left out)")].join("\n");
 }
 
-/** The issues a pull request is linked to as resolving, a line each. None when GitHub cannot say, as a review does without. */
-export async function linkedIssues(ref: PrRef): Promise<string[]> {
+/**
+ * The issues a pull request is linked to as resolving, a line each, and whether its repository is open
+ * to everyone. When GitHub cannot say, there are none, as a review does without, and it counts as open,
+ * which is the careful side.
+ */
+export async function linkedIssues(ref: PrRef): Promise<{ linked: string[]; isPublic: boolean }> {
   type Raw = { repository: (RawRepository & { pullRequest: { closingIssuesReferences: Nodes<RawLink> } | null }) | null };
-  return graphql<Raw>(ref.host, LINKED_ISSUES_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number }).then(
-    ({ repository }) => (repository ? linkTexts(repository, nodesOf(repository.pullRequest?.closingIssuesReferences)) : []),
-    () => [],
-  );
+  const { repository } = await graphql<Raw>(ref.host, LINKED_ISSUES_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number }).catch(() => ({ repository: null }));
+  if (!repository) return { linked: [], isPublic: true };
+  return { linked: linkTexts(repository, nodesOf(repository.pullRequest?.closingIssuesReferences)), isPublic: !["INTERNAL", "PRIVATE"].includes(repository.visibility) };
 }
