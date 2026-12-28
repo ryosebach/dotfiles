@@ -20,7 +20,7 @@ export function PictureSettings({ theme }: PluginSurfaceProps) {
       {settings.status === "ready" ?
         <>
         <SettingsSwitch label="通話開始時に画面の文字を共有" value={settings.values.shareText}
-          disabled={settings.saving} hint="通話がつながったら、表示中の文章やコードの抜粋を OpenAI に送ります。画像は自動で送りません。"
+          disabled={settings.saving} hint="PR では画面外を含む差分を OpenAI に送り、行やコメントは「ここ」と指すかボタンで送ります。ほかの画面は表示中の抜粋を送ります。画像は自動で送りません。"
           onValueChange={shareText => void settings.save({ ...settings.values, shareText }, settings.revision)} />
         <SettingsSelect label="画像を読み取るモデル" value={selected ?? "@default"} options={options}
           disabled={settings.saving} error={settings.saveError}

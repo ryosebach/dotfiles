@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { FileJump } from "./review-move";
 import { activePage, chatLinks } from "./web";
 
 type JobAction = "board" | "overview" | "current" | "first" | "next" | "previous" | "close" | number;
@@ -7,12 +8,12 @@ type JobDoor = {
   openBoard?(workspaceId: string): void;
   navigateVoice?(hostId: string, workspaceId: string | null, action: JobAction): string | null;
 };
-type Action = { job: JobAction } | "chat" | "list" | "open" | "next" | "previous";
+type Action = { file: FileJump } | { job: JobAction } | "chat" | "list" | "open" | "next" | "previous";
 type Target = { host: string; owner: string; repo: string; number: number };
 type ReviewDoor = {
   openScreen(input: { screenId: "prs"; params: Record<string, string> }): void;
   openPullRequest(target: Target): void;
-  navigateVoice?(hostId: string, action: "open" | "next" | "previous", target?: Target): string | null;
+  navigateVoice?(hostId: string, action: "open" | "next" | "previous" | FileJump, target?: Target): string | null;
 };
 type Origin = { host: string; workspaceId: string; agentId: string };
 
@@ -64,21 +65,22 @@ export async function navigate(
   const parts = page.pathname.split("/");
   const [, h, server, area, id, surface, screen] = parts;
   if (h !== "h" || !id || decodeURIComponent(server) !== origin.host) return unavailable;
+  if (action === "chat" && origin.agentId === "pr-review") return "一時通話には通話元のチャットがありません";
   const workspace = area === "workspace" && parts.length === 5;
   const plugin = area === "plugin" && surface === "surface" && parts.length === 7;
   if (!workspace && !plugin) return unavailable;
   const jobs = plugin && id === "job-board" && screen === "overview";
-  if (page.dialog || typeof action === "object") {
+  if (page.dialog || (typeof action === "object" && "job" in action)) {
     const board = (globalThis as { __paseoPluginDoors?: { "job-board"?: JobDoor } }).__paseoPluginDoors?.["job-board"];
     const ws = workspace ? decodeURIComponent(id) : null;
     if (page.dialog) {
       if (!workspace && !jobs) return unavailable;
-      const move = action === "chat" ? "close" : typeof action === "object" ? action.job : null;
+      const move = action === "chat" ? "close" : typeof action === "object" && "job" in action ? action.job : null;
       if (move !== "next" && move !== "previous" && move !== "close") return unavailable;
       const result = board?.navigateVoice?.(origin.host, ws, move);
       if (!result) return unavailable;
       if (action !== "chat") return result;
-    } else if (typeof action === "object") {
+    } else if (typeof action === "object" && "job" in action) {
       if (!board) return "ジョブボードを有効にしてください";
       const target = action.job;
       if (target === "overview" || (target === "board" && !ws)) {
@@ -138,5 +140,6 @@ export async function navigate(
   const number = Number(params.get("param.number"));
   const host = params.get("param.host") ?? "github.com";
   if (!owner || !repo || !Number.isSafeInteger(number) || number <= 0) return unavailable;
-  return door.navigateVoice(origin.host, action, { host, owner, repo, number }) ?? unavailable;
+  if (typeof action === "object" && "job" in action) return unavailable;
+  return door.navigateVoice(origin.host, typeof action === "object" ? action.file : action, { host, owner, repo, number }) ?? unavailable;
 }

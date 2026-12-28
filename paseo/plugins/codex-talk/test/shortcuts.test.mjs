@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { registerReview } from "../client/review.ts";
 import { registerKeys } from "../client/shortcuts.ts";
 
 const workspace = "/h/local/workspace/work";
@@ -7,7 +8,7 @@ const review = "/h/local/plugin/pr-review/surface/pr";
 const jobs = "/h/local/plugin/job-board/surface/overview";
 
 // The client only supplies mount points, actions and tab focus. No microphone or daemon.
-function app(t, rejected) {
+function app(t, rejected, startReview) {
   const pane = { kind: "main", id: "left", activeTabId: "one" };
   const tab = { id: "one", paneId: "left", panelId: "paseo/agent", params: { agentId: "a" } };
   const layout = {
@@ -49,7 +50,7 @@ function app(t, rejected) {
     snapshot: () => controller.connected,
     shortcut: (mode) => shortcuts.push(mode),
   };
-  const keys = registerKeys(client, controller);
+  const keys = registerKeys(client, controller, startReview);
   const bind = (agent, host = "local", ws = "work", label = agent) =>
     keys.bind(agent, host, ws, async mode => { starts.push([label, mode]); });
   const run = (id) => actions.get(id).run();
@@ -168,4 +169,51 @@ test("holding a key neither starts a call nor changes or ends an active one", as
   a.page.event.repeat = false;
   await a.run("voice");
   assert.deepEqual(a.shortcuts, ["voice"]);
+});
+
+test("a review shortcut needs no composer and never starts on a covered or unrelated page", async t => {
+  const messages = [];
+  const a = app(t, undefined, mode => messages.push(mode));
+  a.page.location.pathname = review.replace(/pr$/, "prs");
+  await a.run("voice");
+  a.page.location.pathname = review;
+  a.page.location.search = "?param.number=12";
+  await a.run("text");
+  a.page.dialog = true;
+  await a.run("voice");
+  a.page.dialog = false;
+  a.page.location.search = "?param.number=0";
+  await a.run("voice");
+  a.page.location.pathname = jobs;
+  await a.run("voice");
+  assert.deepEqual(messages, ["voice", "text"]);
+  assert.deepEqual(a.reads, []);
+});
+
+test("review entry respects host, active call, replacement and unloading", async t => {
+  const a = app(t);
+  const realm = {};
+  const starts = [];
+  const controller = { snapshot: a.controller.snapshot, subscribe: () => () => {}, start: (...args) => starts.push(args) };
+  const install = () => registerReview(async () => "local", controller, assert.fail, assert.fail, realm, () => {});
+  const old = install();
+  await Promise.resolve();
+  const current = install();
+  await Promise.resolve();
+  old.remove();
+  const entry = realm.__paseoPluginDoors["codex-talk:local"];
+  a.page.location.pathname = "/h/remote/plugin/pr-review/surface/prs";
+  entry.start("voice");
+  a.page.location.pathname = "/h/local/plugin/pr-review/surface/prs";
+  old.start("voice");
+  current.start("text");
+  a.controller.connected = "chat";
+  entry.start("voice");
+  a.controller.connected = undefined;
+  current.remove();
+  entry.start("voice");
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0][0], "pr-review");
+  assert.equal(starts[0][4], "text");
+  assert.equal(realm.__paseoPluginDoors["codex-talk:local"], undefined);
 });

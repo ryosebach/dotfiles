@@ -70,9 +70,9 @@ function browser(t) {
       return { get: () => state.layout };
     },
   };
-  function read(pathname = workspace, search = "") {
+  function read(pathname = workspace, search = "", report, source) {
     Object.assign(location, { pathname, search });
-    return readFrame(client, "local");
+    return readFrame(client, "local", report, source);
   }
   return Object.assign(state, { text, block, read, document, client });
 }
@@ -286,7 +286,10 @@ test("review notes check hidden suffixes before clipping, deduplicate and leave 
   assert.doesNotMatch(frame.text, /読まない/);
   assert.match(frame.text, /省略.*\n.*\n\+1 change/);
   notes.at(-1).text += " password: example";
-  assert.equal(sample(), null);
+  const result = sample();
+  assert.ok(result.text.includes("同じ指摘"));
+  assert.doesNotMatch(result.text, /password|example/);
+  assert.ok(result.text.includes("+1 change"));
 });
 
 test("only the full jobs overview shares visible titles and they are screened before clipping", t => {
@@ -328,4 +331,119 @@ test("a still checks every visible pane, the foreground host, and dialogs", t =>
     b.read(path);
     assert.throws(key);
   }
+});
+
+test("a deep PR path and long imports do not suppress the visible code or leak opaque text", t => {
+  const b = browser(t);
+  const path = "src/features/reviews/components/task-handler-service.ts";
+  const long = "getRelatedCompanyContactListUseCaseRepository";
+  const note = { label: "AI", path, text: "あ".repeat(1320) + long };
+  const current = { hostId: "local", kind: "pr", number: 8, path, line: 2,
+    text: '+2 import { ' + long + ' } from "' + path + '"\n+3 return true', notes: [note] };
+  b.doors["pr-review"] = { getVoiceContext: () => current };
+  assert.deepEqual(b.read(pr + "s"), { kind: "prs" });
+  const sample = () => b.read(pr, "?param.number=8");
+  const value = sample();
+  assert.equal(value.path, path);
+  assert.equal(value.line, 2);
+  assert.match(value.text, /省略/);
+  assert.match(value.text, /\+3 return true/);
+  assert.doesNotMatch(value.text, /getRelated/);
+  assert.deepEqual(sanitize(value), value);
+  for (const suffix of ["sk-example12345", "api_key: example", "Bearer example", "src/.env.local"]) {
+    current.text = long + "\n" + suffix;
+    const onlyNotes = sample();
+    assert.match(onlyNotes.text, /【AI/);
+    assert.equal(onlyNotes.path, undefined);
+    assert.equal(onlyNotes.line, undefined);
+    assert.ok(!onlyNotes.text.includes(suffix));
+  }
+  current.text = "本文";
+  current.path = "src/" + "a".repeat(50) + ".ts";
+  assert.equal(sample(), null);
+});
+
+test("a PR list and the transitions between screens do not ask to re-enable sharing", () => {
+  assert.match(asNote({ kind: "prs" }), /個別の PR/);
+  assert.doesNotMatch(asNote(null) + asNote({ kind: "prs" }), /共有をお願い/);
+  assert.match(asNote({ kind: "pr", number: 4, text: "変更" }), /最新の画面メモ/);
+});
+
+test("long descriptive source names pass only as PR basenames, never opaque ids, protected paths or directories", () => {
+  const stem = "load_active_project_members_by_workspace_identifier";
+  for (const name of [stem + ".go", stem.replaceAll("_", "-") + ".tsx"]) {
+    const path = "src/" + name;
+    assert.ok(allowedPath(path, true));
+    assert.equal(allowedPath(path), false);
+    assert.equal(allowedPath(path + "/x.go", true), false);
+    assert.equal(sanitize({ kind: "pr", path }).path, path);
+  }
+  for (const name of ["a".repeat(49) + ".go", "a".repeat(48) + "_view_index_page.go", stem + ".pem",
+    stem + "_secret.go", stem + "_key.go", ".env/" + stem + ".go", "github_pat_" + stem + ".go", stem + ".go/../file"]) {
+    assert.equal(allowedPath(name, true), false, name);
+  }
+});
+
+test("visible PR prose tolerates ordinary field names but protects actual filenames, assignments and opaque values", () => {
+  const prose = "foreign_key と primary_key、cache_key を確認。Basic の処理について確認";
+  assert.equal(sanitize({ kind: "pr", text: prose }).text, prose);
+  assert.equal(sanitize({ kind: "chat", text: prose }), null);
+  for (const tail of ["Basic example", "Bearer example", "secret_key=value", "api_key=example",
+    "foo/foreign_key.go", "my_secret_key", "cache_key=example", "credential.json", "token: sample"]) {
+    assert.equal(sanitize({ kind: "pr", text: prose + "\n" + tail }), null, tail);
+  }
+});
+
+test("a signed link is redacted as a whole in PR prose, no fragments or other credentials escape", () => {
+  const url = "https://example.org/document?part=alpha&signature=pretend&more=tail";
+  const body = "要点 " + url + " 次の指摘";
+  assert.equal(sanitize({ kind: "pr", text: body }).text, "要点 〔署名付きURLを省略〕 次の指摘");
+  assert.equal(sanitize({ kind: "file", text: body }), null);
+  for (const tail of ["\npassword: example", " ?signature=more", " https://example.org/?sig=\npart"]) {
+    assert.equal(sanitize({ kind: "pr", text: body + tail }), null);
+  }
+});
+
+test("a protected comment never suppresses its neighbors or the diff; diagnostics stay local", t => {
+  const b = browser(t);
+  const path = "service/list_archived_user_preferences_by_workspace_id.go";
+  const ref = { host: "github.com", owner: "user", repo: "repo", number: 8 };
+  const source = { ref };
+  const input = { kind: "pr", hostId: "local", number: 8, line: 21, path, pointed: true, source,
+    text: "+21 return true", notes: [
+      { label: "AI の事前レビュー", path, text: "null のときの返り値を確認" },
+      { label: "非公開", path, text: "除外する文章".repeat(350) + " token=example" },
+      { label: "投稿済みコメント", path, text: "テストを追加しました" },
+    ] };
+  b.doors["pr-review"] = { getVoiceContext: () => input };
+  const messages = [];
+  let reads = 0;
+  const sample = () => b.read(pr, "?param.number=8&param.owner=user&param.repo=repo", m => messages.push(m), () => reads++);
+  const out = sample();
+  assert.equal(reads, 1);
+  assert.equal(out.path, path);
+  assert.equal(out.pointed, true);
+  assert.deepEqual(sanitize(out), out);
+  assert.match(out.text, /返り値を確認.*テストを追加.*return true/s);
+  assert.match(messages[0], /コメント1件を除外.*認証情報/);
+  assert.doesNotMatch(asNote(out), /認証情報|コメント1件を除外/);
+  assert.doesNotMatch(JSON.stringify([out, messages]), /除外する文章|非公開|example|token=/);
+
+  input.text = "password: example";
+  const justComments = sample();
+  assert.match(justComments.text, /返り値を確認/);
+  assert.equal(justComments.pointed, undefined);
+  assert.equal(justComments.path, undefined);
+  assert.match(messages.at(-1), /抜粋とコメント1件を除外/);
+  input.notes = [];
+  assert.equal(sample(), null);
+  assert.match(messages.at(-1), /共有停止.*認証情報/);
+  input.path = ".env";
+  input.notes = [{ label: "AI", text: "関係のない指摘" }];
+  assert.equal(sample(), null);
+  assert.match(messages.at(-1), /共有停止.*設定ファイル/);
+  input.path = "x".repeat(48) + ".go";
+  assert.equal(sample(), null);
+  assert.match(messages.at(-1), /共有停止.*長い英数字/);
+  assert.equal(reads, 2);
 });

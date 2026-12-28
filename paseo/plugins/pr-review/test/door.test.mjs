@@ -121,10 +121,26 @@ test("voice reads one front review on demand and skips overlapping screens and c
   t.after(() => { delete globalThis.document; });
   assert.equal(read(), null);
   let mode = "all";
-  const leave = registerVoiceReview(() => visibleReview(root, "local", 91, mode, "old.ts"));
+  const leave = registerVoiceReview((readText, positionOnly) => visibleReview(root, "local", 91, mode, "old.ts", readText, undefined, positionOnly));
   t.after(leave);
   const identity = { kind: "pr", hostId: "local", number: 91 };
-  assert.deepEqual(read(), { ...identity, path: "src/a.ts", line: 4, text: "-4 old\n+5 new" });
+  assert.deepEqual(read(), { ...identity, path: "src/a.ts", line: 4, old: true, text: "-4 old\n+5 new" });
+  const rows = file.querySelectorAll();
+  file.querySelectorAll = () => rows;
+  root.querySelector = () => rows[1];
+  file.contains = hit => rows.includes(hit);
+  assert.deepEqual(read(), { ...identity, path: "src/a.ts", pointed: true, line: 5, old: false, text: "【ここ】+5 new\n-4 old" });
+  file.querySelectorAll = () => assert.fail("idle sampling scanned all lines");
+  assert.deepEqual(read(() => assert.fail("read a comment"), true), {
+    ...identity, path: "src/a.ts", pointed: true, line: 5, old: false,
+  });
+  file.querySelectorAll = () => rows;
+  root.querySelector = () => rows[0];
+  assert.equal(read().old, true);
+  root.querySelector = () => rows[2]; // obscured
+  assert.equal(read().pointed, undefined);
+  root.querySelector = () => null;
+  assert.equal(visibleReview(root, "local", 91, mode, "src/a.ts", undefined, 5).line, 5);
   const hidden = folded.getBoundingClientRect;
   folded.getBoundingClientRect = part("", 10).getBoundingClientRect;
   folded.contains = hit => hit === "";
@@ -225,4 +241,44 @@ test("the review asks for visible text only inside tagged bodies on the front sc
   ]);
   globalThis.document.hasFocus = () => false;
   assert.equal(get(() => assert.fail("background")), null);
+});
+
+test("a named voice jump must match the foreground repository, number and host", t => {
+  const { door, close } = setup();
+  t.after(close);
+  const pr = { host: "github.com", owner: "sample", repo: "app", number: 4 };
+  const jump = { path: "app.ts", line: 31, headSha: "a".repeat(40) };
+  const go = door().navigateVoice;
+  const moves = [];
+  t.after(registerVoiceNavigation({ hostId: "local", pr, step: assert.fail,
+    jump(value) { moves.push(value); return "移動"; } }));
+  assert.equal(go("other", jump, pr), null);
+  assert.equal(go("local", jump, { ...pr, repo: "other" }), null);
+  assert.equal(go("local", jump, pr), "移動");
+  assert.deepEqual(moves, [jump]);
+});
+
+test("voice guidance preserves the cancellation signal and stays inside one PR", t => {
+  const { door, close } = setup();
+  t.after(close);
+  const pr = { host: "github.com", owner: "sample", repo: "app", number: 8 };
+  const abort = new AbortController();
+  const request = { path: "example.ts", line: 3, headSha: "a".repeat(40), guide: { end: 5, old: false, signal: abort.signal } };
+  let active = false;
+  const screen = { hostId: "local", pr, step: assert.fail, jump({ guide }) {
+    active = true;
+    guide.signal.addEventListener("abort", () => { active = false; });
+    return "強調";
+  } };
+  t.after(registerVoiceNavigation(screen));
+  const go = door().navigateVoice;
+  const other = registerVoiceNavigation({ ...screen });
+  assert.equal(go("local", request, pr), null);
+  other();
+  assert.equal(go("local", request, { ...pr, number: 9 }), null);
+  assert.equal(active, false);
+  assert.equal(go("local", request, pr), "強調");
+  assert.equal(active, true);
+  abort.abort();
+  assert.equal(active, false);
 });

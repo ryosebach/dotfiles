@@ -4,14 +4,16 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { reviewNote } from "../shared/review";
 import { asNote, sanitize } from "../shared/context";
 import type { call } from "../shared/call";
 import { captureWindow, readPicture } from "./picture";
+import { reviewConnection, type Connection } from "./review";
 import { talk, wrapFor } from "./bridge";
 
 type Identity = { agentId: string; session: string };
 type Ref = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
-type Current = Identity & { picture?: AbortController; deadline: number; connected: boolean };
+type Current = Identity & { send: Connection; picture?: AbortController; deadline: number; connected: boolean };
 const busy = "作業中のチャットは開き直しません。作業が終わってから音声を開始してください。";
 const disconnected = "通話が切れました。もう一度開始してください。";
 
@@ -36,7 +38,7 @@ type Reader = (data: string, signal: AbortSignal, override?: "astra") => ReturnT
 
 export function createSessions(bridge = { talk, wrapFor }, signal = mark,
   read: Reader = (data, signal, override) => readPicture(data, signal, override ? "@astra" : null),
-  capture = captureWindow) {
+  capture = captureWindow, review = reviewConnection) {
   let current: Current | undefined;
   let opening: Current | undefined;
   let closed = false;
@@ -112,22 +114,23 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark,
     opening = undefined;
     owner.picture?.abort();
     signal(false);
-    await bridge.talk(owner.agentId, { action: "stop", session: owner.session }).catch(() => {});
+    await owner.send({ action: "stop", session: owner.session }).catch(() => {});
   }
 
   async function handle(input: RpcInput<typeof call>, { paseo }: PluginHandlerContext) {
     const { agentId, session, action } = input;
     if (action === "start") {
       if (closed || current) throw new Error("すでに通話中です。先に通話を終了してください。");
-      const owner: Current = { agentId, session, connected: false, deadline: Date.now() + 50000 };
+      const send: Connection = agentId === "pr-review" ? review(session) : message => bridge.talk(agentId, message);
+      const owner: Current = { agentId, session, send, connected: false, deadline: Date.now() + 50000 };
       current = owner;
       try {
-        await prepareChat(owner, paseo.agents.ref(agentId));
+        if (agentId !== "pr-review") await prepareChat(owner, paseo.agents.ref(agentId));
         ensure(owner);
         signal(true);
-        const { answer } = await bridge.talk(agentId, { action, session, offer: input.offer });
+        const { answer } = await owner.send({ action, session, offer: input.offer });
         if (current !== owner) {
-          await bridge.talk(agentId, { action: "stop", session }).catch(() => {});
+          await owner.send({ action: "stop", session }).catch(() => {});
           throw new Error(disconnected);
         }
         if (!answer) throw new Error("音声の接続に失敗しました。");
@@ -149,6 +152,23 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark,
       await stop(owner);
     } else if (!owner.connected) {
       throw new Error("音声を準備中です。");
+    } else if (action === "chats" || action === "feedback") {
+      if (agentId !== "pr-review") throw new Error("PR の一時通話から利用できます");
+      if (input.action === "chats") {
+        const { entries } = await paseo.agents.list({
+          filter: { query: input.query.trim() || undefined, includeArchived: false, excludeSubagents: true, includeBackground: false },
+          order: "updated_at", page: { limit: 50 },
+        });
+        ensure(owner);
+        const chats = entries.flatMap(({ agent }) => agent.archivedAt || agent.background ? [] :
+          [{ id: agent.id, title: (agent.title || "無題") + " · " + agent.id.slice(0, 8) }]);
+        return { chats };
+      }
+      const target = paseo.agents.ref(input.target);
+      const found = await target.refresh();
+      ensure(owner);
+      if (!found || found.agent.archivedAt || found.agent.background) throw new Error("送信先を選び直してください");
+      await target.send(input.body, { activeTurnBehavior: "queue" });
     } else if (action === "cancelPicture") {
       owner.picture?.abort();
       owner.picture = undefined;
@@ -156,7 +176,7 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark,
       if (owner.picture) throw new Error("画像を読み取り中です");
       const job = owner.picture = new AbortController();
       try {
-        const status = await bridge.talk(agentId, { action: "status", session });
+        const status = await owner.send({ action: "status", session });
         ensure(owner);
         if (status.session !== session || job.signal.aborted) throw new Error(disconnected);
         if (action === "capture") {
@@ -170,8 +190,10 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark,
       } finally {
         if (owner.picture === job) owner.picture = undefined;
       }
+    } else if (action === "review") {
+      await owner.send({ action: "append", session, text: reviewNote(input.value) }, "pr");
     } else if (action === "check") {
-      const status = await bridge.talk(agentId, { action: "status", session });
+      const status = await owner.send({ action: "status", session });
       ensure(owner);
       if (status.session !== session) {
         await stop(owner);
@@ -181,7 +203,7 @@ export function createSessions(bridge = { talk, wrapFor }, signal = mark,
       signal(true);
     } else {
       const value = input.value ? sanitize(input.value) : null;
-      await bridge.talk(agentId, { action: "append", session, text: asNote(value) });
+      await owner.send({ action: "append", session, text: asNote(value) }, value?.kind === "pr" ? "pr" : undefined);
     }
     return {};
   }

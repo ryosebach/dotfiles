@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { createController } from "./controller";
+import { reviewHost } from "./review";
 import { activePage, keyHeld, type ReplyMode } from "./web";
 
 type Start = (mode: ReplyMode) => Promise<void>;
@@ -11,14 +12,15 @@ const bindings = [
 ] as const;
 
 // Global bindings continue to control an existing call on PRs and job screens.
-// Starting a new one requires a mounted Codex composer in the focused chat.
-export function registerKeys(client: PluginClientContext, controller: Controller) {
+// A PR starts a temporary call. Other routes still require a focused Codex composer.
+export function registerKeys(client: PluginClientContext, controller: Controller, review?: (mode: ReplyMode) => void) {
   const targets = new Map<string, { host: string; workspace: string; start: Start }>();
   function run(mode: ReplyMode) {
     if (keyHeld()) return;
     if (controller.snapshot()) return controller.shortcut(mode);
     const page = activePage();
     if (!page || page.dialog) return;
+    if (reviewHost(page)) return review?.(mode);
     const match = /^\/h\/([^/]+)\/workspace\/([^/]+)$/.exec(page.pathname);
     if (!match) return;
     let host: string, workspace: string;

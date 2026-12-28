@@ -46,7 +46,7 @@ function setup(t) {
   Object.assign(globalThis, { location, document, innerWidth: 800, innerHeight: 600, __paseoPluginDoors: { "pr-review": door } });
   t.after(() => { for (const name of ["location", "document", "innerWidth", "innerHeight", "__paseoPluginDoors"]) delete globalThis[name]; });
   const go = action => navigate(action, origin, client, async link => effects.push(link));
-  return { go, location, document, effects, element, layout, door };
+  return { go, location, document, effects, element, layout, door, origin };
 }
 
 test("only act on the current surface, returning to the origin even across workspaces", async t => {
@@ -149,4 +149,11 @@ test("no deferred job open after leaving the workspace or ending the call", asyn
   location.pathname = "/h/mac/workspace/other";
   await navigate({ job: 2 }, { host: "mac" }, {}, async () => {}, AbortSignal.abort());
   assert.deepEqual(effects, [1]);
+});
+
+test("a temporary call has no chat to navigate to", async t => {
+  const { go, origin, effects } = setup(t);
+  origin.agentId = "pr-review";
+  assert.match(await go("chat"), /一時通話/);
+  assert.deepEqual(effects, []);
 });

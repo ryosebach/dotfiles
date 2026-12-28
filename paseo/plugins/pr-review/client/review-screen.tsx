@@ -7,6 +7,7 @@ import { prRefSchema, type PrDetail, type PrFile, type PrList, type PrRef, type 
 import { prName, prParams, repoName } from "../shared/hosts";
 import { ACTIONS, SCOPES } from "./actions";
 import { AllFilesView, DiffPane, type AskAgent, type Jump } from "./diff-view";
+import { TalkButton } from "./talk-button";
 import { moveVoiceFile, registerVoiceNavigation, registerVoiceReview } from "./door";
 import { ReferenceRepo, usePreviewOpen } from "./markdown-body";
 import { FileList } from "./file-list";
@@ -22,12 +23,13 @@ import { Splitter } from "./splitter";
 import { MONOSPACE } from "./palette";
 import { Badge, Button, Message, errorText, openOnGitHub, type Theme } from "./parts";
 import { useQueryClient } from "@tanstack/react-query";
-import { listKey, stackKey, useHardRefresh, usePrDetail, usePrStack, usePrefetchPr, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
+import { listKey, stackKey, useVoicePatch, useHardRefresh, usePrDetail, usePrStack, usePrefetchPr, usePrereview, usePrereviewActions, useReviewActions, useThreads } from "./queries";
 import { StackBar } from "./stack-bar";
 import { stackLayer, stackNeighbor } from "./stacks";
 import { SubmitDialog } from "./submit-dialog";
-import { pendingCount, threadCounts } from "./threads";
+import { lineKey, pendingCount, threadCounts } from "./threads";
 import type { ScrollControl, ScrollSize } from "./scroll";
+import { appendToDraft, newCommentDraft } from "./drafts";
 import { editingText, inFront, visibleReview } from "./web";
 
 /** The params are all text. An address from before pull requests had a host leads to github.com. */
@@ -255,6 +257,14 @@ function LoadedReview({
   // The kind of review the submit dialog opens with, or null while it is closed.
   const [submitting, setSubmitting] = useState<ReviewEvent | null>(null);
   const [jump, setJump] = useState<Jump>({ path: null, token: 0 });
+  useEffect(() => {
+    const signal = jump.guide?.signal;
+    if (!signal) return;
+    const clear = () => setJump(current => current === jump ? { path: null, token: current.token } : current);
+    if (signal.aborted) { clear(); return; }
+    signal.addEventListener("abort", clear);
+    return () => signal.removeEventListener("abort", clear);
+  }, [jump]);
   // In the all-files view, picking a file scrolls the diffs to it.
   const reveal = (path: string) => setJump((current) => ({ path, token: current.token + 1 }));
   // The pre-review pane: beside the overview and the diffs, when the screen is wide enough.
@@ -340,6 +350,7 @@ function LoadedReview({
   const [followToken, setFollowToken] = useState(0);
   // Picking a file shows its diff, from the overview as well.
   const showFile = (path: string) => {
+    if (jump.voice) setJump({ path: null, token: jump.token });
     setSelected(path);
     const view = mode === "overview" ? diffModeOf(prKey) : mode;
     if (mode === "overview") onModeState(view);
@@ -357,14 +368,49 @@ function LoadedReview({
   const previewing = usePreviewOpen();
   const scope = useActionScope(SCOPES.review, { active: !previewing });
   const root = useRef<View>(null);
+  const patch = useVoicePatch();
   useLayoutEffect(() => {
     if (!scope || previewing || submitting) return;
-    return registerVoiceReview(readText => visibleReview(root.current, hostId, prRef.number, mode, selected, readText));
-  }, [scope, previewing, submitting, hostId, prRef.number, mode, selected]);
+    return registerVoiceReview((readText, positionOnly) => {
+      const line = jump.path === selected && jump.line ? (jump.guide?.old ? -jump.line : jump.line) : undefined;
+      const frame = visibleReview(root.current, hostId, prRef.number, mode, selected, readText, line, positionOnly);
+      if (!frame) return null;
+      frame.source = {
+        ref: prRef, headSha: pr.headSha, files, truncated: pr.filesTruncated,
+        ask: ask && !ask.busy ? { label: ask.startsWith ? ask.startsWith + " を起動して聞く" : "PR のエージェントに聞く",
+          send: async text => { if (!inFront(root.current)) throw new Error("PR を確認してください"); await ask.send(text); } } : undefined,
+        async load(path) {
+          const file = files.find(f => f.path === path);
+          if (!file?.hasPatch || file.generated || !inFront(root.current)) return { patch: null, stale: true };
+          return patch(prRef, pr.headSha, path);
+        },
+      };
+      return frame;
+    });
+  }, [scope, previewing, submitting, hostId, prRef, pr.headSha, pr.filesTruncated, files, patch, mode, selected, jump, ask]);
   useLayoutEffect(() => {
     if (!scope || previewing || submitting) return;
     return registerVoiceNavigation({
       hostId, pr: prRef,
+      jump({ path, line, headSha, guide, draft }) {
+        if (headSha !== pr.headSha || editingText() || !inFront(root.current)) return null;
+        if (!visible.some(f => f.path === path)) return "ファイルの絞り込みを解除してください";
+        if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) return null;
+        if (guide && (guide.signal?.aborted !== false || !line || !Number.isSafeInteger(guide.end) ||
+            guide.end < line || guide.end - line > 30 || !files.some(f => f.path === path && f.hasPatch && !f.generated))) return null;
+        let draftKey: string | undefined;
+        if (draft) {
+          if (guide || !line || !draft.text.trim() || draft.text.length > 4000) return null;
+          draftKey = lineKey(draft.old ? "LEFT" : "RIGHT", line);
+          appendToDraft(newCommentDraft(prRef, path, draftKey), draft.text.trim());
+        }
+        selectByKey(path);
+        if (line) onModeState("file");
+        setJump(prev => ({ path, token: prev.token + 1, voice: true, line, guide, draftKey }));
+        if (draft) return "行コメント欄に転記しました。送信前に確認してください";
+        if (guide) return path.split("/").pop() + (guide.old ? " 変更前 " : " ") + line + (guide.end === line ? "" : "〜" + guide.end) + " 行目";
+        return path.split("/").pop() + (line ? " の " + line + " 行目へ" : " へ");
+      },
       step(direction) {
         if (editingText() || !inFront(root.current)) return null;
         return moveVoiceFile(visible, mode === "overview" ? null : selected, direction, selectByKey);
@@ -524,6 +570,7 @@ function LoadedReview({
       suggestions={suggestions}
       ask={ask}
       scrollRef={diffScroll}
+      jump={jump.path === file.path ? jump : undefined}
     />
   ) : (
     <Message
@@ -536,6 +583,7 @@ function LoadedReview({
   return (
     <View ref={root} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <Header
+        hostId={hostId}
         theme={theme}
         prRef={prRef}
         pr={pr}
@@ -611,6 +659,7 @@ function LoadedReview({
 }
 
 function Header({
+  hostId,
   theme,
   prRef,
   pr,
@@ -633,6 +682,7 @@ function Header({
   onCopyLink,
   onSubmit,
 }: {
+  hostId: string;
   theme: Theme;
   prRef: PrRef;
   pr: PrDetail;
@@ -710,9 +760,12 @@ function Header({
           />
         ) : null}
       </View>
-      <Text testID="pr-voice-title" selectable style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 18, fontWeight: "700" }}>
-        {pr.title}
-      </Text>
+      <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        <Text testID="pr-voice-title" selectable style={{ flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize?.xl ?? 18, fontWeight: "700" }}>
+          {pr.title}
+        </Text>
+        <TalkButton theme={theme} hostId={hostId} />
+      </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         {pr.state === "MERGED" ? <Badge theme={theme} spec={MERGED_BADGE} /> : null}
         {pr.state === "CLOSED" ? <Badge theme={theme} spec={{ tone: "danger", icon: "CircleX", label: "クローズ" }} /> : null}
