@@ -114,6 +114,15 @@ export class Cursor {
     if (this.page.now() < this.inViewUntil) this.page.show(this.at.node(), "near");
   }
 
+  /** A number is local to a workspace. Never guess between two boards. */
+  pickJob(target: number | "current" | "first"): Card | null {
+    const cards = this.look();
+    if (target === "current") return this.at && cards.includes(this.at) ? this.at : null;
+    const matches = target === "first" ? cards.slice(0, 1) : cards.filter(card => card.id === target);
+    if (!matches.length || matches.some(card => !sameJob(card, matches[0]))) return null;
+    return this.go(matches[0], "near");
+  }
+
   /** To the next card, or the one before it. On the board it stays in its column. Null when it cannot move. */
   move(step: 1 | -1): Card | null {
     const order = this.look();

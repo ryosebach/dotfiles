@@ -1,14 +1,15 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { sanitize, allowedPath, type Frame } from "../shared/context";
-import { activePage, chatExcerpt, fileExcerpt, visibleDiff } from "./web";
+import { activePage, chatExcerpt, fileExcerpt, reviewExcerpt, visibleDiff } from "./web";
 
 type Layout = ReturnType<PluginClientContext["workspaceLayout"]>;
-type DoorFrame = Frame & { hostId: string; workspaceId?: string };
-type Door = { getVoiceContext?(): DoorFrame | null };
+type ReviewNote = { label: string; path?: string; text: string };
+type DoorFrame = Frame & { hostId: string; workspaceId?: string; notes?: ReviewNote[] };
+type Door = { getVoiceList?(hostId: string): string | undefined; getVoiceContext?(readText?: typeof reviewExcerpt): DoorFrame | null };
 
 function door(id: string) {
   const registry = (globalThis as { __paseoPluginDoors?: Record<string, Door> }).__paseoPluginDoors;
-  return registry?.[id]?.getVoiceContext?.();
+  return registry?.[id]?.getVoiceContext?.(id === "pr-review" ? reviewExcerpt : undefined);
 }
 
 // Host, route, foreground screen and focused pane must agree. Never fall back
@@ -29,7 +30,11 @@ export function readFrame(client: Pick<PluginClientContext, "workspaceLayout">, 
       if (job?.hostId !== host || job.kind !== "job" || !job.number || (workspace && job.workspaceId !== decodeURIComponent(id))) return null;
       return sanitize({ kind: "job", number: job.number, text: job.text });
     }
-    if (jobs) return { kind: "jobs" };
+    if (jobs) {
+      const registry = (globalThis as { __paseoPluginDoors?: Record<string, Door> }).__paseoPluginDoors;
+      const text = registry?.["job-board"]?.getVoiceList?.(host);
+      return text ? sanitize({ kind: "jobs", text }) : { kind: "jobs" };
+    }
     if (plugin && id === "pr-review") {
       if (screen === "prs") return { kind: "prs" };
       const number = Number(new URLSearchParams(page.search).get("param.number"));
@@ -38,13 +43,35 @@ export function readFrame(client: Pick<PluginClientContext, "workspaceLayout">, 
       if (pr === undefined) return { kind: "pr", number };
       if (!pr) return null;
       if (pr.hostId !== host || pr.kind !== "pr" || pr.number !== number) return null;
-      return sanitize({ kind: "pr", number, path: pr.path, line: pr.line, text: pr.text });
+      return reviewFrame(pr, number);
     }
     if (!workspace) return null;
     return tabFrame(client.workspaceLayout(decodeURIComponent(id)).get());
   } catch {
     return null;
   }
+}
+
+function reviewFrame(pr: DoorFrame, number: number): Frame | null {
+  const frame = sanitize({ kind: "pr", number, path: pr.path, line: pr.line, text: pr.text });
+  if (!frame || !pr.notes?.length) return frame;
+  // Keep the comment before the diff so a long code block cannot crowd it out.
+  // Check each unabridged excerpt before budgeting room for the other comments.
+  const notes = new Set<string>();
+  const ordered = pr.notes.slice().sort((a, b) => Number(b.path === pr.path) - Number(a.path === pr.path));
+  for (const { path, label, text } of ordered) {
+    if (path && !allowedPath(path)) continue;
+    const entry = `【${label}${path ? " " + path : ""}】\n${text}`;
+    if (!sanitize({ kind: "pr", text: entry })) return null;
+    notes.add(entry);
+  }
+  if (!notes.size) return frame;
+  const shown = [...notes].slice(0, 6);
+  const limit = Math.floor((frame.text ? 1350 : 1760) / shown.length) - 2;
+  const lines = shown.map(note => note.length > limit ? note.slice(0, limit) + "…" : note);
+  if (notes.size > shown.length) lines.push("ほかのコメントは省略");
+  if (frame.text) lines.push(pr.path ? `【表示中の差分 ${pr.path}】\n${frame.text}` : frame.text);
+  return sanitize({ ...frame, text: lines.join("\n") });
 }
 
 export function tabFrame(layout: ReturnType<Layout["get"]>): Frame | null {

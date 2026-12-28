@@ -1,3 +1,4 @@
+import { commentTag, noteTag } from "./voice-notes";
 import { FlatList, Icon, Loading, Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type FlatList as NativeFlatList } from "react-native";
@@ -687,7 +688,9 @@ const ThreadEntry = memo(function ThreadEntry({
                   <View style={{ flex: 1 }} />
                   <QuoteButton theme={theme} onPress={() => quote(comment.body)} />
                 </View>
-                <ThreadBody theme={theme} body={comment.body} images={comment.images} />
+                <View testID={commentTag(thread, comment)}>
+                  <ThreadBody theme={theme} body={comment.body} images={comment.images} />
+                </View>
               </View>
             </View>
           ))
@@ -772,7 +775,11 @@ const TimelineEntry = memo(function TimelineEntry({
         {blocks.length > 0 ? <QuoteButton theme={theme} onPress={() => onQuote(item.body)} /> : null}
         <OpenLink theme={theme} url={item.url} />
       </View>
-      {open ? <MarkdownBlocks theme={theme} blocks={blocks} images={item.images} empty={<Text style={muted}>（本文なし）</Text>} /> : null}
+      {open ? (
+        <View testID={noteTag(item.kind === "review" ? "投稿済みレビュー" : "PR コメント")}>
+          <MarkdownBlocks theme={theme} blocks={blocks} images={item.images} empty={<Text style={muted}>（本文なし）</Text>} />
+        </View>
+      ) : null}
     </Card>
   );
 });

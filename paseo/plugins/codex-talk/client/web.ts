@@ -1,3 +1,4 @@
+import type { StillState } from "./still";
 import { Platform } from "react-native";
 import { allowedPath, sanitize, type Frame } from "../shared/context";
 
@@ -34,6 +35,7 @@ type BarNode = BrowserEvents & {
   hidden: boolean;
   title: string;
   setAttribute(key: string, value: string): void;
+  removeAttribute(key: string): void;
   append(...nodes: BarNode[]): void;
   remove(): void;
 };
@@ -68,6 +70,7 @@ export type ReplyMode = "voice" | "text";
 type AudioOptions = {
   signal: AbortSignal;
   replyMode: ReplyMode;
+  onUtterance(text: string): void;
   onReply(text: string): void;
   exchange(offer: string): Promise<string>;
   onReady(): void;
@@ -145,10 +148,18 @@ export async function connectAudio(opts: AudioOptions) {
       const channel = peer.createDataChannel("oai-events");
       let turnId: string | undefined;
       let partial = "";
+      const heard = new Set<string>();
       channel.addEventListener("message", ({ data }) => {
         if (signal.aborted || typeof data !== "string" || data.length > 128_000) return;
         let event;
         try { event = JSON.parse(data); } catch { return; }
+        if (event?.type === "turn.done" && event.turn?.role === "user") {
+          const { id, transcript } = event.turn;
+          if (typeof id !== "string" || !id || heard.has(id)) return;
+          heard.add(id);
+          if (ready && mic.enabled && !mic.muted && typeof transcript === "string") opts.onUtterance(transcript);
+          return;
+        }
         // The user and assistant streams can overlap. Never append a fragment
         // without the id of a known assistant turn, including during barge-in.
         if (event?.type === "turn.delta") {
@@ -229,9 +240,9 @@ export async function connectAudio(opts: AudioOptions) {
 
 type CallState = {
   title: string; phase: string; mic: boolean; sharing: boolean; context: string; detail: string;
-  mode: ReplyMode; reply: string;
+  mode: ReplyMode; reply: string; notice: string; still: StillState;
 };
-type BarActions = { stop(): void; toggleMic(): void; toggleShare(): void; toggleReply(): void };
+type BarActions = { astra(): void; sendPicture(): void; retake(): void; cancelPicture(): void; stop(): void; toggleMic(): void; toggleShare(): void; toggleReply(): void };
 
 // Paseo's composer and header controls disappear on other screens. Keep the stop button
 // on the page itself, outside any panel or modal that may be hidden during navigation.
@@ -240,6 +251,7 @@ const callStyles = `
   --fg: #203332; --muted: #536263; --base: #ffffff; --line: #cdd7d6; --soft: #edf1f0;
   --active: #046656; --tint: #dbf5eb; --stop: #ab272f; --red: #ffebeb;
   position: fixed; z-index: 30000; top: 10px; left: 50%; transform: translateX(-50%);
+  max-height: calc(100vh - 20px); overflow-y: auto;
   width: min(630px, calc(100vw - 20px)); box-sizing: border-box; border: 1px solid var(--line);
   border-radius: 16px; background: var(--base); color: var(--fg); box-shadow: 0 4px 22px #06271e20;
   padding: 7px; font: 500 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; -webkit-app-region: no-drag;
@@ -259,6 +271,19 @@ const callStyles = `
 [data-codex-talk] button:hover { box-shadow: inset 0 0 0 1px var(--line) }
 [data-codex-talk] button:focus-visible { outline: 2px solid var(--active); outline-offset: 1px }
 [data-codex-talk] button[aria-pressed=true] { color: var(--active); background: var(--tint); font-weight: 600 }
+[data-codex-talk] button.mic {
+  width: 38px; height: 38px; padding: 0; display: grid; place-items: center; position: relative;
+  border-radius: 50%; background: var(--tint); color: var(--active);
+}
+[data-codex-talk] .mic::before {
+  content: ""; width: 22px; height: 22px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' stroke-width='2' stroke-linecap='round' fill='none'%3E%3Crect x='9' y='2' width='6' height='13' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+[data-codex-talk] button.mic[aria-pressed=true] { color: var(--stop); background: var(--red) }
+[data-codex-talk] .mic[aria-pressed=true]::after {
+  content: ""; position: absolute; width: 26px; height: 2px; background: currentColor;
+  transform: rotate(45deg); border-radius: 2px; box-shadow: 0 0 0 1.5px var(--red);
+}
 [data-codex-talk] .stop { color: var(--stop); background: var(--red); font-weight: 650 }
 [data-codex-talk] .summary { flex: 1; min-width: 0; padding: 2px 8px; background: none; text-align: left }
 [data-codex-talk] .summary span { display: block; overflow: hidden; text-overflow: ellipsis }
@@ -274,10 +299,15 @@ const callStyles = `
   border-radius: 10px; font-size: 15px; line-height: 1.6; max-height: 22vh;
   white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; user-select: text;
 }
+[data-codex-talk] .still img { width: 100%; max-height: 40vh; object-fit: contain; border-radius: 6px }
+[data-codex-talk][data-zoom=true] { width: calc(100vw - 20px) }
+[data-codex-talk][data-zoom=true] .still img { max-height: 65vh }
+[data-codex-talk] .still .row { flex-wrap: wrap; margin-top: 6px }
+[data-codex-talk] .still .send { color: var(--active); background: var(--tint); font-weight: 650 }
 @media (max-width: 530px) {
   [data-codex-talk] .row { flex-wrap: wrap }
   [data-codex-talk] .summary { flex-basis: 100% }
-  [data-codex-talk] .row button:not(.summary) { flex: 1; padding: 6px }
+  [data-codex-talk] .row button:not(.summary):not(.mic) { flex: 1; padding: 6px }
 }
 `;
 
@@ -314,7 +344,7 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
   }, "summary");
   summary.setAttribute("aria-expanded", "false");
   summary.append(title, context);
-  const mic = button(actions.toggleMic);
+  const mic = button(actions.toggleMic, "mic");
   const share = button(actions.toggleShare);
   const mode = button(actions.toggleReply);
   const reply = node("div", "reply");
@@ -331,7 +361,34 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
   move.textContent = "画面下に移す";
   panel.append(full, move);
   row.append(summary, mode, mic, share, stop);
-  root.append(sheet, row, reply, panel);
+  const notice = node("div", "info");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  const still = node("div", "info still");
+  const image = node("img");
+  image.setAttribute("alt", "OpenAI に送る前のプレビュー");
+  const hint = node("span");
+  hint.setAttribute("role", "status");
+  const controls = node("section", "row");
+  const send = button(actions.sendPicture, "send");
+  send.textContent = "この1枚を送る";
+  const retake = button(actions.retake);
+  retake.textContent = "Mac で撮り直す";
+  const cancel = button(actions.cancelPicture);
+  let large = false;
+  const zoom = button(() => {
+    large = !large;
+    root.setAttribute("data-zoom", String(large));
+    zoom.textContent = large ? "縮小" : "拡大";
+  });
+  zoom.textContent = "拡大";
+  const astra = button(actions.astra);
+  astra.textContent = "同じ画像を Astra に再送";
+  controls.append(send, retake, zoom, astra, cancel);
+  still.append(image, hint, controls);
+  still.hidden = true;
+  let shown: string | undefined;
+  root.append(sheet, row, reply, panel, notice, still);
   host.document.body.append(root);
 
   return {
@@ -339,11 +396,32 @@ export function mountBar(actions: BarActions): { update(state: CallState): void;
       // Treat every title, path and excerpt as plain text, including inside the expanded view.
       title.textContent = state.phase + " · " + state.title;
       context.textContent = state.context;
+      notice.textContent = state.notice;
+      notice.hidden = !state.notice;
+      const { preview, progress, pinned, reading } = state.still ?? {};
+      still.hidden = !preview && !progress && !pinned;
+      if (shown !== preview?.data) {
+        shown = preview?.data;
+        large = false;
+        root.setAttribute("data-zoom", "false");
+        zoom.textContent = "拡大";
+        if (shown) image.setAttribute("src", "data:image/jpeg;base64," + shown);
+        else image.removeAttribute("src");
+      }
+      image.hidden = zoom.hidden = send.hidden = !preview;
+      retake.hidden = preview?.kind !== "window";
+      astra.hidden = !pinned || !state.mic || !!reading?.model?.endsWith("-astra");
+      cancel.textContent = pinned ? "通常の共有に戻す" : progress ? "中止" : "キャンセル";
+      hint.textContent = progress || (preview
+        ? "送信前に内容を確認してください。「画像を送って」で OpenAI がこの1枚を読み取ります。"
+        : pinned ? state.context === "静止画の読み取り結果" ? "静止画の説明を共有中です。「何が写ってる？」と聞けます。" : "静止画の説明を通話に共有中…" : "");
+      if (reading) hint.textContent += `　${reading.model ?? "モデル不明"} · ${(reading.elapsedMs / 1000).toFixed(1)} 秒`;
       summary.title = state.title + "（共有内容の詳細）";
       const text = state.title + "\n" + state.detail;
       if (full.textContent !== text) full.textContent = text;
-      mic.textContent = state.mic ? "マイク オン" : "マイク オフ";
-      mic.setAttribute("aria-pressed", String(state.mic));
+      mic.title = state.mic ? "マイクをミュート" : "ミュートを解除";
+      mic.setAttribute("aria-label", mic.title);
+      mic.setAttribute("aria-pressed", String(!state.mic));
       share.textContent = state.sharing ? "共有オン" : "共有オフ";
       share.setAttribute("aria-pressed", String(state.sharing));
       const silent = state.mode === "text";
@@ -469,16 +547,36 @@ function excerpt(page: PageHost, items: ElementRef[]): string | undefined {
   return output || undefined;
 }
 
-export function chatExcerpt(agentId: string) {
+export function reviewExcerpt(body: unknown) {
   const page = pageHost();
-  if (!page) return;
+  if (page) return excerpt(page, [body as ElementRef]);
+}
+
+function chatRoot(page: PageHost, agentId: string) {
   const roots = new Set<ElementRef>();
   for (const ref of anchors.get(agentId) ?? []) {
     const scroller = (ref as ElementRef).closest('[data-testid="agent-chat-scroll"]');
     if (scroller && visibleRect(scroller.getBoundingClientRect(), page)) roots.add(scroller);
   }
   if (roots.size !== 1) return;
-  const root = [...roots][0];
+  return [...roots][0];
+}
+
+export function chatLinks(agentId: string): string[] {
+  const page = pageHost();
+  const root = page && chatRoot(page, agentId);
+  if (!root || !page) return [];
+  const links = root.querySelectorAll('[data-testid="assistant-message"] a[href],[data-testid="user-message"] a[href]');
+  return Array.from(links).filter(link => {
+    const box = link.getBoundingClientRect();
+    return visibleRect(box, page) && link.contains(page.document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }).map(link => link.getAttribute("href") ?? "");
+}
+
+export function chatExcerpt(agentId: string) {
+  const page = pageHost();
+  const root = page && chatRoot(page, agentId);
+  if (!root || !page) return;
   return excerpt(page, Array.from(root.querySelectorAll('[data-testid="assistant-message"],[data-testid="user-message"]')));
 }
 

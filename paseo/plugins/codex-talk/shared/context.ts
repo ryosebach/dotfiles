@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const frame = z.object({
-  kind: z.enum(["pr", "job", "chat", "file", "diff", "prs", "jobs"]),
+  kind: z.enum(["pr", "job", "chat", "file", "diff", "prs", "jobs", "picture"]),
   number: z.number().int().positive().safe().optional(),
   path: z.string().max(300).optional(),
   line: z.number().int().positive().safe().optional(),
@@ -10,7 +10,7 @@ export const frame = z.object({
 
 export type Frame = z.infer<typeof frame>;
 const names: Record<Frame["kind"], string> = {
-  pr: "PR", job: "ジョブ", chat: "チャット", file: "ファイル", diff: "差分", prs: "PR 一覧", jobs: "ジョブ一覧",
+  picture: "静止画の読み取り結果", pr: "PR", job: "ジョブ", chat: "チャット", file: "ファイル", diff: "差分", prs: "PR 一覧", jobs: "ジョブ一覧",
 };
 
 export function describe(value: Frame): string {

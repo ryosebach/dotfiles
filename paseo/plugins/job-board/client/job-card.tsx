@@ -127,7 +127,7 @@ export const JobCard = memo(function JobCard({
           #{job.id}
         </Text>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
+          <Text testID={`job-voice-title:${job.id} ${label}`} style={{ color: done ? muted : theme.colors.foreground, fontWeight: "600", fontSize: base }}>{job.title}</Text>
           {lead}
           {job.note !== "" ? <NoteText note={job.note} repo={repo} color={muted} linkColor={tone.label} fontSize={small} /> : null}
           {done && job.checkedByUser ? <Text style={{ color: muted, fontSize: small }}>あなたが確認済み</Text> : null}

@@ -1,8 +1,10 @@
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { JOB_STATES, shownState, tickedByUser, waitsOnUser, type Job, type JobState } from "../shared/board";
+import { registerVoiceBoard } from "./door";
+import { inFront } from "./web";
 import { JobCard } from "./job-card";
 import { JobDetail } from "./job-detail";
 import { useRepo, type Navigation } from "./links";
@@ -46,9 +48,26 @@ export function BoardPanel({ host, theme, layout, workspaceId, navigation }: Plu
   const shown = groups.flatMap(({ state, jobs }) => (state !== "done" || showDone ? jobs : []));
   const padding = layout.compact ? 12 : 14;
 
+  const root = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (openJob) return;
+    return registerVoiceBoard({
+      hostId: host.id, workspaceId,
+      open(target) {
+        if (!inFront(root.current)) return null;
+        if (target === "current") return "ジョブの番号を指定してください";
+        const job = target === "first" ? shown[0] : board.jobs.find(job => job.id === target);
+        if (!job) return "このボードに該当するジョブがありません";
+        if (job.state === "done") setShowDone(true);
+        setOpened({ id: job.id, answer: false });
+        return `ジョブ ${job.id} へ`;
+      },
+    });
+  });
+
   if (groups.length === 0) {
     return (
-      <View style={{ flex: 1, padding, backgroundColor: theme.colors.surface0 }}>
+      <View ref={root} style={{ flex: 1, padding, backgroundColor: theme.colors.surface0 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14, lineHeight: 20 }}>
           まだジョブはありません。会話の中で依頼や問題が出てくると、エージェントがここに追加します。
         </Text>
@@ -56,7 +75,7 @@ export function BoardPanel({ host, theme, layout, workspaceId, navigation }: Plu
     );
   }
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+    <View ref={root} style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding, gap: 10 }}>
         {groups.map(({ state, jobs }) => (
           <Section
@@ -91,6 +110,7 @@ export function BoardPanel({ host, theme, layout, workspaceId, navigation }: Plu
             const at = shown.findIndex((job) => job.id === openJob.id);
             const next = at < 0 ? undefined : shown[at + step];
             if (next) setOpened({ id: next.id, answer: false });
+            return !!next;
           }}
         />
       ) : null}

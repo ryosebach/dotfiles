@@ -238,7 +238,11 @@ test("the persistent bar uses plain text, independent controls, and no listeners
   const [, row, reply, panel] = root.children;
   const [summary, mode, mic, share, stop] = row.children;
   assert.equal(root.attributes["data-codex-talk"], "");
+  assert.equal(mic.attributes["aria-pressed"], "true");
+  assert.equal(mic.attributes["aria-label"], "ミュートを解除");
+  bar.update({ ...state, mic: true });
   assert.equal(mic.attributes["aria-pressed"], "false");
+  assert.equal(mic.attributes["aria-label"], "マイクをミュート");
   assert.equal(share.attributes["aria-pressed"], "true");
   assert.equal(panel.hidden, true);
   fire(summary, "click");
@@ -253,6 +257,8 @@ test("the persistent bar uses plain text, independent controls, and no listeners
   bar.update({ ...state, mode: "voice" });
   assert.equal(reply.hidden, true);
   assert.equal(reply.textContent, "");
+  bar.update({ ...state, still: { pinned: true, reading: { model: "image-1", elapsedMs: 1280 } } });
+  assert.match(root.children.at(-1).children[1].textContent, /image-1 · 1.3 秒/);
   fire(share, "click");
   fire(mic, "click");
   fire(stop, "click");
@@ -325,4 +331,34 @@ test("live Japanese text uses only the current assistant turn, then its final tr
   receive({ type: "turn.done", turn: { role: "assistant", id: "a", transcript: "陽射し。" } });
   receive({ type: "turn.delta", turn_id: "a", delta: "遅延" });
   assert.deepEqual(messages, ["陽", "陽ざし", "陽射し。"]);
+});
+
+test("navigation hears a finalized user transcript once and only while live", async t => {
+  const b = browser(t);
+  const heard = [];
+  const call = b.start({ onUtterance: text => heard.push(text) });
+  const send = (id, role = "user", type = "turn.done", transcript = "次のファイルへ") =>
+    b.channel.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, turn: { id, role, transcript } }) }));
+  await nextTick();
+  send("early");
+  b.open();
+  const audio = await call;
+  send("early");
+  send("1", "assistant");
+  send("2", "user", "turn.created");
+  send("2", "user", "turn.delta");
+  send("");
+  assert.deepEqual(heard, []);
+  send("2");
+  send("2");
+  audio.mute(true);
+  send("3");
+  audio.mute(false);
+  send("3");
+  b.mic.muted = true;
+  send("4");
+  b.mic.muted = false;
+  b.owner.abort();
+  send("5");
+  assert.deepEqual(heard, ["次のファイルへ"]);
 });

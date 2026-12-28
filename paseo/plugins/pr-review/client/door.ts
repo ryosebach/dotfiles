@@ -26,21 +26,44 @@ const SCREENS = ["prs", "pr"];
 
 export type PullRequestTarget = { host?: string; owner: string; repo: string; number: number };
 export type ScreenTarget = { screenId: string; params: Record<string, string> };
-export type VoiceContext = { hostId: string; kind: "pr"; number: number; path?: string; line?: number; text?: string };
+export type ReadVoiceText = (body: unknown) => string | undefined;
+export type VoiceNote = { label: string; path?: string; text: string };
+export type VoiceContext = { notes?: VoiceNote[]; hostId: string; kind: "pr"; number: number; path?: string; line?: number; text?: string };
 export type PrReviewDoor = {
   openPullRequest(target: PullRequestTarget): void;
   openScreen(target: ScreenTarget): void;
-  getVoiceContext(): VoiceContext | null;
+  navigateVoice(hostId: string, action: "open" | "next" | "previous", target?: PullRequestTarget): string | null;
+  getVoiceContext(readText?: ReadVoiceText): VoiceContext | null;
 };
 type OpenScreen = (input: ScreenTarget) => void;
 
 // Paseo keeps covered screens mounted. During a transition even two scopes can be active.
-const reviews = new Set<() => VoiceContext | null>();
-export function registerVoiceReview(read: () => VoiceContext | null): () => void {
+const reviews = new Set<(readText?: ReadVoiceText) => VoiceContext | null>();
+export function registerVoiceReview(read: (readText?: ReadVoiceText) => VoiceContext | null): () => void {
   reviews.add(read);
   return () => {
     reviews.delete(read);
   };
+}
+
+type Navigation = { hostId: string } & (
+  | { open(): string | null }
+  | { pr: Required<PullRequestTarget>; step(direction: 1 | -1): string | null }
+);
+const screens = new Set<Navigation>();
+export function registerVoiceNavigation(screen: Navigation) {
+  screens.add(screen);
+  return () => { screens.delete(screen); };
+}
+
+export function moveVoiceFile(files: readonly { path: string }[], selected: string | null, direction: 1 | -1, select: (path: string) => void) {
+  if (!files.length) return "表示できるファイルがありません";
+  const current = files.findIndex(file => file.path === selected);
+  const index = current + direction;
+  if (index < 0) return "前のファイルはありません";
+  if (index >= files.length) return "最後のファイルです";
+  select(files[index].path);
+  return `ファイル ${index + 1} / ${files.length}`;
 }
 
 /** An owner's or a repository's name as the pull request's screen takes it; none of dots alone. */
@@ -58,9 +81,19 @@ export function openDoor(realm: object, openScreen: OpenScreen): () => void {
   const found = holder[DOORS];
   const doors = (found !== null && typeof found === "object" ? found : (holder[DOORS] = {})) as Record<string, unknown>;
   const door: PrReviewDoor = {
-    getVoiceContext() {
+    navigateVoice(hostId, action, target) {
+      if (doors[DOOR] !== door || screens.size !== 1) return null;
+      const [screen] = screens;
+      if (screen.hostId !== hostId) return null;
+      if (action === "open") return "open" in screen && !target ? screen.open() : null;
+      if ((action !== "next" && action !== "previous") || !("pr" in screen) || !target) return null;
+      const { host, owner, repo, number } = screen.pr;
+      if (host !== target.host || owner !== target.owner || repo !== target.repo || number !== target.number) return null;
+      return screen.step(action === "next" ? 1 : -1);
+    },
+    getVoiceContext(readText?: ReadVoiceText) {
       if (doors[DOOR] !== door || reviews.size !== 1) return null;
-      return [...reviews][0]();
+      return [...reviews][0](readText);
     },
     openPullRequest(target) {
       const { host = GITHUB_HOST, owner, repo, number } = (target ?? {}) as Partial<PullRequestTarget>;

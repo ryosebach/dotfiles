@@ -2,13 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createSessions } from "../server/session.ts";
+import { imageModels, latestAstra } from "../server/picture.ts";
+import { pictureSettings, pictureModels } from "../shared/models.ts";
 import { call } from "../shared/call.ts";
 
 const agentId = randomUUID();
 const input = { agentId, session: randomUUID(), action: "start", offer: "offer" };
 const request = { agentId, provider: "codex", env: {}, purpose: "interactive" };
 
-function fixture({ wrapped = false, snapshot = {}, refreshed = snapshot } = {}) {
+function fixture({ read, capture, wrapped = false, snapshot = {}, refreshed = snapshot } = {}) {
   const commands = [];
   const marks = [];
   let session;
@@ -28,7 +30,7 @@ function fixture({ wrapped = false, snapshot = {}, refreshed = snapshot } = {}) 
       return { threadId: "thread", session };
     },
   };
-  const service = createSessions(bridge, value => marks.push(value));
+  const service = createSessions(bridge, value => marks.push(value), read, capture);
   const agent = {
     id: agentId,
     async refresh() {
@@ -154,4 +156,71 @@ test("a workspace unavailable to the plugin gives a recovery hint", async () => 
   f.agent.refresh = async () => null;
   await assert.rejects(f.handle("start"), /プロジェクト内/);
   assert.equal(f.reloads, 0);
+});
+
+test("pictures require a live matching call, bounded JPEG and a safe description", async () => {
+  const data = "/9j/AAAA";
+  for (const invalid of ["https://example.org/a.jpg", "abc", data + "a".repeat(900000)]) {
+    assert.equal(call.input.safeParse({ ...input, action: "picture", data: invalid }).success, false);
+  }
+  let reads = 0;
+  const reading = { model: "test-model", elapsedMs: 1234 };
+  const f = fixture({
+    capture: async () => data,
+    read: async image => {
+      assert.equal(image, data);
+      return { text: ++reads === 1 ? "黒い文字" : "token=sample", reading };
+    },
+  });
+  await assert.rejects(f.handle("picture", { data }));
+  await f.handle("start");
+  await assert.rejects(f.handle("picture", { session: randomUUID(), data }));
+  assert.deepEqual(await f.handle("capture", { token: randomUUID() }), { image: data });
+  assert.equal(reads, 0);
+  assert.deepEqual(await f.handle("picture", { data }), { description: "黒い文字", reading });
+  assert.equal((await f.handle("picture", { data })).description, undefined);
+  assert.ok(!JSON.stringify(f.commands).includes(data));
+});
+
+test("only one image can be in flight; stopping a call aborts the reader", async () => {
+  const entered = Promise.withResolvers();
+  const f = fixture({ read: (_, signal) => new Promise((resolve, reject) => {
+    entered.resolve();
+    signal.addEventListener("abort", () => reject(new Error("aborted")));
+  }) });
+  await f.handle("start");
+  const reading = f.handle("picture", { data: "/9j/AAAA" });
+  await entered.promise;
+  await assert.rejects(f.handle("capture", { token: randomUUID() }));
+  await f.handle("stop");
+  await assert.rejects(reading, /aborted/);
+});
+
+test("Luna is the initial reader, Codex defaults are optional and only visible image models are offered", () => {
+  assert.deepEqual(pictureSettings.schema.parse({}), { shareText: true, model: "gpt-6-luna" });
+  assert.deepEqual(pictureSettings.schema.parse({ model: null }), { shareText: true, model: null });
+  assert.equal(pictureSettings.schema.parse({ model: "example-1.0" }).model, "example-1.0");
+  assert.equal(pictureSettings.schema.safeParse({ model: "bad\nvalue" }).success, false);
+  const candidates = imageModels([
+    { model: "text", inputModalities: ["text"] },
+    { model: "example-1.0", inputModalities: ["text", "image"] },
+    { model: "hidden", inputModalities: ["image"], hidden: true },
+    { model: "bad\nvalue", inputModalities: ["image"] },
+    { model: "unknown" },
+  ]);
+  assert.deepEqual(pictureModels.output.parse(candidates.map(x => x.model)), ["example-1.0"]);
+});
+
+test("Astra is chosen by version for just the requested read", async () => {
+  assert.equal(latestAstra(["gpt-6.2-astra", "gpt-6.10-astra", "gpt-7-luna"]), "gpt-6.10-astra");
+  assert.equal(latestAstra(["gpt-6-luna"]), undefined);
+  const overrides = [];
+  const f = fixture({ read: async (_, signal, override) => {
+    overrides.push(override);
+    return { text: "テスト" };
+  } });
+  await f.handle("start");
+  await f.handle("picture", { data: "/9j/AAAA", override: "astra" });
+  await f.handle("picture", { data: "/9j/AAAA" });
+  assert.deepEqual(overrides, ["astra", undefined]);
 });

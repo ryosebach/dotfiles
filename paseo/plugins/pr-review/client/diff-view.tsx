@@ -1,3 +1,4 @@
+import { commentTag } from "./voice-notes";
 import { FlatList, Icon, Loading, ScrollView } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type ViewStyle, type ViewToken } from "react-native";
@@ -1279,7 +1280,9 @@ function ThreadCard({ theme, thread, state, indent }: { theme: Theme; thread: Th
                 }
               />
             ) : (
-              <MarkdownBody theme={theme} text={comment.body} images={comment.images} suggestionBase={suggestionBase} />
+              <View testID={commentTag(thread, comment)}>
+                <MarkdownBody theme={theme} text={comment.body} images={comment.images} suggestionBase={suggestionBase} />
+              </View>
             )}
             {comment.pending && comment.mine && state.editingId !== comment.id ? (
               <View style={{ flexDirection: "row", gap: 8 }}>

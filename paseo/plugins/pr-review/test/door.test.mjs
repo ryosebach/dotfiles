@@ -2,7 +2,7 @@
 // where it is put, what it opens, what it refuses, and that a cleanup takes away only its own door.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DOOR, DOORS, openDoor, registerVoiceReview } from "../client/door.ts";
+import { DOOR, DOORS, moveVoiceFile, openDoor, registerVoiceNavigation, registerVoiceReview } from "../client/door.ts";
 
 /** A door on `realm`, opening screens into `opened`. */
 function setup(realm = {}) {
@@ -106,10 +106,12 @@ test("voice reads one front review on demand and skips overlapping screens and c
   });
   const file = part("pr-file:src/a.ts", 10);
   file.querySelectorAll = () => [part("pr-line:-4", 20, "old"), part("pr-line:+5", 30, "new"), part("pr-line:6", 40), part("pr-line:7", 100)];
+  const folded = part("pr-file:old.ts", -100);
+  folded.querySelectorAll = () => [];
   const root = {
     getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 100 }),
     contains: (hit) => hit === "screen",
-    querySelectorAll: (selector) => selector.includes("pr-file") ? [part("pr-file:old.ts", -100), file] : [part("title", 0, "予定")],
+    querySelectorAll: (selector) => selector.includes("pr-file") ? [folded, file] : [part("title", 0, "予定")],
   };
   globalThis.document = {
     hasFocus: () => true,
@@ -123,6 +125,11 @@ test("voice reads one front review on demand and skips overlapping screens and c
   t.after(leave);
   const identity = { kind: "pr", hostId: "local", number: 91 };
   assert.deepEqual(read(), { ...identity, path: "src/a.ts", line: 4, text: "-4 old\n+5 new" });
+  const hidden = folded.getBoundingClientRect;
+  folded.getBoundingClientRect = part("", 10).getBoundingClientRect;
+  folded.contains = hit => hit === "";
+  assert.deepEqual(read(), { ...identity, path: "old.ts" });
+  folded.getBoundingClientRect = hidden;
   const other = registerVoiceReview(() => assert.fail("ambiguous screen"));
   assert.equal(read(), null);
   other();
@@ -135,4 +142,87 @@ test("voice reads one front review on demand and skips overlapping screens and c
   globalThis.document.querySelector = () => null;
   close();
   assert.equal(read(), null);
+});
+
+test("voice movement only reaches the unique front screen on the same host and PR", t => {
+  const { door, close } = setup();
+  const { navigateVoice: go } = door();
+  const pr = { host: "github.com", owner: "example", repo: "app", number: 13 };
+  const moves = [];
+  const leave = registerVoiceNavigation({ hostId: "local", open() { moves.push("open"); return "行"; } });
+  t.after(leave);
+  assert.equal(go("local", "open"), "行");
+  assert.equal(go("other", "open"), null);
+  assert.equal(go("local", "next", pr), null);
+  const stop = registerVoiceNavigation({ hostId: "local", pr, step(n) { moves.push(n); return "差分"; } });
+  t.after(stop);
+  assert.equal(go("local", "open"), null);
+  assert.equal(go("local", "previous", pr), null);
+  leave();
+  for (const key of Object.keys(pr)) assert.equal(go("local", "next", { ...pr, [key]: "other" }), null);
+  assert.equal(go("local", "open"), null);
+  assert.equal(go("local", "approve", pr), null);
+  assert.equal(go("local", "next", pr), "差分");
+  assert.equal(go("local", "previous", pr), "差分");
+  close();
+  assert.equal(go("local", "next", pr), null);
+  assert.deepEqual(moves, ["open", 1, -1]);
+});
+
+test("voice steps from overview through the filtered files and stops at both ends", () => {
+  const files = [{ path: "first" }, { path: "last" }];
+  const moved = [];
+  const pick = path => moved.push(path);
+  assert.match(moveVoiceFile([], null, 1, pick), /ありません/);
+  assert.match(moveVoiceFile(files, null, -1, pick), /ありません/);
+  assert.match(moveVoiceFile(files, null, 1, pick), /1 \/ 2/);
+  assert.match(moveVoiceFile(files, "first", -1, pick), /ありません/);
+  assert.match(moveVoiceFile(files, "first", 1, pick), /2 \/ 2/);
+  assert.match(moveVoiceFile(files, "last", 1, pick), /最後/);
+  assert.match(moveVoiceFile(files, "last", -1, pick), /1 \/ 2/);
+  assert.deepEqual(moved, ["first", "last", "first"]);
+});
+
+test("voice tags separate AI suggestions, old reviews and published replies without exposing pending text", async () => {
+  const { commentTag, suggestionTag, notePrefix } = await import("../client/voice-notes.ts");
+  const location = { path: "lib/a.ts", side: "LEFT", line: 18, startLine: 15 };
+  const parse = tag => JSON.parse(tag.slice(notePrefix.length));
+  const ai = parse(suggestionTag({ ...location, body: "private draft" }, "重要", true, true));
+  assert.deepEqual(ai, { path: "lib/a.ts", label: "AI の事前レビュー・重要 変更前 15〜18 行目 以前のコミット 対応済み" });
+  assert.equal(commentTag(location, { pending: true }), undefined);
+  const reply = parse(commentTag({ ...location, outdated: true, resolved: true }, { pending: false }));
+  assert.match(reply.label, /投稿済みコメント 変更前 15〜18 行目 古い差分 解決済み/);
+  assert.match(parse(commentTag({ ...location, line: null, wholeFile: true }, {})).label, /ファイル全体/);
+});
+
+test("the review asks for visible text only inside tagged bodies on the front screen", async t => {
+  await import("./helpers/screens.mjs");
+  const { visibleReview } = await import("../client/web.ts");
+  const { noteTag } = await import("../client/voice-notes.ts");
+  const { door, close } = setup();
+  t.after(close);
+  const part = (tag, text) => ({ getAttribute: () => tag, text });
+  const root = {
+    getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 100 }),
+    contains: node => node === root,
+    querySelectorAll: selector => selector.includes("pr-voice-note:") ? [
+      part(noteTag("AI の事前レビュー要約"), "要約"),
+      part(noteTag("投稿済みコメント", "lib/a.ts"), "返信"),
+      part(noteTag("投稿済みコメント", "lib/b.ts"), undefined),
+      part(noteTag("投稿済みコメント", ".env"), "unexpected"),
+      part("input", "unexpected"),
+    ] : [],
+  };
+  globalThis.document = { hasFocus: () => true, querySelector: () => null, elementFromPoint: () => root };
+  t.after(() => { delete globalThis.document; });
+  t.after(registerVoiceReview(read => visibleReview(root, "local", 5, "overview", null, read)));
+  const get = door().getVoiceContext;
+  assert.equal(get().notes, undefined);
+  const read = part => { assert.notEqual(part.text, "unexpected"); return part.text; };
+  assert.deepEqual(get(read).notes, [
+    { label: "AI の事前レビュー要約", path: undefined, text: "要約" },
+    { label: "投稿済みコメント", path: "lib/a.ts", text: "返信" },
+  ]);
+  globalThis.document.hasFocus = () => false;
+  assert.equal(get(() => assert.fail("background")), null);
 });

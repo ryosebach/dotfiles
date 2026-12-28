@@ -15,12 +15,41 @@ export const DOOR = "job-board";
 
 export type ScreenTarget = { screenId: string; params: Record<string, string> };
 export type VoiceContext = { hostId: string; kind: "job"; number: number; workspaceId: string; text?: string };
-export type JobBoardDoor = { openScreen(target: ScreenTarget): void; getVoiceContext(): VoiceContext | null };
+type DetailAction = "next" | "previous" | "close";
+type Board = {
+  hostId: string;
+  workspaceId: string | null;
+  open(id: number | "current" | "first"): string | null;
+  titles?(): string;
+};
+type Detail = {
+  hostId: string;
+  workspaceId: string;
+  move(action: DetailAction): boolean;
+};
+export type JobBoardDoor = {
+  openScreen(target: ScreenTarget): void;
+  openBoard?(workspaceId: string): void;
+  getVoiceContext(): VoiceContext | null;
+  getVoiceList(hostId: string): string | undefined;
+  navigateVoice(hostId: string, workspaceId: string | null, action: number | "current" | "first" | DetailAction): string | null;
+};
+
+const boards = new Set<Board>();
+export function registerVoiceBoard(board: Board) {
+  boards.add(board);
+  return () => { boards.delete(board); };
+}
+
+function boardFor(hostId: string, workspaceId: string | null) {
+  const found = [...boards].filter(b => b.hostId === hostId && b.workspaceId === workspaceId);
+  return found.length === 1 ? found[0] : undefined;
+}
 
 // Only the detail dialog, never the cursor or the board behind it. Read on demand.
-const dialogs = new Set<() => VoiceContext | null>();
-export function registerVoiceJob(read: () => VoiceContext | null): () => void {
-  dialogs.add(read);
+const dialogs = new Map<() => VoiceContext | null, Detail | undefined>();
+export function registerVoiceJob(read: () => VoiceContext | null, detail?: Detail): () => void {
+  dialogs.set(read, detail);
   return () => {
     dialogs.delete(read);
   };
@@ -32,14 +61,30 @@ export function registerVoiceJob(read: () => VoiceContext | null): () => void {
  * the old one's cleanup runs. The door opens the plugin's one screen, and refuses any other id with an
  * error.
  */
-export function openDoor(realm: object, ownScreenId: string, openScreen: (target: ScreenTarget) => void): () => void {
+export function openDoor(realm: object, ownScreenId: string, openScreen: (target: ScreenTarget) => void, openBoard?: (workspaceId: string) => void): () => void {
   const holder = realm as Record<string, unknown>;
   const found = holder[DOORS];
   const doors = (found !== null && typeof found === "object" ? found : (holder[DOORS] = {})) as Record<string, unknown>;
   const door: JobBoardDoor = {
+    openBoard,
+    getVoiceList(hostId) {
+      if (doors[DOOR] !== door || dialogs.size) return;
+      return boardFor(hostId, null)?.titles?.();
+    },
+    navigateVoice(hostId, workspaceId, action) {
+      if (doors[DOOR] !== door) return null;
+      if (action === "next" || action === "previous" || action === "close") {
+        const detail = dialogs.size === 1 ? [...dialogs.values()][0] : undefined;
+        if (!detail || detail.hostId !== hostId || (workspaceId !== null && workspaceId !== detail.workspaceId)) return null;
+        if (!detail.move(action)) return null;
+        return action === "close" ? "ジョブを閉じました" : action === "next" ? "次のジョブへ" : "前のジョブへ";
+      }
+      if (dialogs.size || (action !== "current" && action !== "first" && !(Number.isSafeInteger(action) && action > 0))) return null;
+      return boardFor(hostId, workspaceId)?.open(action) ?? null;
+    },
     getVoiceContext() {
       if (doors[DOOR] !== door || dialogs.size !== 1) return null;
-      return [...dialogs][0]();
+      return [...dialogs.keys()][0]();
     },
     openScreen({ screenId, params }) {
       if (screenId !== ownScreenId) throw new Error(`Job Board: no screen "${screenId}" to open`);

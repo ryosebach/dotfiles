@@ -12,15 +12,16 @@ const job = { kind: "job", number: 6, text: "みかん" };
 
 // Drive the real screen sampler and heartbeat. Only the browser and the RPC transport are fakes.
 function app(t) {
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const a = {
-    requests: [], errors: [], bars: [], reads: [], frame: pr,
+    tabs: [], links: [], requests: [], errors: [], bars: [], reads: [], frame: pr,
     actions: () => a.requests.map(r => r.action),
     updates: () => a.requests.filter(r => r.action === "update").map(r => r.value),
     async tick(ms = 360) { t.mock.timers.tick(ms); await flush(); },
-    start: (agent = first, mode) => a.calls.start(agent, "local", "相談", message => a.errors.push(message), mode),
+    start: (agent = first, mode = "voice") => a.calls.start(agent, "local", "相談", message => a.errors.push(message), mode, "workspace", async link => a.links.push(link)),
   };
   const client = {
+    workspaceLayout(id) { return { open: tab => a.tabs.push({ id, tab }) }; },
     async rpc(contract, data) {
       assert.equal(contract, call);
       a.requests.push(contract.input.parse(data));
@@ -30,6 +31,13 @@ function app(t) {
   };
   a.calls = createController(client, {
     sessionId: randomUUID,
+    picturePage: () => a.page ?? "home",
+    capturePicture: (_, host, kind) => {
+      assert.equal(host, "local");
+      a.shots = (a.shots ?? 0) + 1;
+      return { page: "home", kind, data: "/9j/AAAA" };
+    },
+    nativePreview: (_, signal, capture) => capture(),
     readFrame(_, host) { a.reads.push(host); return a.frame && { ...a.frame }; },
     mountBar(actions) {
       const bar = { ...actions, removed: 0, update(state) { this.state = state; }, remove() { this.removed++; } };
@@ -271,4 +279,167 @@ test("the other key or bar changes only the output, the matching key stops", asy
   await a.start();
   assert.equal(a.bar.state.reply, "");
   assert.equal(a.bar.state.mode, "voice");
+});
+
+test("the voice controls move only while live and leave sharing, the reply mode and call owner alone", async t => {
+  const a = app(t);
+  const location = { pathname: "/h/local/plugin/pr-review/surface/pr", search: "?param.owner=x&param.repo=y&param.number=9" };
+  const document = { hasFocus: () => true, querySelectorAll: () => [] };
+  const steps = [];
+  const review = { navigateVoice: (_, action) => { steps.push(action); return "ファイル 2 / 3"; } };
+  Object.assign(globalThis, { document, location, __paseoPluginDoors: { "pr-review": review } });
+  t.after(() => { delete globalThis.location; delete globalThis.document; delete globalThis.__paseoPluginDoors; });
+  await a.start(first, "text");
+  await a.audio.onUtterance("次のファイルへ");
+  assert.equal(a.bar.state.notice, "ファイル 2 / 3");
+  assert.equal(a.bar.state.mode, "text");
+  assert.equal(a.bar.state.sharing, false);
+  assert.equal(a.calls.snapshot(), first);
+  a.bar.toggleMic();
+  await a.audio.onUtterance("前のファイルへ");
+  a.bar.toggleMic();
+  await a.audio.onUtterance("元のチャットに戻って");
+  assert.deepEqual(a.links, ["paseo://h/local/workspace/workspace"]);
+  assert.deepEqual(a.tabs, [{ id: "workspace", tab: { panelId: "paseo/agent", params: { agentId: first } } }]);
+  assert.deepEqual(a.actions(), ["start"]);
+  assert.deepEqual(a.reads, []);
+  review.navigateVoice = () => { throw Error("unavailable"); };
+  await a.audio.onUtterance("次のファイルへ");
+  assert.match(a.bar.state.notice, /開けません/);
+  assert.equal(a.calls.snapshot(), first);
+  a.calls.stop();
+  await a.audio.onUtterance("元のチャットに戻って");
+  assert.equal(a.tabs.length, 1);
+  assert.deepEqual(steps, ["next"]);
+});
+
+test("a spoken request previews locally; only a second explicit command shares one still", async t => {
+  const a = app(t);
+  await a.start();
+  const say = a.audio.onUtterance;
+  await say("画面全体を見て");
+  assert.equal(a.shots, undefined);
+  a.bar.toggleShare();
+  for (const words of ["この画面を見てほしくない", "「この画像を見て」と書いて", "画像を送って"]) await say(words);
+  assert.equal(a.shots, undefined);
+  await say("この画面を見て。");
+  assert.equal(a.bar.state.still.preview.kind, "window");
+  await say("キャンセル");
+  assert.equal(a.bar.state.still.preview, undefined);
+  assert.deepEqual(a.actions(), ["start"]);
+  await say("このイラストを見て");
+  assert.equal(a.bar.state.still.preview.kind, "image");
+  const reading = { model: "image-1", elapsedMs: 1280 };
+  a.handle = data => data.action === "picture" ? { description: "橙色の地に黒い文字", reading } : {};
+  await say("画像を送って");
+  await say("画像を送って");
+  await a.tick();
+  await a.tick();
+  assert.equal(a.actions().filter(x => x === "picture").length, 1);
+  assert.deepEqual(a.updates().at(-1), { kind: "picture", text: "橙色の地に黒い文字" });
+  assert.deepEqual(a.bar.state.still.reading, reading);
+  a.bar.cancelPicture();
+  await a.tick();
+  await a.tick();
+  assert.deepEqual(a.updates().at(-1), pr);
+});
+
+test("a native retake goes back to preview; navigation, muting or sharing off invalidate it", async t => {
+  const a = app(t);
+  await a.start();
+  a.bar.toggleShare();
+  a.handle = data => data.action === "capture" ? { image: "/9j/BBBB" } : {};
+  await a.audio.onUtterance("画面全体を見て");
+  await a.bar.retake();
+  assert.equal(a.bar.state.still.preview.data, "/9j/BBBB");
+  assert.deepEqual(a.actions(), ["start", "capture"]);
+  a.page = "other";
+  await a.bar.sendPicture();
+  assert.equal(a.bar.state.still.preview, undefined);
+  a.page = "home";
+  for (const toggle of [a.bar.toggleMic, a.bar.toggleShare]) {
+    await a.audio.onUtterance("この画像を見て");
+    assert.ok(a.bar.state.still.preview);
+    toggle();
+    assert.equal(a.bar.state.still.preview, undefined);
+    toggle();
+    await a.bar.sendPicture();
+  }
+  assert.ok(!a.actions().includes("picture"));
+});
+
+test("sharing off aborts a read; its late result cannot replace the live text", async t => {
+  const a = app(t);
+  await a.start();
+  a.bar.toggleShare();
+  const pending = Promise.withResolvers();
+  a.handle = data => data.action === "picture" ? pending.promise : {};
+  await a.audio.onUtterance("この画面を見て");
+  const sending = a.bar.sendPicture();
+  a.bar.toggleShare();
+  assert.ok(a.actions().includes("cancelPicture"));
+  a.bar.toggleShare();
+  pending.resolve({ description: "古い説明" });
+  await sending;
+  await a.tick();
+  await a.tick();
+  assert.equal(a.bar.state.still.pinned, false);
+  assert.deepEqual(a.updates(), [pr]);
+});
+
+test("a preview times out and a late confirmation sends no image", async t => {
+  const a = app(t);
+  await a.start();
+  a.bar.toggleShare();
+  await a.audio.onUtterance("画面全体を見て");
+  assert.ok(a.bar.state.still.preview);
+  await a.tick(30001);
+  assert.equal(a.bar.state.still.preview, undefined);
+  await a.audio.onUtterance("画像を送って");
+  assert.ok(!a.actions().includes("picture"));
+});
+
+test("text starts only on connection and continues across mute, without any image", async t => {
+  const a = app(t);
+  a.handle = data => data.action === "start" ? { answer: "answer", shareText: true } : {};
+  const start = a.start();
+  assert.deepEqual(a.reads, []);
+  await start;
+  assert.equal(a.bar.state.sharing, true);
+  a.bar.toggleMic();
+  await a.audio.onUtterance("この画像を見て");
+  await a.tick();
+  assert.deepEqual(a.updates(), [pr]);
+  assert.equal(a.shots, undefined);
+  a.bar.toggleMic();
+  assert.equal(a.bar.state.mic, true);
+  a.bar.toggleShare();
+  await a.tick();
+  assert.deepEqual(a.updates(), [pr, null]);
+});
+
+test("an explicit repeat sends only the previous image, overrides once, and forgets on sharing off", async t => {
+  const a = app(t);
+  await a.start();
+  a.bar.toggleShare();
+  a.handle = data => data.action === "picture" ? { description: "文字" } : {};
+  const say = a.audio.onUtterance;
+  const photos = () => a.requests.filter(x => x.action === "picture");
+  await say("さっきの画像をもう一回");
+  assert.equal(photos().length, 0);
+  await say("この画面を見て");
+  await a.bar.sendPicture();
+  await say("さっきの画像をアストラでもう一回送ってほしくない");
+  assert.equal(photos().length, 1);
+  await say("さっきの画像を Astra でもう一回。");
+  await flush();
+  await say("同じ画像をもう一度見て");
+  await flush();
+  assert.equal(a.shots, 1);
+  assert.deepEqual(photos().map(x => x.override), [undefined, "astra", undefined]);
+  assert.ok(photos().every(x => x.data === photos()[0].data));
+  a.bar.toggleShare();
+  a.bar.toggleShare();
+  await say("さっきの画像をアストラでもう一回");
+  assert.equal(photos().length, 3);
 });
