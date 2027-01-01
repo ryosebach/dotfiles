@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Speaker } from "chibi-runtime/tts";
 import { DEFAULT_VOICE, type VoiceSettings, type Word } from "../shared/speech";
+import { leveled } from "./level";
 import { katakana, usableWords } from "./words";
 
 /**
@@ -235,8 +236,8 @@ export async function checkWord({ word, reading }: Word): Promise<Word & { error
 }
 
 /**
- * `text` in the voice, at the speed and with the readings set in Settings, as a WAV file. A voice whose file is gone
- * gives way to mio.
+ * `text` in the voice, at the speed and with the readings set in Settings, as a WAV file that is as loud in every voice.
+ * A voice whose file is gone gives way to mio.
  */
 export async function synthesize(
   text: string,
@@ -250,5 +251,5 @@ export async function synthesize(
     speed: Number(speed),
     words: usableWords(own.reader, words),
   });
-  return { wav: wavFile(audio, sampleRate), seconds: audio.length / sampleRate };
+  return { wav: wavFile(leveled(audio, sampleRate), sampleRate), seconds: audio.length / sampleRate };
 }
